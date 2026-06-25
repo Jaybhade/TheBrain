@@ -1,0 +1,117 @@
+{
+  "db-foundation": {
+    "number": 1,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/1",
+    "title": "Persist data in Postgres + pgvector (replace in-memory repositories)"
+  },
+  "auth-persistence": {
+    "number": 2,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/2",
+    "title": "Move auth to Postgres + add refresh-token rotation"
+  },
+  "capture-pipeline": {
+    "number": 3,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/3",
+    "title": "Durable capture: instant ACK, idempotency, async processing seam"
+  },
+  "embeddings-pgvector": {
+    "number": 4,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/4",
+    "title": "Embed memories on write and store vectors in pgvector"
+  },
+  "recall-agent": {
+    "number": 5,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/5",
+    "title": "Recall: ANN retrieval + grounded answer with citations (replace substring ask)"
+  },
+  "transcription": {
+    "number": 6,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/6",
+    "title": "Voice capture: audio upload + async speech-to-text"
+  },
+  "mobile-capture-wire": {
+    "number": 7,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/7",
+    "title": "Wire the Expo capture screen to the API (auth + instant ACK + voice)"
+  },
+  "admin-ask-ui": {
+    "number": 8,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/8",
+    "title": "Ask + memory-browse UI in the Next.js admin"
+  },
+  "reminders-push": {
+    "number": 9,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/9",
+    "title": "Basic reminders: parse a time, schedule a timer, fire a push notification"
+  },
+  "privacy-baseline": {
+    "number": 10,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/10",
+    "title": "Privacy baseline: encryption-at-rest, secrets hygiene, and a `private` flag"
+  },
+  "ci-pipeline": {
+    "number": 11,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/11",
+    "title": "CI: lint, type-check, build, and test on every PR"
+  },
+  "testing-setup": {
+    "number": 12,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/12",
+    "title": "Test harness: Vitest + API integration tests for the loop"
+  },
+  "read-path": {
+    "number": 13,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/13",
+    "title": "EPIC: Recall as a full read-path state machine (\u00a705)"
+  },
+  "tiering-engine": {
+    "number": 14,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/14",
+    "title": "EPIC: The heat/tiering engine \u2014 continuous migration, hysteresis, decay GC (\u00a706)"
+  },
+  "consolidation": {
+    "number": 15,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/15",
+    "title": "EPIC: Nightly consolidation \u2014 the sleep window (\u00a708)"
+  },
+  "knowledge-graph": {
+    "number": 16,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/16",
+    "title": "EPIC: Knowledge graph \u2014 entity linking + graph-proximity recall (\u00a710)"
+  },
+  "multi-agent": {
+    "number": 17,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/17",
+    "title": "EPIC: Multi-agent system \u2014 Temporal + LangGraph supervisor & roster (\u00a703, \u00a709)"
+  },
+  "notification-policy": {
+    "number": 18,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/18",
+    "title": "EPIC: Notification policy \u2014 triage, budget, backpressure, dismissal feedback (\u00a707)"
+  },
+  "services-split": {
+    "number": 19,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/19",
+    "title": "EPIC: Split the monolith into edge / product / cognition services (\u00a703)"
+  },
+  "dedicated-stores": {
+    "number": 20,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/20",
+    "title": "EPIC: Graduate to dedicated Qdrant + Neo4j"
+  },
+  "vault-privacy": {
+    "number": 21,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/21",
+    "title": "EPIC: The vault \u2014 per-memory encryption + on-device private mode (\u00a711)"
+  },
+  "eval-harness": {
+    "number": 22,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/22",
+    "title": "EPIC: Recall-quality eval harness with a CI gate (\u00a712)"
+  },
+  "cost-guards": {
+    "number": 23,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/23",
+    "title": "EPIC: Model routing + per-user cost guards (\u00a712)"
+  }
+}

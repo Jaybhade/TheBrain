@@ -1,0 +1,742 @@
+# TheBrain (MNEMO) — roadmap issue plan.
+# Derived from architecture/ (§13 build sequence) and the current monorepo state.
+# Only contains work NOT yet done — the scaffold (monorepo, auth w/ in-memory
+# store, stubbed memory verbs, client skeletons) already exists.
+#
+# Create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/mnemo-roadmap.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/mnemo-roadmap.toml
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P0"
+color = "b60205"
+description = "Must-have. Blocks the critical path (the loop)."
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important for the phase, not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "size: XL"
+color = "e99695"
+description = "Multi-week epic; expect to split."
+
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: frontend"
+color = "0e8a16"
+description = "Next.js admin."
+[[labels]]
+name = "scope: mobile"
+color = "5319e7"
+description = "Expo app."
+[[labels]]
+name = "scope: shared"
+color = "006b75"
+description = "Shared packages (types/core)."
+[[labels]]
+name = "scope: infra"
+color = "5a5a5a"
+description = "CI, tooling, deployment."
+
+[[labels]]
+name = "module: persistence"
+color = "fef2c0"
+description = "Database, ORM, migrations."
+[[labels]]
+name = "module: auth"
+color = "fef2c0"
+description = "Auth module."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Memory substrate / encode pipeline."
+[[labels]]
+name = "module: capture"
+color = "fef2c0"
+description = "Capture verb / write path."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Ask verb / read path."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / scheduling."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin dashboard."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+[[labels]]
+name = "type: chore"
+color = "ededed"
+description = "Tooling / maintenance."
+[[labels]]
+name = "type: epic"
+color = "3e1f92"
+description = "Large multi-issue body of work."
+
+# ─────────────────────────── Milestones (phases) ───────────────────────────
+[[milestones]]
+title = "Phase 0 · Prove the loop"
+description = "capture → store → ask → one reminder. Useful to one person, daily. (§13.2)"
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Multi-agent, tiering, consolidation, graph, proactive notifications. (§13.2)"
+[[milestones]]
+title = "Phase 2 · Make it a company"
+description = "Scale-out, dedicated stores, vault/privacy, evals, cost guards. (§13.2)"
+
+# ═══════════════════════════════ PHASE 0 ═══════════════════════════════════
+
+[[issues]]
+key = "db-foundation"
+title = "Persist data in Postgres + pgvector (replace in-memory repositories)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: L", "scope: backend", "module: persistence", "type: feature"]
+blocked_by = []
+body = '''
+**Goal:** Stand up Postgres (with pgvector) as the single store and replace the
+in-memory repositories with a real, migrated schema.
+
+**Why now:** Everything in Phase 0 — durable capture, embeddings, recall,
+reminders — needs a real store. The spec is explicit: Postgres + pgvector is the
+one and only store for the MVP (§13.2). Today `apps/api/src/modules/*/*.repository.ts`
+are `Map`-backed and lose all data on restart.
+
+## How to do it
+1. Add a local dev DB: `docker-compose.yml` at the repo root running
+   `pgvector/pgvector:pg17` (Postgres + the `vector` extension), plus a
+   `.env` `DATABASE_URL`. Document `pnpm db:up` in the README.
+2. Pick an ORM/driver — **Drizzle ORM** (`drizzle-orm` + `drizzle-kit`) fits the
+   TS-everywhere goal and gives typed SQL + migrations. Create a
+   `apps/api/src/db/` with the client and a `schema.ts`.
+3. Model the tables from the contracts in `@thebrain/types`:
+   - `users` (mirror `userSchema` + `password_hash`)
+   - `memories` (mirror `memorySchema`; `heat real`, `tier text`, `embedding vector(1024)` nullable for now, `tsv tsvector` for FTS later)
+   - `refresh_tokens` (for the next issue)
+   Enable the `vector` extension in the first migration.
+4. Add migration scripts (`db:generate`, `db:migrate`) and wire `db:migrate`
+   into the API `dev`/`start` boot.
+5. Replace `auth.repository.ts` and `memory.repository.ts` bodies with Drizzle
+   queries, keeping their current method signatures so services don't change.
+
+## Acceptance criteria
+- [ ] `docker compose up` brings up Postgres+pgvector; `pnpm --filter @thebrain/api db:migrate` applies the schema.
+- [ ] Register → restart API → login still works (data survives restarts).
+- [ ] `memory.repository` reads/writes the `memories` table; no `Map` left in the repos.
+- [ ] `DATABASE_URL` documented in `apps/api/.env.example`.
+'''
+
+[[issues]]
+key = "auth-persistence"
+title = "Move auth to Postgres + add refresh-token rotation"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: backend", "module: auth", "type: feature"]
+blocked_by = ["db-foundation"]
+body = '''
+**Goal:** Back the auth module with the database and make refresh tokens
+revocable + rotating instead of stateless-forever.
+
+**Why now:** The loop needs a stable identity that survives restarts, and the
+current refresh flow (`apps/api/src/modules/auth/auth.service.ts`) just re-signs
+on any valid token with no server-side record — a logout or compromise can't be
+revoked.
+
+## How to do it
+1. Point `auth.repository.ts` at the `users` table (from the persistence issue).
+2. Persist refresh tokens in `refresh_tokens` (hash them — store `sha256(token)`,
+   `user_id`, `expires_at`, `revoked_at`). On `refresh`, verify the row exists
+   and is unrevoked, then **rotate**: revoke the old row, issue a new pair.
+3. Add `POST /auth/logout` that revokes the presented refresh token.
+4. Keep the `@thebrain/types` auth contracts unchanged; this is internal.
+
+## Acceptance criteria
+- [ ] Refresh rotates: the old refresh token is rejected after one use.
+- [ ] Logout revokes the token (subsequent refresh → 401).
+- [ ] Users + tokens persist across API restarts.
+'''
+
+[[issues]]
+key = "capture-pipeline"
+title = "Durable capture: instant ACK, idempotency, async processing seam"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: backend", "module: capture", "type: feature"]
+blocked_by = ["db-foundation"]
+body = '''
+**Goal:** Turn the capture stub into the real write path — append a durable row
+and ACK in <400ms, with processing (transcription/embedding) happening *after*
+the ACK, never blocking the user.
+
+**Why now:** "Write is instant, thinking is async" is the load-bearing principle
+of capture (§01, §04). Today `memory.service.capture()` does its (stubbed) work
+synchronously before responding. The `idempotencyKey` in `CaptureRequest` is
+accepted but not enforced.
+
+## How to do it
+1. On `POST /memory/capture`: write the row with `status='captured'` and return
+   `{ memoryId, accepted: true }` immediately (202).
+2. Enforce idempotency: unique index on `(user_id, idempotency_key)`; on
+   conflict, return the existing `memoryId` (retries never double-write).
+3. Introduce a processing seam: enqueue a job (a `pg`-backed queue like
+   **pg-boss**, or a simple `status`-polling worker for now) that moves the
+   memory `captured → encoding → active`. Keep the encoder itself a no-op stub
+   here — the embedding/transcription issues fill it in.
+4. Measure ACK latency and log p95.
+
+## Acceptance criteria
+- [ ] Capture returns 202 in <400ms p95 with no AI work on the request path.
+- [ ] Re-POSTing the same `idempotencyKey` returns the same `memoryId`, no duplicate row.
+- [ ] A memory visibly transitions `captured → active` via the async worker.
+'''
+
+[[issues]]
+key = "embeddings-pgvector"
+title = "Embed memories on write and store vectors in pgvector"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["capture-pipeline"]
+body = '''
+**Goal:** In the async encode step, embed each memory's text and store the
+vector so recall can do ANN search.
+
+**Why now:** Recall (the next issue) is "embed the query, ANN top-k" — it needs
+vectors. This is the lite P04 store from §13.
+
+## How to do it
+1. Add an embeddings client behind an interface (`EmbeddingProvider`) so the
+   model is swappable. Default to **Voyage-3** (`voyage-3`, 1024-dim) per the
+   stack table, with the API key in env; fall back to OpenAI `text-embedding-3`.
+2. In the encode worker (from capture-pipeline), embed `memory.text` and
+   `UPDATE memories SET embedding = $vec`. Match the `vector(N)` dimension to the
+   model in the migration.
+3. Create an ANN index: `CREATE INDEX ... USING hnsw (embedding vector_cosine_ops)`.
+4. Compute `salience` with a cheap heuristic for now (length/keyword) — full
+   salience is a Phase 1 encoder concern; keep it in `@thebrain/core`.
+
+## Acceptance criteria
+- [ ] New captures get a non-null `embedding` within a few seconds of the ACK.
+- [ ] An HNSW (or IVMFlat) index exists on `memories.embedding`.
+- [ ] Embedding provider is behind a swappable interface with the key in `.env.example`.
+'''
+
+[[issues]]
+key = "recall-agent"
+title = "Recall: ANN retrieval + grounded answer with citations (replace substring ask)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: L", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["embeddings-pgvector"]
+body = '''
+**Goal:** Replace the substring `ask` stub with the real single Recall agent:
+embed the query, ANN top-k over pgvector, hand hits to a fast LLM, return an
+answer **with citations** to the source memories and a confidence score.
+
+**Why now:** This is the recall half of the loop (§13 week 3–4). Per §13.5 the
+one fake you must never ship is missing citations — a recall answer that can't
+point at its memories is "a hallucination with good posture."
+
+## How to do it
+1. In `memory.service.ask()`: embed the query (same provider as writes), run
+   `ORDER BY embedding <=> $q LIMIT k` to get top-k memories.
+2. Build a grounded prompt for a fast model (**Claude Haiku** per the stack) that
+   MUST answer only from the provided memories and cite them by id. Use the
+   `@thebrain/types` `AskResponse` shape (`answer`, `confidence`, `citations[]`).
+3. Calibrate `confidence` from retrieval scores (e.g. top hit similarity); when
+   nothing clears a threshold, answer "I don't have a memory about that" rather
+   than inventing.
+4. Put the LLM client behind a swappable interface (sets up the Phase 2 router).
+
+## Acceptance criteria
+- [ ] `POST /memory/ask` returns an answer grounded in retrieved memories, each citation pointing at a real `memoryId`.
+- [ ] Asking about something not in the corpus yields a low-confidence "don't know", not a fabrication.
+- [ ] No substring matching remains in the ask path.
+'''
+
+[[issues]]
+key = "transcription"
+title = "Voice capture: audio upload + async speech-to-text"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: M", "scope: backend", "module: capture", "type: feature"]
+blocked_by = ["capture-pipeline"]
+body = '''
+**Goal:** Let a captured voice note become searchable text — upload the audio,
+ACK instantly, transcribe asynchronously, then run the normal encode pipeline on
+the transcript.
+
+**Why now:** §13 week 2. Voice is half of capture (§01) and the spec wants
+on-device draft → server re-transcription. Text-only capture works without this,
+so it's P1 not P0.
+
+## How to do it
+1. Accept an audio blob (multipart or a presigned upload) on capture; store the
+   object (local disk for dev, S3/R2 later) and the row with `source='voice'`,
+   `status='captured'`.
+2. In the async worker, call a server STT pass — **Deepgram** or
+   **Whisper-v3 on Groq** per the stack — and write the transcript into
+   `memory.text`, then continue to embedding.
+3. Behind an interface (`Transcriber`) so the provider is swappable.
+
+## Acceptance criteria
+- [ ] A spoken note is ACK'd instantly and its transcript appears as `memory.text` within seconds.
+- [ ] Audio is stored durably; transcription failures retry without losing the capture.
+'''
+
+[[issues]]
+key = "mobile-capture-wire"
+title = "Wire the Expo capture screen to the API (auth + instant ACK + voice)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: mobile", "module: capture", "type: feature"]
+blocked_by = ["capture-pipeline", "auth-persistence"]
+body = '''
+**Goal:** Make the mobile capture screen actually capture — authenticate, POST
+to `/memory/capture`, show the instant ACK, and support a voice record button.
+
+**Why now:** §13 week 1. Today `apps/mobile/app/index.tsx` just clears local
+state; `apps/mobile/src/lib/api.ts` has a `capture()` client but it's unused and
+there's no auth/token storage.
+
+## How to do it
+1. Add a minimal auth flow: login screen → store tokens in `expo-secure-store`;
+   an auth context that injects the bearer token into `api`.
+2. Generate an `idempotencyKey` (uuid) per capture; call `api.capture()`; show
+   an optimistic "caught it" state the instant the 202 returns.
+3. Add voice: `expo-av`/`expo-audio` record button → upload to the audio path
+   from the transcription issue (degrade gracefully if that ships later).
+4. Empty-state copy that invites the first capture (§13 week 6).
+
+## Acceptance criteria
+- [ ] From a logged-in device, typing a thought and hitting capture creates a memory server-side.
+- [ ] The ACK feels instant (no spinner waiting on processing).
+- [ ] Tokens persist across app restarts via secure storage.
+'''
+
+[[issues]]
+key = "admin-ask-ui"
+title = "Ask + memory-browse UI in the Next.js admin"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: frontend", "module: admin", "type: feature"]
+blocked_by = ["recall-agent", "auth-persistence"]
+body = '''
+**Goal:** A clean Ask surface in the admin — type a question, see the answer plus
+the memories it cited, tap through to the originals — and a simple list to browse
+the working set.
+
+**Why now:** §13 week 4: "recall is a place you go, not an API you curl."
+Citations must be visible and clickable from day one. `apps/admin/src/lib/api.ts`
+already has typed `login`/`listMemories`; this builds the screens.
+
+## How to do it
+1. Add a login page using the existing `api.login`; keep the access token in
+   memory + httpOnly cookie (or a simple client store for the MVP).
+2. Add `api.ask()` to the client (typed with `AskRequest`/`AskResponse`).
+3. Build `/ask`: question box → render `answer`, a confidence indicator, and a
+   list of citation cards (text + tier badge) that expand to the full memory.
+4. Build `/memories`: paginated list from `listMemories`, hottest first.
+
+## Acceptance criteria
+- [ ] Asking a question shows a grounded answer with clickable citations.
+- [ ] The memory list renders real data from the API behind auth.
+- [ ] Unauthed access redirects to login.
+'''
+
+[[issues]]
+key = "reminders-push"
+title = "Basic reminders: parse a time, schedule a timer, fire a push notification"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: L", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["capture-pipeline", "mobile-capture-wire"]
+body = '''
+**Goal:** A capture like "remind me to call Sam Friday" parses a time, schedules
+a durable timer, and fires a push notification when it's due. One dumb rule — no
+triage, no budget (that's Phase 1).
+
+**Why now:** §13 week 5 — this *closes the loop* (the system reaches back out).
+Reminders pay off with a corpus of one (§13.6), so they're core MVP, not later.
+
+## How to do it
+1. Detect prospective captures: a lightweight parse (chrono-node) that extracts a
+   datetime; mark the memory `type='prospective'` with `expiresAt`/`deliverAt`.
+2. Schedule durably — a `pg-boss` delayed job (or a `scheduled_notifications`
+   table polled by the worker). The spec's destination is Temporal; for Phase 0
+   a pg-backed timer is the correct fake.
+3. Deliver via **Expo Push Notifications** (store the device's Expo push token at
+   login; POST to Expo's push API when due). Model rows on the `Notification`
+   type in `@thebrain/types`.
+4. Register the device token from the mobile app.
+
+## Acceptance criteria
+- [ ] "remind me … Friday" schedules a notification for the parsed time.
+- [ ] The push fires on time, end-to-end, and survives an API restart before firing.
+- [ ] Delivered/dismissed timestamps are recorded on the notification row.
+'''
+
+[[issues]]
+key = "privacy-baseline"
+title = "Privacy baseline: encryption-at-rest, secrets hygiene, and a `private` flag"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["db-foundation"]
+body = '''
+**Goal:** Establish the day-one privacy constraints: encryption-at-rest, real
+secrets management, and a `private` flag on memories that guarantees they never
+go to a third-party model.
+
+**Why now:** §13.7 R1 is explicit — privacy is an *architectural constraint from
+the first commit*, not a Phase 2 feature, because a single leak is unsurvivable.
+The full vault (per-memory keys, on-device path) is the Phase 2 epic; this is the
+non-negotiable baseline that gates it.
+
+## How to do it
+1. Encryption-at-rest: enable it on the managed Postgres (Neon) and document it;
+   for local dev note the expectation.
+2. Secrets: move all secrets to env/secret manager, ensure `.env` is gitignored
+   (it is), add a secrets section to the README, and rotate the placeholder JWT
+   secrets out of `.env.example`.
+3. Add `is_private boolean` to `memories` and thread it through `@thebrain/types`.
+   In the recall/encode paths, route `private` memories only to first-party or
+   local models — never to a third-party API. For Phase 0 this can mean "private
+   memories are excluded from LLM calls" until the on-device path exists.
+
+## Acceptance criteria
+- [ ] A memory marked `private` is provably never included in a third-party model request (test asserts it).
+- [ ] No real secret is committed; `.env.example` holds only placeholders.
+- [ ] Encryption-at-rest is enabled and documented.
+'''
+
+[[issues]]
+key = "ci-pipeline"
+title = "CI: lint, type-check, build, and test on every PR"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: S", "scope: infra", "module: platform", "type: chore"]
+blocked_by = []
+body = '''
+**Goal:** A GitHub Actions workflow that runs the Turbo pipeline on every PR so
+regressions are caught before merge.
+
+**Why now:** The monorepo already exposes `lint`, `type-check`, and `build` turbo
+tasks; nothing runs them in CI yet. Cheap to add, compounds immediately.
+
+## How to do it
+1. `.github/workflows/ci.yml`: checkout, setup-node 22, `corepack enable`,
+   `pnpm install --frozen-lockfile`, then `pnpm type-check`, `pnpm lint`,
+   `pnpm build`, `pnpm test`.
+2. Cache the pnpm store and the Turbo cache for speed.
+3. Require the check on `main` (branch protection).
+
+## Acceptance criteria
+- [ ] PRs show a passing/failing CI check running type-check + lint + build (+ test once it exists).
+- [ ] `main` is protected behind a green CI run.
+'''
+
+[[issues]]
+key = "testing-setup"
+title = "Test harness: Vitest + API integration tests for the loop"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: M", "scope: shared", "module: platform", "type: chore"]
+blocked_by = []
+body = '''
+**Goal:** A test runner wired into Turbo with a starter suite covering the auth
+and memory flows, so the loop has a safety net.
+
+**Why now:** There are zero automated tests today; the end-to-end behaviour was
+only smoke-tested by hand. As the encode/recall paths grow, tests stop
+regressions.
+
+## How to do it
+1. Add **Vitest** at the root and a `test` task in `turbo.json`.
+2. API integration tests with **supertest** against `createApp()`: register →
+   login → capture → ask → unauthorized-is-401. Use a throwaway test DB (or the
+   in-memory repos behind a flag) so tests are hermetic.
+3. Unit tests for `@thebrain/core` heat math (`computeHeat`, `tierForHeat`).
+
+## Acceptance criteria
+- [ ] `pnpm test` runs green locally and in CI.
+- [ ] The auth + four-verb happy path and the 401 path are covered.
+- [ ] `@thebrain/core` heat/tier functions have unit tests.
+'''
+
+# ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
+
+[[issues]]
+key = "read-path"
+title = "EPIC: Recall as a full read-path state machine (§05)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: recall", "type: epic"]
+blocked_by = ["recall-agent"]
+body = '''
+**Goal:** Evolve the single ANN call into the full read path: query planning,
+hybrid retrieval fusion (vector + BM25 + graph-prox + heat), reranking, grounded
+reconstruction, confidence calibration, and spreading-activation on a miss.
+
+**Why now:** Phase 1 turns "one agent, one ANN call" into the §05 recall graph.
+Depends on the Phase 0 recall agent existing first.
+
+## Scope (expect to split into sub-issues)
+- Hybrid retrieval with the `retrieval_score = α·vec + β·bm25 + γ·graph + δ·heat`
+  weights already defined in `@thebrain/core`.
+- pg FTS (`tsvector` + `pg_trgm`) for the BM25/keyword component.
+- Reranking + grounded reconstruction; spreading activation over the graph on a
+  low-confidence miss.
+
+## Acceptance criteria
+- [ ] Graph-walk + hybrid recall beats pure-vector on a held-out question set (§13.2 exit criterion).
+- [ ] Confidence is calibrated; misses spread-activate instead of failing flat.
+'''
+
+[[issues]]
+key = "tiering-engine"
+title = "EPIC: The heat/tiering engine — continuous migration, hysteresis, decay GC (§06)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: memory", "type: epic"]
+blocked_by = ["recall-agent"]
+body = '''
+**Goal:** Make heat a live control loop: recompute heat, migrate memories across
+hot/warm/cool/cold/frozen tiers, with hysteresis to stop thrashing and a
+forgetting GC that decays indexes but never deletes data.
+
+**Why now:** Phase 1. The `computeHeat`/`tierForHeat` primitives exist in
+`@thebrain/core`; this builds the engine that *applies* them continuously and
+re-warms on access (recall is a lossy write).
+
+## Scope
+- Scheduled heat recompute job + tier migration with hysteresis bands.
+- Re-warm on access (bump `access_count`, `last_accessed_at`).
+- Freeze/thaw protocol; forgetting GC that drops hot-path index entries for cold
+  data while preserving the row.
+
+## Acceptance criteria
+- [ ] >70% of the corpus demotes to WARM/COOL and HOT recall stays sub-200ms (§13.2 exit criterion).
+- [ ] No thrashing across tier boundaries (hysteresis verified).
+'''
+
+[[issues]]
+key = "consolidation"
+title = "EPIC: Nightly consolidation — the sleep window (§08)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: memory", "type: epic"]
+blocked_by = ["tiering-engine"]
+body = '''
+**Goal:** A nightly per-user batch that turns captures into knowledge:
+compaction, near-duplicate merging, cluster summarization, decay, link
+strengthening, belief migration, and insight mining for proactive nudges.
+
+**Why now:** Phase 1. Must be idempotent and resumable, run when compute is cheap.
+
+## Scope
+- Durable, resumable batch (the destination is Temporal; orchestration epic).
+- Compaction/dedup, summarization, link strengthening, insight extraction that
+  feeds proactive notifications.
+
+## Acceptance criteria
+- [ ] Runs unattended for 14 nights with zero data-loss incidents (idempotent, resumable — §13.2).
+- [ ] Produces insights that the notification layer can surface.
+'''
+
+[[issues]]
+key = "knowledge-graph"
+title = "EPIC: Knowledge graph — entity linking + graph-proximity recall (§10)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: memory", "type: epic"]
+blocked_by = ["recall-agent"]
+body = '''
+**Goal:** Extract entities and typed links at encode time and build the knowledge
+graph so recall can use associations, not just vector similarity.
+
+**Why now:** Phase 1 — earn it with a held-out eval showing graph-walk beats
+pure-vector (§13.5). The `links`/`entities` fields already exist on the memory
+object in `@thebrain/types`.
+
+## Scope
+- Entity extraction + typed-link creation in the encode pipeline.
+- Graph storage: start in Postgres (`pg`/AGE), graduate to Neo4j in Phase 2.
+- Graph-proximity component feeding the read-path fusion score.
+
+## Acceptance criteria
+- [ ] "What connects to X" returns associations, not just nearest neighbours.
+- [ ] Graph-prox measurably improves recall on the eval set.
+'''
+
+[[issues]]
+key = "multi-agent"
+title = "EPIC: Multi-agent system — Temporal + LangGraph supervisor & roster (§03, §09)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: recall", "type: epic"]
+blocked_by = ["read-path"]
+body = '''
+**Goal:** Introduce durable orchestration (Temporal) and a LangGraph supervisor
+with the full agent roster (encoder, scheduler, insight-miner, conflict-resolver,
+recall) replacing the single in-process function.
+
+**Why now:** Phase 1 — complexity follows need (§13.5): build this when one agent
+can't do the job. Temporal endures, LangGraph reasons; a durable activity invokes
+a graph.
+
+## Scope
+- Temporal worker + workflows for the async pipelines (encode, consolidation,
+  reminders graduate here from pg-boss).
+- LangGraph supervisor + agent I/O contracts and per-agent model class.
+- Note: our backend is Node/Express; the cognition graphs may run as a Python
+  (FastAPI + LangGraph) service — decide single-language vs polyglot here.
+
+## Acceptance criteria
+- [ ] Encode/consolidation/reminders run as durable Temporal workflows (retries, resumable).
+- [ ] A supervisor routes work to the right agent with a per-agent model budget.
+'''
+
+[[issues]]
+key = "notification-policy"
+title = "EPIC: Notification policy — triage, budget, backpressure, dismissal feedback (§07)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: notifications", "type: epic"]
+blocked_by = ["reminders-push"]
+body = '''
+**Goal:** Upgrade the one-dumb-rule reminder into a policy-governed delivery pipe:
+usefulness−cost scoring, a strict per-day budget, quiet-hours/circadian logic,
+backpressure-to-digest, a creepiness check, and a dismissal feedback loop.
+
+**Why now:** §13.7 R3 — proactivity is a one-way trust budget; the moment the
+system sends a ping the user *didn't* schedule, triage becomes a P0. This is the
+gate that keeps the proactive layer from getting muted.
+
+## Scope
+- Four trigger sources (time/place/pattern/insight) → one scored, policy-gated pipe.
+- Per-day budget, quiet hours, urgency preemption, dismissal lowers future thresholds.
+
+## Acceptance criteria
+- [ ] Notification dismissal rate < 20% (§13.2 exit criterion).
+- [ ] The system stays silent rather than send a low-value ping; budgets are enforced.
+'''
+
+# ═══════════════════════════════ PHASE 2 ═══════════════════════════════════
+
+[[issues]]
+key = "services-split"
+title = "EPIC: Split the monolith into edge / product / cognition services (§03)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: XL", "scope: infra", "module: platform", "type: epic"]
+blocked_by = ["multi-agent"]
+body = '''
+**Goal:** Split the Express monolith along the §03 topology: an edge/capture API
+(low-latency instant-ACK), the product API, and the cognition service — each
+independently deployable.
+
+**Why now:** Phase 2 — only scale something proven (§13.9). The modular-monolith
+seam (`AppModule` per `src/modules/*`) was built to make this a lift-out, not a
+rewrite.
+
+## Acceptance criteria
+- [ ] Capture path runs on a separate low-latency edge deploy.
+- [ ] Cognition runs as its own service; product API brokers between them.
+- [ ] No regression in the loop during/after the split.
+'''
+
+[[issues]]
+key = "dedicated-stores"
+title = "EPIC: Graduate to dedicated Qdrant + Neo4j"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: L", "scope: infra", "module: persistence", "type: epic"]
+blocked_by = ["tiering-engine", "knowledge-graph"]
+body = '''
+**Goal:** Move the vector index to Qdrant and the graph to Neo4j once a single
+Postgres can't hold them at the latency required.
+
+**Why now:** Phase 2, and only when it hurts (§13.5) — a scale problem is a good
+problem to have. The vector/graph access was kept behind repository interfaces so
+this is a backend swap.
+
+## Acceptance criteria
+- [ ] Filtered hybrid search served by Qdrant; graph queries by Neo4j.
+- [ ] Migration is online (no recall downtime) and reversible.
+'''
+
+[[issues]]
+key = "vault-privacy"
+title = "EPIC: The vault — per-memory encryption + on-device private mode (§11)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: XL", "scope: backend", "module: platform", "type: epic"]
+blocked_by = ["privacy-baseline"]
+body = '''
+**Goal:** Build the full vault: per-memory encryption for sensitive captures and
+an on-device path so the most private memories are never processed by any
+third-party model.
+
+**Why now:** §13.7 R1 — this is *the gate into onboarding strangers*, not optional
+polish. Builds on the Phase 0 privacy baseline.
+
+## Acceptance criteria
+- [ ] A sensitive memory can be marked private and is provably never sent to a third-party model.
+- [ ] Zero privacy incidents; a written, rehearsed incident plan exists (§13.2).
+'''
+
+[[issues]]
+key = "eval-harness"
+title = "EPIC: Recall-quality eval harness with a CI gate (§12)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: L", "scope: backend", "module: recall", "type: epic"]
+blocked_by = ["recall-agent"]
+body = '''
+**Goal:** Make recall quality a tracked, regression-tested number — an eval suite
+that runs in CI and blocks deploys that regress recall.
+
+**Why now:** Phase 2 — once there are users whose corpus you can't manually
+inspect, "did this deploy make recall worse?" can't be eyeballed (§13.5). Starts
+as the hand-curated question set from the Phase 1 exit criteria.
+
+## Acceptance criteria
+- [ ] Recall quality is a number in CI; no deploy may regress it past a threshold (§13.2).
+- [ ] The eval set grows from the Phase 1 held-out questions.
+'''
+
+[[issues]]
+key = "cost-guards"
+title = "EPIC: Model routing + per-user cost guards (§12)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: platform", "type: epic"]
+blocked_by = ["multi-agent"]
+body = '''
+**Goal:** Replace the hard-coded model choices with a router (LiteLLM/Portkey) that
+does fallback, hot-swap, and enforces per-user cost caps so one user can't run up
+unbounded spend.
+
+**Why now:** Phase 2 — multi-tenant economics force the guard (§13.5). The LLM and
+embedding clients were already put behind swappable interfaces in Phase 0 for
+exactly this.
+
+## Acceptance criteria
+- [ ] Model calls go through one interface with fallback + hot-swap.
+- [ ] A per-user budget cap stops a runaway; cost per user is observable.
+'''
