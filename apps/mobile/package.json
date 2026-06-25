@@ -29,7 +29,7 @@
     "react-native-web": "~0.21.0"
   },
   "devDependencies": {
-    "@babel/core": "8.0.1",
+    "@babel/core": "^7.29.7",
     "@thebrain/eslint-config": "workspace:*",
     "@thebrain/typescript-config": "workspace:*",
     "@types/react": "19.2.17",
