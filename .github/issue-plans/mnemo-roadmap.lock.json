@@ -128,5 +128,15 @@
     "number": 29,
     "url": "https://github.com/Jaybhade/TheBrain/issues/29",
     "title": "Fix Express 5 crash: validate middleware reassigns read-only req.query"
+  },
+  "memory-model-fidelity": {
+    "number": 31,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/31",
+    "title": "Fine-grain the memory object to full \u00a711 fidelity"
+  },
+  "admin-ops-dashboards": {
+    "number": 32,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/32",
+    "title": "Single-user ops console in the Admin UI (embed service dashboards + stats)"
   }
 }

@@ -256,7 +256,7 @@ key = "capture-pipeline"
 title = "Durable capture: instant ACK, idempotency, async processing seam"
 milestone = "Phase 0 · Prove the loop"
 labels = ["priority: P0", "size: M", "scope: backend", "module: capture", "type: feature"]
-blocked_by = ["db-foundation"]
+blocked_by = ["db-foundation", "memory-model-fidelity"]
 body = '''
 **Goal:** Turn the capture stub into the real write path — append a durable row
 and ACK in <400ms, with processing (transcription/embedding) happening *after*
@@ -319,7 +319,7 @@ key = "recall-agent"
 title = "Recall: ANN retrieval + grounded answer with citations (replace substring ask)"
 milestone = "Phase 0 · Prove the loop"
 labels = ["priority: P0", "size: L", "scope: backend", "module: recall", "type: feature"]
-blocked_by = ["embeddings-pgvector"]
+blocked_by = ["embeddings-pgvector", "memory-model-fidelity"]
 body = '''
 **Goal:** Replace the substring `ask` stub with the real single Recall agent:
 embed the query, ANN top-k over pgvector, hand hits to a fast LLM, return an
@@ -617,6 +617,87 @@ future query-validated route. Found while implementing #1.
 - [ ] `GET /api/memory` returns 200 (no `req.query` TypeError) with auth.
 - [ ] Query validation still coerces/defaults (`limit` default 20, max 100) and rejects invalid input with 400.
 - [ ] `pnpm --filter @thebrain/api type-check` + root `lint`/`build` stay green.
+'''
+
+[[issues]]
+key = "memory-model-fidelity"
+title = "Fine-grain the memory object to full §11 fidelity"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: L", "scope: shared", "module: memory", "type: feature"]
+blocked_by = []
+body = '''
+**Goal:** Bring the memory object up to the architecture's §11 spec. #1 stood up
+a deliberately thin starter schema; this fleshes out the ~20-column
+source-of-truth row so capture (#3) and recall (#5) build on the real model
+instead of a stub.
+
+**Why now:** §11 calls the memory object "twenty small fields, the whole
+system's behaviour" — it's the coordination surface every plane reads/writes.
+Getting it right *before* layering capture/recall/tiering avoids reshaping the
+core table (and its migrations) under those features later. This refines the
+contracts in `@thebrain/types` (`packages/types/src/memory.ts`) and the Drizzle
+schema (`apps/api/src/db/schema.ts`).
+
+## What §11 adds over the current schema
+1. **`mem_type` — add `emotional`** → `episodic | semantic | prospective | emotional | procedural`. Each type has a distinct lifecycle (§11.3).
+2. **New columns** (mirror the §11 DDL):
+   - `summary` (encoder's structured form — distinct from `content`/raw `text`; the unit most queries match/display).
+   - `confidence` (real 0–1 — how trustworthy; drives recall trust + belief migration).
+   - `raw_ref` (text — object-storage/MinIO key for the verbatim audio/original; nullable).
+   - `ttl_at` (timestamptz null — soft expiry; align/rename the current `expiresAt`).
+   - `provenance` (jsonb — `{ origin: {source, at, device}, history: [...] }`; the trust + version trail).
+   - `type_attrs` (jsonb — the per-`mem_type` typed sub-schema from §11.7; episodic→participants/event_time/location, prospective→trigger_spec/fire_state/workflow_id, semantic→source_memory_ids/subject/predicate, emotional→valence/arousal, procedural→steps/applies_to).
+3. **Status model — adopt §11's `active | tombstoned`** (never hard-delete). Keep the encode-pipeline progress (`captured/encoding/active`) as a SEPARATE concern (e.g. an `encode_state` column or derive it), so `status` means *visibility* exactly as §11 specifies. Document the split.
+4. **Versioning as a lossy rewrite** (§11.7): a `summary` rewrite bumps `version` and appends `{v, summary, cause, at}` to `provenance.history` (diff trail, not full copies).
+5. **Indexes** (§11.4): timeline `(user_id, created_at desc)`, partial ttl, `(user_id, heat desc)`, GIN on `provenance` (jsonb_path_ops), pg_trgm GIN on `content`/`summary`, partial migration index, type-scoped, and the `status='active'` partial. Add what's useful now; note any deferred.
+
+## How to do it
+1. Update `packages/types/src/memory.ts`: extend `MEMORY_TYPES`, add the zod fields above, add the `type_attrs` discriminated sub-schemas, switch the status contract to `active|tombstoned` (+ separate encode-state), model `provenance`. Keep `@thebrain/core` heat inputs intact.
+2. Update `apps/api/src/db/schema.ts` to match; generate a migration (`pnpm --filter @thebrain/api db:generate`) and apply it.
+3. Update the repos/service mapping (`memory.repository.ts`, `memory.service.ts`) to the new shape; default `confidence`/`salience`, write `provenance.origin` on capture, set `status='active'`.
+4. Document the **one-truth / cross-store key invariant** (§11.5–11.6) in a short note: `memory_object.id` addresses the memory in every future store (Qdrant/Neo4j/Temporal/MinIO); derived stores are rebuildable projections. (No new stores here — just the contract.)
+
+## Acceptance criteria
+- [ ] `@thebrain/types` memory schema matches §11 (five types incl. `emotional`, summary/confidence/raw_ref/ttl_at/provenance/type_attrs, active|tombstoned status).
+- [ ] Drizzle schema + a migration reflect the new columns; `db:migrate` applies cleanly against Postgres.
+- [ ] Capture writes `provenance.origin` and a valid `type_attrs` for the memory's type; a recall-rewrite path bumps `version` + appends to `provenance.history` (unit-level or scripted proof).
+- [ ] `type-check` / `lint` / `build` green; existing capture→list→ask loop still works.
+'''
+
+[[issues]]
+key = "admin-ops-dashboards"
+title = "Single-user ops console in the Admin UI (embed service dashboards + stats)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P2", "size: M", "scope: frontend", "module: admin", "type: feature"]
+blocked_by = []
+body = '''
+**Goal:** Surface the backing-service dashboards and a few live stats *inside the
+Admin UI*, so the operator (just you, for now) has one place to watch the stack
+instead of remembering a handful of localhost ports.
+
+**Why now:** The admin is single-user and trusted, so it's the natural home for
+ops. Right now "how do I see it" means juggling MinIO console (:9001), the NATS
+monitor (:8222), and `psql` by hand — fine for a demo, friction for daily use.
+
+## How to do it
+1. Add an `/ops` route in `apps/admin` (App Router) gated behind admin auth
+   (reuse the auth from `admin-ask-ui` / the typed client). Since it's
+   single-user, keep it simple.
+2. **Service dashboards** — link out and/or embed:
+   - MinIO console (`http://localhost:9001`), NATS monitoring (`http://localhost:8222`).
+   - Embed via `<iframe>` where the service allows it; otherwise a clearly-labelled launch card with status. Read the URLs from env (`NEXT_PUBLIC_*`) so prod points elsewhere.
+3. **Live stats** from the API (add small read-only admin endpoints as needed,
+   admin-role-guarded): memory counts by tier, total users/memories, recent
+   captures, and a per-service health row (reuse `/api/health`, extend with DB/
+   Redis/NATS/MinIO pings).
+4. Make it the admin landing section. Keep secrets server-side; don't leak
+   connection strings to the client.
+
+## Acceptance criteria
+- [ ] `/ops` in the admin shows service cards (MinIO, NATS, Postgres, Redis) with a health indicator and a link/embed to each dashboard.
+- [ ] Live counts (users, memories, memories-by-tier) render from an admin-guarded API endpoint.
+- [ ] Dashboard URLs come from env; no secret/connection string is exposed to the browser.
+- [ ] Access is gated to an authenticated admin user.
 '''
 
 # ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
