@@ -69,6 +69,48 @@ pnpm --filter @thebrain/admin dev    # http://localhost:3000
 pnpm --filter @thebrain/mobile dev   # Expo dev server
 ```
 
+## Running with Docker
+
+A single command brings up the whole local stack in containers: the backing services
+(Postgres + pgvector, Redis, NATS JetStream, MinIO object storage) plus the app images.
+
+```bash
+cp .env.example .env   # connection strings + placeholder secrets for the stack
+```
+
+**Services only** — run the backing services in containers and the apps from source
+(fastest inner loop, hot reload):
+
+```bash
+pnpm infra:up   # postgres, redis, nats, minio (detached, each with a healthcheck)
+pnpm dev        # api + admin from source, pointed at the containers via apps/api/.env
+
+pnpm infra:logs # tail service logs
+pnpm infra:down # stop & remove the service containers
+```
+
+**Full stack** — build and run the app images too (reproducible, what CI/prod resemble):
+
+```bash
+pnpm stack:up   # backing services + api & admin images (built, detached)
+```
+
+`api` and `admin` are built from their own multi-stage Dockerfiles (`turbo prune --docker`
+for a lean per-app context) and wait for the backing services to report healthy via
+`depends_on: condition: service_healthy`. The app services live under the compose `apps`
+profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds the apps.
+
+| Endpoint | URL |
+| --- | --- |
+| API | http://localhost:4000/api/health |
+| Admin | http://localhost:3000 |
+| MinIO console | http://localhost:9001 |
+| NATS monitoring | http://localhost:8222 |
+
+> **Mobile (Expo) is intentionally excluded** from the containerised stack — it runs via
+> Expo tooling (`pnpm --filter @thebrain/mobile dev`) on the host, not as a server
+> container.
+
 ## Workspace tasks
 
 | Command | What it does |

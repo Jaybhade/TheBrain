@@ -1,0 +1,151 @@
+# TheBrain — local containerised stack.
+#
+#   pnpm infra:up    backing services only (postgres, redis, nats, minio) — run `pnpm dev` against them
+#   pnpm stack:up    everything: backing services + the api & admin app images
+#
+# Backing services are the default profile, so `docker compose up` starts them on their own.
+# The app images live under the `apps` profile and are only built/started with `--profile apps`.
+
+name: thebrain
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-thebrain}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-thebrain}
+      POSTGRES_DB: ${POSTGRES_DB:-thebrain}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - thebrain
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-thebrain} -d ${POSTGRES_DB:-thebrain}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - thebrain
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  nats:
+    image: nats:2-alpine
+    restart: unless-stopped
+    # -js enables JetStream; -m 8222 exposes the HTTP monitoring/health endpoint.
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+    networks:
+      - thebrain
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wget --no-verbose --tries=1 --spider http://localhost:8222/healthz || exit 1"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  minio:
+    image: minio/minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-thebrain}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-thebrain-secret}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - thebrain
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    profiles: ["apps"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-me-access-secret}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-refresh-secret}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-900}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-1209600}
+      # Connection strings point at the compose service hostnames.
+      DATABASE_URL: postgres://${POSTGRES_USER:-thebrain}:${POSTGRES_PASSWORD:-thebrain}@postgres:5432/${POSTGRES_DB:-thebrain}
+      REDIS_URL: redis://redis:6379
+      NATS_URL: nats://nats:4222
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-thebrain}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-thebrain-secret}
+      S3_BUCKET: ${S3_BUCKET:-thebrain}
+    ports:
+      - "4000:4000"
+    networks:
+      - thebrain
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  admin:
+    profiles: ["apps"]
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api}
+    ports:
+      - "3000:3000"
+    networks:
+      - thebrain
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  postgres-data:
+  redis-data:
+  nats-data:
+  minio-data:
+
+networks:
+  thebrain:
+    driver: bridge
