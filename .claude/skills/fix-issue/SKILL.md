@@ -1,10 +1,10 @@
 ---
 name: fix-issue
 description: >-
-  Autonomously take a GitHub issue from "todo" to an open pull request: pick the
+  Autonomously take a GitHub issue from "todo" to a merged pull request: pick the
   work, claim it, implement it test-first (TDD red→green→refactor where it
-  applies), verify, and ship a PR that closes the issue — updating status labels
-  along the way. Use this whenever the user wants to actually *do* a ticket
+  applies), verify, open a PR that closes the issue, and merge it — updating
+  status labels along the way. Use this whenever the user wants to actually *do* a ticket
   rather than just talk about it: "fix the next issue", "pick up the top
   priority ticket", "work the backlog", "grab issue #12 and implement it",
   "start on the highest-priority unblocked task", "knock out a P0", or hands you
@@ -105,7 +105,10 @@ pnpm type-check && pnpm lint && pnpm build && pnpm test
 Map each acceptance-criteria checkbox to the evidence that satisfies it. If
 something can't be made green, stop and report — a red build is not "done".
 
-### 5 · Ship
+### 5 · Ship and merge
+
+Open the PR, then merge it — the issue closes itself via `Closes #<n>`, which is
+the real "done" signal:
 
 ```bash
 git push -u origin <branch>
@@ -113,16 +116,34 @@ gh pr create -R <repo> --base main --head <branch> \
   --title "<type>(<scope>): <concise summary> (#<n>)" \
   --body-file <pr-body.md>
 gh issue edit <n> -R <repo> --remove-label "status: in-progress" --add-label "status: in-review"
+
+# merge it — squash keeps main's history one-commit-per-issue, and deleting the
+# branch keeps the repo tidy.
+gh pr merge <pr> -R <repo> --squash --delete-branch
 ```
 
-The PR body MUST contain `Closes #<n>` (so merging closes the issue — that's how
-it becomes "done"), a short summary of the change, and the acceptance-criteria
-checklist with each item ticked and a one-line note on how it was verified. Use
-Conventional Commits for the title (`feat`, `fix`, `chore`, `test`…).
+The PR body MUST contain `Closes #<n>` (so the merge auto-closes the issue), a
+short summary of the change, and the acceptance-criteria checklist with each item
+ticked and a one-line note on how it was verified. Use Conventional Commits for
+the title (`feat`, `fix`, `chore`, `test`…).
 
-**"Done" = merge.** The skill takes the issue to `in-review` and opens the PR; a
-human merges, which auto-closes the issue. Only move an issue straight to closed
-if the user explicitly asked for commit-straight-to-main instead of a PR.
+**Let the merge gate on what should gate it.** Merge only after the local checks
+are green. If `main` is protected with required status checks (e.g. the CI from
+issue #11), don't bypass them — use `--auto` so GitHub merges the moment they
+pass instead of forcing it:
+
+```bash
+gh pr merge <pr> -R <repo> --squash --delete-branch --auto
+```
+
+If the merge fails because `main` moved on under you, update the branch
+(`git fetch origin && git rebase origin/main`), push, and retry — never
+force-merge over a conflict.
+
+**"Done" = merged.** Once the squash merge lands, the issue auto-closes (the
+`in-review` label rides along on the now-closed issue, which is fine). Report the
+merged PR and the closed issue number back to the user. Only commit straight to
+`main` instead of this PR flow if the user explicitly asked for that.
 
 ## Guardrails
 
