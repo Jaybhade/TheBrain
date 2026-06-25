@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 04 · The Write Path</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 04 · THE WRITE PATH</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 04 · Ingestion</div>
+    <h1>The Write<br><span class="l2">Path</span></h1>
+    <div class="subline">// from a spoken sentence to a typed, embedded, scheduled memory object — without the user ever waiting for a single millisecond of it.</div>
+    <p class="lede">The write path has exactly one synchronous promise: <b>we will not lose what you just said.</b> Everything else — transcription, deduplication, structuring, embedding, graph resolution, scheduling, placement — happens <b>after</b> we have already told the client <code style="font-family:var(--mono);color:var(--live)">202 captured</code>. Because every stage downstream is asynchronous and <b>idempotent</b>, it can retry, reorder, and reprocess freely. A capture is durable the instant it lands on the bus; from there the pipeline is free to be slow, to fail, and to improve.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P00 · Edge</span>
+      <span class="plane-pill">P03 · Bus</span>
+      <span class="plane-pill">P04 · Encode</span>
+      <span class="plane-pill">P05 · Schedule</span>
+      <span class="plane-pill">P09 · Object</span>
+    </div>
+    <div class="law">
+      <div class="lab">The write-path invariant</div>
+      <code><span class="v">durable(capture)</span> <span class="o">⟸</span> <span class="h">append_to_bus(idempotency_key)</span> <span class="o">&lt;</span> <span class="c">100ms</span></code>
+      <code><span class="o">∀ stage ∈ pipeline:</span> <span class="v">apply(stage, key)</span> <span class="o">≡</span> <span class="v">apply(stage, key)</span> <span class="o">∘</span> <span class="v">apply(stage, key)</span></code>
+      <p>The first line is the user-facing contract: capture becomes durable before the ACK returns. The second is the engineering contract that makes the first survivable — every stage is idempotent on the capture key, so any of them can be replayed without corrupting state.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE SIX STEPS ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">04.1</span>
+      <h2>Six steps, one of them synchronous</h2>
+      <span class="sec-tag">capture → ack → admit → encode → index → schedule → place</span>
+    </div>
+    <p class="sec-sub">Step 1 is the only thing the user waits on. Steps 2 through 6 are <b>workers draining a log</b>, each fired by the previous stage publishing to the bus. Colours track the heat palette: <b>hot</b> is the instant path, <b>warm/amber</b> the structuring work, <b>cool</b> the indexing fan-out, and <b>green</b> the moment the memory goes live.</p>
+
+    <div class="flow">
+
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">1</div>
+        <div>
+          <h4>Capture &amp; ACK — the only synchronous step</h4>
+          <p>The client records audio (with an <b>on-device Whisper-tiny draft</b> for instant local echo) or plain text. The edge worker authenticates the session token, stamps the client-supplied <code>idempotency_key</code>, writes a <b>raw capture record</b> to the durable log, fires-and-forgets the audio blob to <b>R2</b>, and returns <code>202 captured</code>.</p>
+          <p>Target: <b>under 100ms</b> at p99, measured from the edge. No model is invoked, no database is queried beyond the auth cache, no embedding is computed. The raw text/draft is on the bus; the contract is met.</p>
+        </div>
+      </div>
+
+      <div class="step" style="--c:var(--warm)">
+        <div class="no">2</div>
+        <div>
+          <h4>Transcribe &amp; admit — accuracy pass + attention gate</h4>
+          <p>A transcription consumer picks the raw record off the bus. If it was audio, an <b>accuracy model</b> (Deepgram Nova / Whisper-large-v3) replaces the on-device draft and re-publishes the corrected text. The <b>ATTENTION GATE</b> then runs: it drops filler, accidental taps, and near-duplicates of recent captures <b>before anything is committed downstream</b>.</p>
+          <p>This is the only place the pipeline deliberately throws data away — and it is heavily biased toward <b>keeping</b> (see §04.4). The raw blob still survives on R2 even when the gate drops the text.</p>
+        </div>
+      </div>
+
+      <div class="step" style="--c:var(--amber)">
+        <div class="no">3</div>
+        <div>
+          <h4>Encode — text becomes structure</h4>
+          <p>The <b>encoder agent</b> (a fast model — Haiku-class / GPT-4o-mini-class) reads the admitted text and emits <b>one or more</b> <code>memory_object</code> drafts: a <code>type</code> (episodic / semantic / prospective / …), a one-line <code>summary</code>, extracted <code>entities[]</code>, a <code>salience</code> score in <code>[0,1]</code>, a <code>suggested_ttl</code>, and a self-reported <code>confidence</code>.</p>
+          <p>One capture often splits into several objects (see §04.5). Output is versioned — re-running a better encoder later produces <code>v2</code> without destroying <code>v1</code>.</p>
+        </div>
+      </div>
+
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">4</div>
+        <div>
+          <h4>Index — many doorways into one memory</h4>
+          <p>Each object fans out across stores so it can be recalled by <b>any</b> path the user's mind might take to it:</p>
+          <p><b>Embed → Qdrant</b> for semantic recall · <b>resolve entities → upsert nodes/edges in Neo4j</b> for associative recall · <b>timestamp → B-tree</b> for "what did I do last Tuesday" · <b>keywords → Postgres FTS + trigram</b> for tip-of-the-tongue and typo-tolerant recall.</p>
+          <p>The fan-out is parallel and each leg is independently idempotent — a failed Neo4j upsert never blocks the Qdrant write.</p>
+        </div>
+      </div>
+
+      <div class="step" style="--c:var(--amber)">
+        <div class="no">5</div>
+        <div>
+          <h4>Schedule intentions — if the text implies a future</h4>
+          <p>If encode flagged a <b>prospective</b> object — "call mom tonight", "rent's due on the 5th", "every Monday review the backlog" — the <b>scheduler agent</b> registers a durable timer with <b>Temporal</b>: a recurring <code>cron</code> schedule, or a one-shot <b>deadline-decay timer</b> whose nudge urgency rises as the deadline approaches.</p>
+          <p>Registration is keyed by <code>{object_id}</code>, so a replay of step 5 re-registers the <b>same</b> timer rather than creating a duplicate (see §04.6, scheduler row).</p>
+        </div>
+      </div>
+
+      <div class="step" style="--c:var(--live)">
+        <div class="no">6</div>
+        <div>
+          <h4>Place by heat — now recallable, maybe a ping</h4>
+          <p>An <b>initial heat</b> is computed from salience, recency, and predicted access. The object lands in a tier (HOT cache / WARM Postgres+Qdrant / COOL object store) and is <b>now part of the user's recallable memory</b>.</p>
+          <p>If <b>metacognition</b> is confident, a quiet confirmation may ping the client ("Got it — reminder set for 7pm"). If it's uncertain ("did you mean Sarah Chen or Sarah Patel?"), it raises a <b>clarifying question</b> instead. Both are optional and never block placement.</p>
+        </div>
+      </div>
+
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The load-bearing insight</div>
+      <p>Steps 2–6 are not a request the user is waiting on — they are <b>workers draining a log</b>. The user's phone showed "captured" at step 1 and moved on. Everything after that is the system thinking about what was just said, at its own pace, with full permission to retry. This is the entire reason capture feels instant while memory feels intelligent.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: SEQUENCE DIAGRAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.2</span>
+      <h2>The write-path sequence</h2>
+      <span class="sec-tag">where the ACK returns — and what keeps going after it</span>
+    </div>
+    <p class="sec-sub">The single most important edge in this diagram is the <b style="color:var(--live)">green ACK</b> returning to the client immediately after the bus append. Everything to the right of the dashed <b>durability line</b> is asynchronous: consumers reading the log, fanning out, and recording offsets. The user is already gone.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Write-path sequence diagram">
+        <defs>
+          <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+          <marker id="ag" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker>
+          <marker id="ah2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#37c4f5"/></marker>
+          <marker id="aha" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#ff9f1c"/></marker>
+        </defs>
+
+        <!-- lifeline columns -->
+        <!-- positions: client 70, edge 215, bus 360, transcribe 505, gate 505 reuse, encoder 650, index 795, sched 905 -->
+        <g class="svg-grp">
+          <line x1="70"  y1="56" x2="70"  y2="560"/>
+          <line x1="225" y1="56" x2="225" y2="560"/>
+          <line x1="380" y1="56" x2="380" y2="560"/>
+          <line x1="535" y1="56" x2="535" y2="560"/>
+          <line x1="690" y1="56" x2="690" y2="560"/>
+          <line x1="835" y1="56" x2="835" y2="560"/>
+          <line x1="935" y1="56" x2="935" y2="560"/>
+        </g>
+
+        <!-- headers -->
+        <g>
+          <rect class="svg-box" x="22"  y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="70"  y="41" text-anchor="middle">Client</text>
+          <rect class="svg-box" x="177" y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="225" y="41" text-anchor="middle">Edge</text>
+          <rect class="svg-box" x="332" y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="380" y="41" text-anchor="middle">Bus·NATS</text>
+          <rect class="svg-box" x="487" y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="535" y="41" text-anchor="middle">Transcribe</text>
+          <rect class="svg-box" x="642" y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="690" y="41" text-anchor="middle">Encoder</text>
+          <rect class="svg-box" x="787" y="22" width="96"  height="30" rx="7"/><text class="svg-lbl" x="835" y="41" text-anchor="middle">Index</text>
+          <rect class="svg-box" x="887" y="22" width="92"  height="30" rx="7"/><text class="svg-lbl" x="933" y="41" text-anchor="middle">Sched</text>
+        </g>
+
+        <!-- 1: client -> edge capture -->
+        <line x1="70" y1="80" x2="221" y2="80" stroke="#8595a3" stroke-width="1.5" marker-end="url(#ah)"/>
+        <text class="svg-sub" x="74" y="74">capture(text|audio, idempotency_key)</text>
+
+        <!-- 2: edge -> bus append -->
+        <line x1="225" y1="106" x2="376" y2="106" stroke="#8595a3" stroke-width="1.5" marker-end="url(#ah)"/>
+        <text class="svg-sub" x="229" y="100">append raw record (key)</text>
+
+        <!-- durability line -->
+        <line x1="36" y1="124" x2="960" y2="124" stroke="#48e5a0" stroke-width="1" stroke-dasharray="3 5" opacity=".55"/>
+        <text x="42" y="120" fill="#48e5a0" font-size="9" letter-spacing=".12em">DURABILITY LINE — capture is now safe</text>
+
+        <!-- 3: ACK returns (green, the insight) -->
+        <line x1="376" y1="146" x2="229" y2="146" stroke="#48e5a0" stroke-width="2" marker-end="url(#ag)"/>
+        <line x1="221" y1="166" x2="74" y2="166" stroke="#48e5a0" stroke-width="2" marker-end="url(#ag)"/>
+        <text x="234" y="140" fill="#48e5a0" font-size="10">offset ok</text>
+        <text x="78" y="160" fill="#48e5a0" font-size="10" font-weight="700">202 captured &lt;100ms</text>
+
+        <!-- async region label -->
+        <text x="420" y="186" fill="#5f6e7b" font-size="9" letter-spacing=".14em">───── ASYNC · user has left ─────</text>
+
+        <!-- 4: bus -> transcribe consume -->
+        <line x1="380" y1="212" x2="531" y2="212" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#aha)"/>
+        <text class="svg-sub" x="384" y="206">consume → Deepgram/Whisper-lg</text>
+
+        <!-- gate self-call -->
+        <rect x="495" y="226" width="80" height="22" rx="5" fill="none" stroke="#ff9f1c" stroke-dasharray="3 3"/>
+        <text x="535" y="241" text-anchor="middle" fill="#ff9f1c" font-size="9">attention gate</text>
+
+        <!-- 5: transcribe -> bus admitted -->
+        <line x1="531" y1="270" x2="384" y2="270" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#aha)"/>
+        <text class="svg-sub" x="388" y="264">publish admitted text (or drop)</text>
+
+        <!-- 6: bus -> encoder -->
+        <line x1="380" y1="300" x2="686" y2="300" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#aha)"/>
+        <text class="svg-sub" x="384" y="294">consume → encode (fast model)</text>
+
+        <!-- 7: encoder -> bus objects -->
+        <line x1="686" y1="328" x2="384" y2="328" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#aha)"/>
+        <text class="svg-sub" x="388" y="322">publish memory_object[] (1..n)</text>
+
+        <!-- 8: bus -> index fanout -->
+        <line x1="380" y1="358" x2="831" y2="358" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text class="svg-sub" x="384" y="352">consume → index fan-out</text>
+
+        <!-- fan-out targets -->
+        <g>
+          <rect class="svg-box" x="800" y="372" width="70" height="22" rx="5"/><text x="835" y="387" text-anchor="middle" fill="#37c4f5" font-size="9">Qdrant</text>
+          <rect class="svg-box" x="800" y="398" width="70" height="22" rx="5"/><text x="835" y="413" text-anchor="middle" fill="#37c4f5" font-size="9">Neo4j</text>
+          <rect class="svg-box" x="800" y="424" width="70" height="22" rx="5"/><text x="835" y="439" text-anchor="middle" fill="#37c4f5" font-size="9">pg-FTS</text>
+          <rect class="svg-box" x="800" y="450" width="70" height="22" rx="5"/><text x="835" y="465" text-anchor="middle" fill="#37c4f5" font-size="9">B-tree</text>
+        </g>
+
+        <!-- 9: bus -> scheduler (if prospective) -->
+        <line x1="380" y1="494" x2="887" y2="494" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#aha)" stroke-dasharray="6 4"/>
+        <text class="svg-sub" x="384" y="488">if prospective → register Temporal timer (keyed)</text>
+
+        <!-- 10: heat placement note -->
+        <line x1="835" y1="520" x2="384" y2="520" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#ah2)"/>
+        <text class="svg-sub" x="388" y="514">compute heat → place in tier → mark recallable</text>
+
+        <!-- 11: optional ping back to client -->
+        <line x1="380" y1="548" x2="74" y2="548" stroke="#48e5a0" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#ag)"/>
+        <text x="84" y="542" fill="#48e5a0" font-size="9">optional: confirm / clarify (metacognition)</text>
+      </svg>
+      <div class="dcap">FIG 04.2 — the ACK (green) leaves the moment the record is on the bus; the orange/blue traffic on the right is async log-draining the user never sees</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: IDEMPOTENCY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.3</span>
+      <h2>Idempotency &amp; ordering</h2>
+      <span class="sec-tag">exactly-once-ish, the only honest kind</span>
+    </div>
+    <p class="sec-sub">A distributed log gives you <b>at-least-once</b> delivery, never exactly-once. We get exactly-<b>once-ish</b> the only way anyone does: every message carries a stable <b>idempotency key</b>, and every consumer is written to be safe under replay. Duplicate delivery becomes a no-op, not a duplicate memory.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">KEY</span>Client-generated keys</h3>
+        <p class="tag">The capture key is minted on the <b>device</b>, before the network is even touched, as a UUIDv7 (time-ordered).</p>
+        <ul>
+          <li>A flaky network retrying the same capture sends the <b>same key</b> → the edge dedups on append.</li>
+          <li>UUIDv7 is monotonic-ish, so keys sort roughly by capture time — handy for backfill ordering.</li>
+          <li>Every derived object inherits a deterministic child key: <code>object_id = uuid5(capture_key, n)</code>.</li>
+        </ul>
+        <div class="chips"><span class="chip">UUIDv7</span><span class="chip">device-minted</span><span class="chip">uuid5 children</span></div>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">CONSUME</span>Replay-safe consumers</h3>
+        <p class="tag">Each consumer is an <b>upsert keyed on the message's idempotency key</b>, never a blind insert.</p>
+        <ul>
+          <li>Encoder: <code>INSERT ... ON CONFLICT (capture_key) DO NOTHING</code> on the encode-output table.</li>
+          <li>Index: Qdrant <b>upsert</b> uses <code>object_id</code> as point id; Neo4j uses <code>MERGE</code> on node/edge keys.</li>
+          <li>Scheduler: <code>schedule_id = "intent:" + object_id</code> — re-registering is a no-op (see §04.6).</li>
+        </ul>
+        <div class="chips"><span class="chip">ON CONFLICT</span><span class="chip">MERGE</span><span class="chip">upsert</span></div>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Ordering: per-capture, not global</div>
+      <p>We do <b>not</b> need a global total order — that would force a single partition and kill throughput. We need ordering <b>per capture</b>: transcribe-before-encode-before-index. NATS JetStream gives us that by <b>keying the stream subject on <code>capture_key</code></b>, so all messages for one capture land on one ordered partition while different captures parallelize freely.</p>
+    </div>
+
+    <p class="codecap">Edge handler — durable append, then 202</p>
+<pre><code><span class="k">async def</span> <span class="f">capture</span>(req: <span class="t">Request</span>) -&gt; <span class="t">Response</span>:
+    <span class="cm"># key is minted on-device; we trust it as the dedup unit</span>
+    key = req.headers[<span class="s">"Idempotency-Key"</span>]          <span class="cm"># UUIDv7</span>
+    user = <span class="k">await</span> auth.<span class="f">verify</span>(req.token)         <span class="cm"># cached, &lt;2ms</span>
+
+    <span class="cm"># fire blob to R2 without awaiting the body flush</span>
+    <span class="k">if</span> req.audio:
+        bg.<span class="f">spawn</span>(r2.<span class="f">put</span>(<span class="s">f"raw/{user.id}/{key}.opus"</span>, req.audio))
+
+    record = <span class="f">RawCapture</span>(key=key, user=user.id, text=req.draft,
+                         kind=req.kind, ts=<span class="f">now</span>())
+
+    <span class="cm"># JetStream dedups on Nats-Msg-Id within the dedup window</span>
+    ack = <span class="k">await</span> bus.<span class="f">publish</span>(<span class="s">f"capture.{user.id}"</span>, record,
+                            headers={<span class="s">"Nats-Msg-Id"</span>: key})
+
+    <span class="cm"># durable the instant the stream acks the append</span>
+    <span class="k">return</span> <span class="f">Response</span>(<span class="n">202</span>, body={<span class="s">"status"</span>: <span class="s">"captured"</span>,
+                              <span class="s">"key"</span>: key, <span class="s">"seq"</span>: ack.seq})</code></pre>
+
+    <p class="codecap">Index consumer — upsert-on-key, safe to replay</p>
+<pre><code><span class="k">async def</span> <span class="f">on_object</span>(msg: <span class="t">Msg</span>):
+    obj = <span class="f">decode</span>(msg.data)
+    <span class="cm"># every leg keyed on object_id → replay is a no-op overwrite</span>
+    <span class="k">await</span> qdrant.<span class="f">upsert</span>(points=[{<span class="s">"id"</span>: obj.id, <span class="s">"vector"</span>: obj.vec,
+                                <span class="s">"payload"</span>: obj.payload}])
+    <span class="k">await</span> neo4j.<span class="f">run</span>(<span class="s">"""
+        MERGE (m:Memory {id:$id})
+        SET   m.summary=$summary, m.salience=$sal
+        WITH  m UNWIND $entities AS e
+        MERGE (x:Entity {key:e.key})
+        MERGE (m)-[:MENTIONS]-&gt;(x)
+    """</span>, obj.cypher_params())
+    <span class="k">await</span> pg.<span class="f">execute</span>(<span class="s">"""
+        INSERT INTO mem_fts(id, tsv, ts) VALUES($1, to_tsvector($2), $3)
+        ON CONFLICT (id) DO UPDATE SET tsv=EXCLUDED.tsv
+    """</span>, obj.id, obj.summary, obj.ts)
+    <span class="k">await</span> msg.<span class="f">ack</span>()   <span class="cm"># only now do we advance the consumer offset</span></code></pre>
+  </section>
+
+  <!-- ===================== SECTION 4: ATTENTION GATE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.4</span>
+      <h2>The attention gate</h2>
+      <span class="sec-tag">the one place we throw data away — reluctantly</span>
+    </div>
+    <p class="sec-sub">Not everything spoken is worth remembering. The gate runs once, at admit time, and is the only stage permitted to <b>drop</b> a capture before it becomes a memory object. Its design principle is asymmetric: <b>a false negative (dropping something real) is far worse than a false positive (keeping noise).</b> Noise decays cheaply via TTL; a lost thought is gone.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">DROP</span>Filler &amp; self-cancels</h3>
+        <p class="tag">Verbal throat-clearing and explicit retractions.</p>
+        <ul>
+          <li>"um", "uh, never mind", "scratch that", "ignore that"</li>
+          <li>Captures under a token threshold with no entity/verb</li>
+          <li>Detected by a <b>cheap classifier</b> (distil-class, on the encode worker)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">DROP</span>Accidental taps</h3>
+        <p class="tag">The phone heard a hallway, not a human.</p>
+        <ul>
+          <li>Audio with VAD speech-ratio below threshold (mostly silence/noise)</li>
+          <li>Transcription <code>confidence</code> near zero across the whole clip</li>
+          <li>Empty / single-syllable text after the accuracy pass</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">DROP</span>Near-duplicates</h3>
+        <p class="tag">The same thought, said twice in a short window.</p>
+        <ul>
+          <li>Cosine similarity ≥ <code>0.94</code> against captures in the last <b>5-minute</b> window</li>
+          <li>The earlier capture wins; the later one is folded in (bumps salience)</li>
+          <li>Cross-checked against the bus, not just memory — catches retries the key missed</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">Bias: when in doubt, keep</div>
+      <p>The gate's threshold is tuned for <b>precision on the drop decision</b>, not recall. Anything ambiguous — a fragment that <i>might</i> be a real note, a near-duplicate that's only 0.88 similar, a quiet clip with one clear word — is <b>admitted</b>, tagged <code>low_confidence</code>, and given a short TTL. If it turns out to be noise it evaporates on its own. If it turns out to matter, it was there the whole time. We would rather store a hundred junk fragments than silently swallow one real intention.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: MULTI-OBJECT SPLIT ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.5</span>
+      <h2>One capture, many objects</h2>
+      <span class="sec-tag">the encoder is a splitter, not a labeller</span>
+    </div>
+    <p class="sec-sub">A human sentence rarely contains exactly one memory. "Met Sarah at the meetup, she's starting a company, remind me to email her Friday" is <b>three</b> distinct things to remember, each with a different type, lifetime, and recall path. The encoder's job is to <b>split</b> the capture into independent objects that share a parent.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 940 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Multi-object split">
+        <defs><marker id="sp" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#ff9f1c"/></marker></defs>
+        <!-- capture -->
+        <rect class="svg-box" x="20" y="118" width="250" height="84" rx="10" style="stroke:rgba(255,86,48,.5)"/>
+        <text class="svg-lbl" x="36" y="142">capture_key · raw</text>
+        <text class="svg-sub" x="36" y="162">"Met Sarah at the meetup,</text>
+        <text class="svg-sub" x="36" y="176">she's starting a company,</text>
+        <text class="svg-sub" x="36" y="190">remind me to email her Friday"</text>
+
+        <!-- encoder node -->
+        <rect class="svg-box" x="320" y="132" width="110" height="56" rx="10" style="stroke:rgba(255,159,28,.6)"/>
+        <text class="svg-lbl" x="375" y="158" text-anchor="middle" font-size="11">encoder</text>
+        <text class="svg-sub" x="375" y="174" text-anchor="middle">split</text>
+        <line x1="270" y1="160" x2="316" y2="160" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#sp)"/>
+
+        <!-- three outputs -->
+        <line x1="430" y1="150" x2="586" y2="60"  stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#sp)"/>
+        <line x1="430" y1="160" x2="586" y2="160" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#sp)"/>
+        <line x1="430" y1="170" x2="586" y2="262" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#sp)"/>
+
+        <rect class="svg-box" x="590" y="32" width="330" height="58" rx="10" style="stroke:rgba(55,196,245,.5)"/>
+        <text class="svg-lbl" x="606" y="54">EPISODIC · "met Sarah at the meetup"</text>
+        <text class="svg-sub" x="606" y="74">salience .55 · ttl 1y · → Qdrant + B-tree</text>
+
+        <rect class="svg-box" x="590" y="132" width="330" height="58" rx="10" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="606" y="154">SEMANTIC(entity) · Sarah → founder</text>
+        <text class="svg-sub" x="606" y="174">salience .70 · ttl ∞ · → Neo4j node+edge</text>
+
+        <rect class="svg-box" x="590" y="232" width="330" height="58" rx="10" style="stroke:rgba(255,201,77,.6)"/>
+        <text class="svg-lbl" x="606" y="254">PROSPECTIVE · "email Sarah Friday"</text>
+        <text class="svg-sub" x="606" y="274">salience .80 · deadline · → Temporal timer</text>
+      </svg>
+      <div class="dcap">FIG 04.5 — one capture_key, three child objects, three storage destinations, three lifetimes — all linked back to the parent</div>
+    </div>
+
+    <p class="prose">The three objects share a <code>parent_capture_key</code> and an <code>origin_text</code> pointer, so recall can always reconstruct context ("you wrote this when you mentioned the meetup"). But they are scheduled, tiered, and forgotten <b>independently</b>: the prospective reminder fires Friday and then decays, the episodic memory cools over a year, and the semantic fact about Sarah lives indefinitely in the graph. Splitting at encode time is what lets one sentence behave like the several different memories it actually is.</p>
+  </section>
+
+  <!-- ===================== SECTION 6: ENCODER OUTPUT SCHEMA ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.6</span>
+      <h2>The encoder output schema</h2>
+      <span class="sec-tag">a memory_object draft, pre-index</span>
+    </div>
+    <p class="sec-sub">The encoder emits an array of draft objects. Every field below is consumed by a downstream stage: <code>type</code> routes the fan-out, <code>salience</code> and <code>suggested_ttl</code> feed heat placement, <code>entities[]</code> drive the Neo4j upsert, and <code>confidence</code> gates whether metacognition asks a clarifying question.</p>
+
+    <p class="codecap">Encoder output — one of n drafts for capture_key</p>
+<pre><code><span class="p">{</span>
+  <span class="t">"object_id"</span><span class="p">:</span>      <span class="s">"uuid5(capture_key, 2)"</span><span class="p">,</span>
+  <span class="t">"parent_capture"</span><span class="p">:</span> <span class="s">"0190e3a1-7c2b-7f44-..."</span><span class="p">,</span>
+  <span class="t">"type"</span><span class="p">:</span>          <span class="s">"prospective"</span><span class="p">,</span>      <span class="cm">// episodic|semantic|prospective|reflective</span>
+  <span class="t">"summary"</span><span class="p">:</span>       <span class="s">"Email Sarah about her new company"</span><span class="p">,</span>
+  <span class="t">"entities"</span><span class="p">:</span> <span class="p">[</span>
+    <span class="p">{</span> <span class="t">"key"</span><span class="p">:</span> <span class="s">"person:sarah?"</span><span class="p">,</span> <span class="t">"text"</span><span class="p">:</span> <span class="s">"Sarah"</span><span class="p">,</span> <span class="t">"role"</span><span class="p">:</span> <span class="s">"recipient"</span><span class="p">,</span> <span class="t">"resolved"</span><span class="p">:</span> <span class="k">false</span> <span class="p">}</span>
+  <span class="p">],</span>
+  <span class="t">"salience"</span><span class="p">:</span>      <span class="n">0.80</span><span class="p">,</span>                <span class="cm">// [0..1] predicted importance</span>
+  <span class="t">"suggested_ttl"</span><span class="p">:</span> <span class="s">"P7D"</span><span class="p">,</span>               <span class="cm">// ISO-8601 duration; null = ∞</span>
+  <span class="t">"trigger"</span><span class="p">:</span> <span class="p">{</span> <span class="t">"kind"</span><span class="p">:</span> <span class="s">"deadline"</span><span class="p">,</span> <span class="t">"at"</span><span class="p">:</span> <span class="s">"2026-06-12T17:00:00+05:30"</span> <span class="p">},</span>
+  <span class="t">"confidence"</span><span class="p">:</span>    <span class="n">0.62</span><span class="p">,</span>                <span class="cm">// low → metacognition may clarify</span>
+  <span class="t">"encoder_version"</span><span class="p">:</span> <span class="s">"enc-2026.05@haiku"</span>
+<span class="p">}</span></code></pre>
+
+    <div class="deflist">
+      <div class="drow"><dt>type</dt><dd>Routes the index fan-out and the lifetime policy. <b>prospective</b> objects additionally carry a <code>trigger</code> and go to the scheduler.</dd></div>
+      <div class="drow"><dt>salience</dt><dd>The encoder's guess at importance, in <code>[0,1]</code>. Feeds the <b>initial heat</b> directly — high salience starts the object hotter and slows its decay.</dd></div>
+      <div class="drow"><dt>entities[].resolved</dt><dd><code>false</code> means the encoder could not bind the name to a known node (two Sarahs?). An unresolved, high-salience entity is the classic trigger for a <b>clarifying question</b>.</dd></div>
+      <div class="drow"><dt>confidence</dt><dd>Self-reported. Below a threshold the object is admitted anyway (gate bias) but tagged for review and metacognition gets a chance to ask.</dd></div>
+      <div class="drow"><dt>encoder_version</dt><dd>Stamped on every object. This is the hook that makes §04.8 reprocessing possible — you can find every object encoded by an old model and re-run it.</dd></div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: FAILURE MODES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.7</span>
+      <h2>Failure modes</h2>
+      <span class="sec-tag">the write is already durable — everything else just retries</span>
+    </div>
+    <p class="sec-sub">Because the capture is durable after step 1, every failure below has the <b>same fundamental shape</b>: a downstream stage stalls, the message stays un-acked on the bus, and the work resumes on retry or backfill. The user-visible column is almost entirely <b>"none"</b> — that is the whole point of the asynchronous design.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Failure</th><th>Detection</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Bus unreachable at edge</span><div class="alt">append fails before ACK</div></td>
+            <td>publish() times out / NACKs at the edge worker</td>
+            <td>Edge writes to a <b>local WAL on disk</b> and returns 202 from there; a background flusher drains the WAL to the bus when it recovers. Client retry with same key is deduped.</td>
+            <td class="choice"><b>None</b> — still &lt;100ms ACK from local WAL</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Transcription provider timeout</span><div class="alt">Deepgram/Whisper-lg slow or 5xx</div></td>
+            <td>consumer await exceeds budget; provider returns error</td>
+            <td>Message left <b>un-acked</b> → JetStream redelivers with backoff. Fall back to the <b>on-device draft</b> after N retries so encoding can proceed; re-transcribe later via backfill.</td>
+            <td class="choice"><b>None</b> — slightly later, maybe lower-fidelity until backfill</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Encoder returns garbage</span><div class="alt">invalid JSON / nonsense split</div></td>
+            <td>schema validation fails; confidence ≈ 0; no entities</td>
+            <td><b>Constrained decoding + schema retry</b> (2 attempts), then route to a <b>dead-letter</b> subject and store the raw text as a single <code>type:unstructured</code> object so it's at least keyword-recallable.</td>
+            <td class="choice"><b>None</b> — recallable by text, just not well-structured</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Embedding provider down</span><div class="alt">vector API 5xx / rate-limited</div></td>
+            <td>Qdrant upsert leg of fan-out throws</td>
+            <td>Other index legs (graph, FTS, B-tree) <b>commit independently</b>; the embed leg is retried on its own backoff. Object is marked <code>vector_pending</code> and gets semantic recall once it lands.</td>
+            <td class="choice"><b>Minor</b> — recallable by keyword/graph now, semantically in &lt;1min</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Neo4j upsert conflict</span><div class="alt">concurrent MERGE deadlock</div></td>
+            <td>transient transaction error / lock timeout</td>
+            <td><code>MERGE</code> is idempotent; retry the transaction with jittered backoff. Entity resolution races are resolved by a deterministic <b>canonical-key</b> tiebreak, never by last-write-wins.</td>
+            <td class="choice"><b>None</b> — graph edge appears a beat later</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Scheduler double-registers</span><div class="alt">step 5 replayed</div></td>
+            <td>two timers for one prospective object</td>
+            <td>Schedule id is <b>derived</b>: <code>"intent:" + object_id</code>. Temporal <code>create-or-skip</code> on a duplicate id is a no-op, so replay re-points the same timer rather than firing twice.</td>
+            <td class="choice"><b>None</b> — exactly one reminder fires</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Index consumer crashes mid-fanout</span><div class="alt">pod OOM between legs</div></td>
+            <td>offset not advanced; message redelivered</td>
+            <td>Every leg is upsert-on-<code>object_id</code>, so re-running the whole fan-out is safe. The crash just means some legs run twice — harmlessly.</td>
+            <td class="choice"><b>None</b> — at-least-once + idempotent = correct</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why the table is mostly "none"</div>
+      <p>Notice that <b>no failure after step 1 is fatal and almost none are user-visible.</b> That is not luck — it is the direct consequence of making durability the <i>first</i> thing that happens and idempotency the property of <i>every</i> stage. The pipeline is allowed to be unreliable precisely because the data it operates on is already safe.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: BACKFILL & REPROCESSING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.8</span>
+      <h2>Backfill &amp; reprocessing</h2>
+      <span class="sec-tag">the raw is preserved, so the past can be re-thought</span>
+    </div>
+    <p class="sec-sub">Because the <b>raw capture is retained on the bus's log and the audio on R2</b>, the encode/index pipeline is not a one-shot. When models improve — a better encoder, a stronger embedding model, smarter entity resolution — the entire history can be <b>re-run</b> against the original input, not against the lossy output of the old model.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">REPLAY</span>Re-run from raw</h3>
+        <p class="tag">The bus log + R2 are the source of truth; derived stores are caches.</p>
+        <ul>
+          <li>A <b>backfill job</b> reads raw records by date range and replays them through the current pipeline</li>
+          <li>Idempotent upserts mean it can run <b>over live data</b> without double-writing</li>
+          <li>New embeddings overwrite by <code>object_id</code>; entity resolution improves in place</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">VERSION</span>Encode output versioning</h3>
+        <p class="tag">Every object carries the <code>encoder_version</code> that produced it.</p>
+        <ul>
+          <li>Find stale objects: <code>WHERE encoder_version &lt; current</code></li>
+          <li>Re-encode produces <b>v2 alongside v1</b>; the new version supersedes once validated</li>
+          <li>If the new split is <i>worse</i>, the old version is still on the log — roll back by replay</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Reprocessing is just the write path with a different source</div>
+      <p>A backfill is not a special code path — it is the <b>ordinary consumers reading old offsets</b>. Point a fresh consumer group at <code>capture.*</code> from sequence 0, let it drain through transcribe → encode → index → schedule, and the user's entire memory is rebuilt by the latest models. The only difference from live ingestion is which offset you start from. This is why "the system gets smarter and your old memories get smarter with it" is a real property, not marketing.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: LATENCY BUDGET ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">04.9</span>
+      <h2>The latency budget</h2>
+      <span class="sec-tag">one number the user feels, the rest async</span>
+    </div>
+    <p class="sec-sub">Only the first number is on the critical path of the user's attention. The rest are <b>budgets for background work</b> — generous, because nobody is waiting. "Recallable" is the end-to-end figure: the moment a just-captured thought can be retrieved by search.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">&lt;100ms</div><div class="l">capture → 202 ACK (synchronous, p99)</div></div>
+      <div class="stat" style="--c:var(--warm)"><div class="v">1–3s</div><div class="l">accuracy transcription + gate</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">2–5s</div><div class="l">encode → memory_object[]</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">&lt;1s</div><div class="l">index fan-out (parallel legs)</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~10s</div><div class="l">end-to-end "recallable" (all async)</div></div>
+    </div>
+
+    <p class="prose">The asymmetry is the design: the <b>one number the user perceives is &lt;100ms</b>; the ten-second figure is invisible because by the time the memory is fully indexed, the user finished speaking nine seconds ago and is doing something else. If the &lt;100ms budget were ever at risk, we would shed every other stage before we'd block the ACK — capture is sacred, thinking is best-effort.</p>
+  </section>
+
+  <div class="pager">
+    <a href="03-system-topology.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 03 · System topology</div>
+    </a>
+    <a class="next" href="05-read-path.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 05 · The read path</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">captured fast · <b>durable before the ack</b> · structured by heat · nothing truly lost</div>
+    <div class="sig">MNEMO://OS · § 04 · THE WRITE PATH · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 11 · The Memory Object</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 11 · THE MEMORY OBJECT</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 11 · Data Model</div>
+    <h1>The Memory<br><span class="l2">Object</span></h1>
+    <div class="subline">// Plane 09 · one central record carries the headers that drive tiering, ranking, expiry and trust. Indexes and the graph hang off it; the raw blob lives in object storage. Twenty small fields, the whole system's behavior.</div>
+    <p class="lede">Every plane in this spec — the write fan-out (§04), the read fan-in (§05), the tiering engine (§06), scheduling (§07), nightly consolidation (§08) — ultimately reads or writes <b>one row</b>. The <code>memory_object</code> is that row. It is deliberately small: a uuid, some timestamps, a handful of <code>real</code> scores, two text columns, a few enums and a <code>jsonb</code> blob. It holds <b>none</b> of the heavy data — no vectors, no edges, no audio — yet it is the thing every other store is keyed to. The bytes are elsewhere; the <i>truth</i> is here. This section reads the schema field by field and shows how twenty columns coordinate five storage engines into one coherent memory.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P09 · Data model</span>
+      <span class="plane-pill">P04 · Write fan-out</span>
+      <span class="plane-pill">P05 · Read fan-in</span>
+      <span class="plane-pill">P06 · Tiering</span>
+      <span class="plane-pill">P08 · Background</span>
+      <span class="plane-pill">P10 · Graph</span>
+    </div>
+    <div class="law">
+      <div class="lab">The one-truth invariant</div>
+      <code><span class="v">truth</span> <span class="o">=</span> <span class="h">postgres.memory_object</span> <span class="o">·</span> <span class="o">∀ store ∈ {qdrant, neo4j, temporal, r2}:</span> <span class="c">store ⊑ projection(truth)</span></code>
+      <code><span class="o">∀ artifact:</span> <span class="v">artifact.key</span> <span class="o">=</span> <span class="h">f</span><span class="o">(</span><span class="c">memory_object.id</span><span class="o">)</span> <span class="o">∧</span> <span class="v">rebuildable(store)</span> <span class="o">=</span> <span class="c">true</span></code>
+      <p>The first line names the source of truth and demotes everything else to a <i>derived projection</i> of it. The second is the join contract: a single <code>uuid</code> is the address of a memory in every store, and any derived store can be rebuilt from Postgres + R2 alone. Lose Qdrant, lose Neo4j — you can reconstruct them. Lose the Postgres row, and the memory is gone.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE DDL ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">11.1</span>
+      <h2>The schema, in full</h2>
+      <span class="sec-tag">one table · twenty columns · five engines downstream</span>
+    </div>
+    <p class="sec-sub">Here is the canonical DDL, reproduced from the master spec and expanded with the constraints and comments a real migration would carry. Read it once for shape; §11.2 dissects every column. Note what is <b>not</b> here: no <code>vector</code> column, no edge list, no audio. Those live in stores keyed to <code>id</code> (the comments at the foot point to them).</p>
+
+    <p class="codecap">memory_object — the source-of-truth row</p>
+<pre><code><span class="k">create type</span> <span class="t">mem_type_enum</span>  <span class="k">as enum</span> (<span class="s">'episodic'</span>,<span class="s">'semantic'</span>,<span class="s">'prospective'</span>,<span class="s">'emotional'</span>,<span class="s">'procedural'</span>);
+<span class="k">create type</span> <span class="t">tier_enum</span>      <span class="k">as enum</span> (<span class="s">'hot'</span>,<span class="s">'warm'</span>,<span class="s">'cool'</span>,<span class="s">'cold'</span>,<span class="s">'frozen'</span>);
+<span class="k">create type</span> <span class="t">status_enum</span>    <span class="k">as enum</span> (<span class="s">'active'</span>,<span class="s">'tombstoned'</span>);
+
+<span class="k">create table</span> <span class="t">memory_object</span> (
+  id            <span class="t">uuid</span>          <span class="k">primary key</span>          <span class="k">default</span> <span class="f">gen_random_uuid</span>(),
+  user_id       <span class="t">uuid</span>          <span class="k">not null</span>,
+  raw_ref       <span class="t">text</span>,                                <span class="cm">-- R2 key for audio / original</span>
+  content       <span class="t">text</span>,                                <span class="cm">-- transcribed / written</span>
+  summary       <span class="t">text</span>,                                <span class="cm">-- encoder's structured form</span>
+  mem_type      <span class="t">mem_type_enum</span> <span class="k">not null</span>,                  <span class="cm">-- episodic|semantic|prospective|emotional|procedural</span>
+  created_at    <span class="t">timestamptz</span>   <span class="k">not null default</span> <span class="f">now</span>(),
+  accessed_at   <span class="t">timestamptz</span>,                         <span class="cm">-- recall bumps this → re-warms</span>
+  access_count  <span class="t">int</span>           <span class="k">not null default</span> <span class="n">0</span>,         <span class="cm">-- LFU input</span>
+  salience      <span class="t">real</span>          <span class="k">not null default</span> <span class="n">0.5</span>,       <span class="cm">-- 0–1, emotional/temporal weight</span>
+  confidence    <span class="t">real</span>          <span class="k">not null default</span> <span class="n">0.7</span>,       <span class="cm">-- how trustworthy</span>
+  ttl_at        <span class="t">timestamptz</span>,                         <span class="cm">-- soft expiry → decay accelerates</span>
+  heat          <span class="t">real</span>          <span class="k">not null default</span> <span class="n">1.0</span>,       <span class="cm">-- recomputed; drives tier + rank</span>
+  tier          <span class="t">tier_enum</span>     <span class="k">not null default</span> <span class="s">'hot'</span>,    <span class="cm">-- hot|warm|cool|cold|frozen</span>
+  version       <span class="t">int</span>           <span class="k">not null default</span> <span class="n">1</span>,         <span class="cm">-- recall rewrites → new version</span>
+  provenance    <span class="t">jsonb</span>         <span class="k">not null default</span> <span class="s">'{}'</span>,      <span class="cm">-- where/when/from whom + lineage</span>
+  status        <span class="t">status_enum</span>   <span class="k">not null default</span> <span class="s">'active'</span>, <span class="cm">-- active|tombstoned (never hard-deleted)</span>
+  type_attrs    <span class="t">jsonb</span>         <span class="k">not null default</span> <span class="s">'{}'</span>       <span class="cm">-- typed sub-schema, see §11.7</span>
+);
+<span class="cm">-- vectors → Qdrant  (point id = memory_object.id)</span>
+<span class="cm">-- edges   → Neo4j   (entity↔entity, memory↔entity, co-activation weights)</span>
+<span class="cm">-- triggers→ Temporal(schedule id keyed by memory_object.id)</span>
+<span class="cm">-- blob    → R2      (object key derived from raw_ref)</span></code></pre>
+
+    <div class="callout note">
+      <div class="lab">Why so thin?</div>
+      <p>The row is the <b>coordination surface</b>, not the storage. It carries exactly the fields that a <i>hot-path</i> query needs to make a decision — what tier am I in, how trustworthy am I, am I expired, who fired me — and pushes everything bulky (the embedding, the graph neighborhood, the raw audio) to engines built for that bulk. A thin row stays cheap to scan, cheap to index, and cheap to keep consistent. The whole tiering engine (§06) operates on six of these columns and never touches a vector.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: FIELD BY FIELD ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.2</span>
+      <h2>Field by field</h2>
+      <span class="sec-tag">who writes it · who reads it · why it matters</span>
+    </div>
+    <p class="sec-sub">Every column earns its place by serving a specific plane. The table below is the contract: for each field, the <b>type</b>, the <b>writer</b> (which path sets it), the <b>reader</b> (who depends on it), and the <b>behavior</b> it powers. The pattern to notice — most of the "interesting" fields are written by the <i>background</i> path (§06/§08), read by the <i>hot</i> path (§05), and never touched by the encoder.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Column</th><th>Type</th><th>Written by</th><th>Read by</th><th>Why it matters</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="nm">id</span></td><td><span class="pc">uuid</span></td><td>write path (§04) at create</td><td>everyone</td><td class="why">The cross-store join key. Qdrant point id, Neo4j node id, Temporal schedule id, R2 key — all derive from it. Immutable for life.</td></tr>
+          <tr><td><span class="nm">user_id</span></td><td><span class="pc">uuid</span></td><td>write path, from auth</td><td>every query's WHERE</td><td class="why">The tenancy boundary. Every index leads with it; every recall and consolidation is scoped to it. No memory is ever read cross-user.</td></tr>
+          <tr><td><span class="nm">raw_ref</span></td><td><span class="pc">text</span></td><td>capture (§04), when audio/original exists</td><td>recall detail view; consolidation re-derive</td><td class="why">The R2 object key for the verbatim source. Lets recall show "play original" and lets consolidation rebuild a lost <code>content</code> from the raw bytes.</td></tr>
+          <tr><td><span class="nm">content</span></td><td><span class="pc">text</span></td><td>transcriber / typed input (§04)</td><td>embedding, keyword index, recall display</td><td class="why">The transcribed or written text. Fed to the embedder and to <code>pg_trgm</code>. The "what was actually said" layer beneath the summary.</td></tr>
+          <tr><td><span class="nm">summary</span></td><td><span class="pc">text</span></td><td>encoder (§04); rewritten by recall (§05) &amp; consolidation (§08)</td><td>recall ranking, context assembly</td><td class="why">The encoder's structured form — the unit most queries actually match and display. Mutable: recall and consolidation rewrite it, bumping <code>version</code>.</td></tr>
+          <tr><td><span class="nm">mem_type</span></td><td><span class="pc">mem_type_enum</span></td><td>encoder (§04)</td><td>recall filters, lifecycle branching, §11.7 sub-schema</td><td class="why">Routes the object to its lifecycle. Prospective gets a Temporal job; episodic is append-only; semantic is a consolidation output. Drives <code>type_attrs</code>.</td></tr>
+          <tr><td><span class="nm">created_at</span></td><td><span class="pc">timestamptz</span></td><td>write path, at insert</td><td>recency in heat (§06); temporal recall (§05)</td><td class="why">Immutable birth time. The recency anchor for the heat formula and the "what happened last Tuesday" temporal index.</td></tr>
+          <tr><td><span class="nm">accessed_at</span></td><td><span class="pc">timestamptz</span></td><td>recall (§05) on every hit</td><td>heat recompute (§06); decay</td><td class="why">The recency-of-use signal. A recall bumps it, which <b>re-warms</b> the object on the next heat pass — this is how use fights decay.</td></tr>
+          <tr><td><span class="nm">access_count</span></td><td><span class="pc">int</span></td><td>recall (§05), incremented per hit</td><td>heat recompute (§06)</td><td class="why">The LFU input. Frequently-recalled memories accrue count and resist demotion. Paired with <code>accessed_at</code> for an LFRU heat curve.</td></tr>
+          <tr><td><span class="nm">salience</span></td><td><span class="pc">real 0–1</span></td><td>encoder (§04); raised by consolidation</td><td>heat, recall ranking, insight mining (§08)</td><td class="why">Emotional/temporal weight at encode time. A high-salience memory enters hot and decays slower — the "this mattered" multiplier on heat.</td></tr>
+          <tr><td><span class="nm">confidence</span></td><td><span class="pc">real 0–1</span></td><td>encoder (§04); adjusted by belief migration (§08)</td><td>recall trust, conflict resolution, citation weight</td><td class="why">How trustworthy the claim is. Low-confidence memories rank lower and are the ones belief-migration is willing to supersede (§08.7).</td></tr>
+          <tr><td><span class="nm">ttl_at</span></td><td><span class="pc">timestamptz</span></td><td>encoder/policy (§04); nullable</td><td>decay sweep (§06); migration scan</td><td class="why">Soft expiry. Past <code>ttl_at</code>, decay <b>accelerates</b> — the object cools faster toward frozen. It is a hint to forget, never a hard delete trigger.</td></tr>
+          <tr><td><span class="nm">heat</span></td><td><span class="pc">real</span></td><td>tiering engine (§06), recomputed nightly + on access</td><td>tier assignment; recall pre-rank</td><td class="why">The single scalar that <b>drives tiering and ranking</b>. A function of recency, frequency, salience, confidence and ttl. The most-recomputed field in the row.</td></tr>
+          <tr><td><span class="nm">tier</span></td><td><span class="pc">tier_enum</span></td><td>tiering engine (§06), from <code>heat</code> thresholds</td><td>recall routing (which store to hit first)</td><td class="why">The physical placement decision. Tells recall whether the vector is in the hot Qdrant collection or a cold archive. Derived from <code>heat</code>, never set by hand.</td></tr>
+          <tr><td><span class="nm">version</span></td><td><span class="pc">int</span></td><td>recall (§05) &amp; consolidation (§08) on rewrite</td><td>provenance audit; conflict resolution</td><td class="why">Captures the lossy rewrite. "Recall is a rewrite" (§05) — each rewrite increments version and logs the prior form into <code>provenance</code>. See §11.6.</td></tr>
+          <tr><td><span class="nm">provenance</span></td><td><span class="pc">jsonb</span></td><td>write path (origin); appended by every rewrite</td><td>recall citations (§05); trust; version history</td><td class="why">Where/when/from whom, plus the rewrite log. Powers "you said this on the 14th, in a voice note" and grounds every cited claim. The trust spine.</td></tr>
+          <tr><td><span class="nm">status</span></td><td><span class="pc">status_enum</span></td><td>delete &amp; merge paths → <code>tombstoned</code></td><td>every recall (filters tombstoned)</td><td class="why">Enforces "never hard-delete". Deletion sets <code>tombstoned</code>; the row and its provenance survive, dropped from recall but recoverable and auditable.</td></tr>
+          <tr><td><span class="nm">type_attrs</span></td><td><span class="pc">jsonb</span></td><td>encoder (§04), per <code>mem_type</code></td><td>type-specific recall &amp; scheduling</td><td class="why">The typed sub-schema (§11.7). Prospective holds <code>trigger_spec</code>; episodic holds <code>participants</code>; semantic holds <code>source_memory_ids</code>. One column, many shapes.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <div class="lab">The hot/cold split, by writer</div>
+      <p>Group the columns by who writes them and the architecture pops out. <b>The encoder (§04) writes once:</b> <code>content</code>, <code>summary</code>, <code>mem_type</code>, <code>salience</code>, <code>confidence</code>, <code>type_attrs</code>. <b>Recall (§05) writes on read:</b> <code>accessed_at</code>, <code>access_count</code>, and (on rewrite) <code>summary</code> + <code>version</code> + <code>provenance</code>. <b>The background tier (§06/§08) writes nightly:</b> <code>heat</code>, <code>tier</code>. The hot path reads almost everything but writes almost nothing heavy — which is exactly why a memory recall is sub-second.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: THE ENUMS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.3</span>
+      <h2>The enums &amp; their lifecycles</h2>
+      <span class="sec-tag">mem_type · tier · status</span>
+    </div>
+    <p class="sec-sub">Three small enums encode most of an object's behavior. <code>mem_type</code> decides its <b>lifecycle</b>; <code>tier</code> decides its <b>placement</b>; <code>status</code> decides its <b>visibility</b>. The five memory types each have a distinct quirk worth understanding before any of the storage mechanics make sense.</p>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:22px 0 8px">mem_type_enum — five kinds of memory, five lifecycles</h3>
+    <div class="grid three">
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">E</span>episodic</h3>
+        <p class="tag">A timestamped event. The default capture.</p>
+        <ul>
+          <li><i>"Dinner with Marco on the 14th — he's moving to product."</i></li>
+          <li><b>Quirk:</b> <b>append-only</b>. Events don't get edited; corrections create new objects. Compaction (§08.5) may merge fragments, but each fragment is preserved as a tombstone.</li>
+          <li><b>Sub-attrs:</b> <code>event_time</code>, <code>participants[]</code>, <code>location</code></li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">S</span>semantic</h3>
+        <p class="tag">A timeless fact, abstracted from episodes.</p>
+        <ul>
+          <li><i>"Marco works in product."</i></li>
+          <li><b>Quirk:</b> usually a <b>consolidation output</b> (§08.6), not a direct capture. Carries back-edges to the episodes it was distilled from; subject to belief-migration (§08.7).</li>
+          <li><b>Sub-attrs:</b> <code>source_memory_ids[]</code>, <code>subject</code>, <code>predicate</code></li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">P</span>prospective</h3>
+        <p class="tag">A memory about the future — an intention.</p>
+        <ul>
+          <li><i>"Remind me to email Sarah before Friday."</i></li>
+          <li><b>Quirk:</b> the only type with a <b>trigger</b>. Creating it provisions a Temporal schedule keyed by <code>id</code> (§07). Fires once, then transitions to episodic ("you did email Sarah") or expires.</li>
+          <li><b>Sub-attrs:</b> <code>trigger_spec</code>, <code>fire_state</code>, <code>workflow_id</code></li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">A</span>emotional</h3>
+        <p class="tag">A memory tagged with strong affect.</p>
+        <ul>
+          <li><i>"Felt completely flattened after the review."</i></li>
+          <li><b>Quirk:</b> enters with <b>high salience</b>, so it resists decay and stays warm long. Handled with care by insight mining — most sensitive to the "creepiness line" (§08.8).</li>
+          <li><b>Sub-attrs:</b> <code>valence</code>, <code>arousal</code>, <code>trigger_topic</code></li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">R</span>procedural</h3>
+        <p class="tag">A how-to — a remembered method.</p>
+        <ul>
+          <li><i>"The way I reset the router: hold the pin for 12s."</i></li>
+          <li><b>Quirk:</b> recalled by <b>task</b>, not by time. Long-lived, low natural decay; re-warmed each time the procedure is invoked. Rarely contradicted, often refined.</li>
+          <li><b>Sub-attrs:</b> <code>steps[]</code>, <code>applies_to</code></li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">⇄</span>transitions</h3>
+        <p class="tag">Types are not always fixed for life.</p>
+        <ul>
+          <li>A fired <b>prospective</b> becomes an <b>episodic</b> record of having acted.</li>
+          <li>Repeated <b>episodic</b> facts get distilled into a <b>semantic</b> by §08.</li>
+          <li>The transition is a new object + provenance edge, never an in-place type swap.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 8px">tier_enum &amp; status_enum — placement and visibility</h3>
+    <div class="grid two">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">tier</span>where the object physically lives</h3>
+        <p class="tag">Derived from <code>heat</code> by §06 thresholds — never set by hand.</p>
+        <div class="deflist">
+          <div class="drow"><dt>hot</dt><dd>In-memory / fastest Qdrant collection. Sub-10ms recall. Recent or frequently-used.</dd></div>
+          <div class="drow"><dt>warm</dt><dd>Primary Qdrant + Postgres. The working set; the common case.</dd></div>
+          <div class="drow"><dt>cool</dt><dd>Compressed vectors, secondary collection. Recall pays a small latency tax.</dd></div>
+          <div class="drow"><dt>cold</dt><dd>Archive store; summary kept indexed, full vector on demand.</dd></div>
+          <div class="drow"><dt>frozen</dt><dd>R2-only, no live vector. Recallable by rehydration; effectively "deep storage".</dd></div>
+        </div>
+      </div>
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">status</span>whether recall can see it</h3>
+        <p class="tag">Two states. There is no third "deleted" state — by design.</p>
+        <div class="deflist">
+          <div class="drow"><dt>active</dt><dd>Visible to recall, ranked normally, indexed in every store. The default.</dd></div>
+          <div class="drow"><dt>tombstoned</dt><dd>Dropped from recall ranking and from derived stores, but the <b>row and its provenance survive</b>. Set by user delete, by merge supersession (§08.5), or by belief retirement.</dd></div>
+        </div>
+        <p style="margin-top:14px;font-size:.9rem;color:var(--muted)">A tombstoned object is recoverable (un-tombstone restores it everywhere) and auditable (it answers "did I ever know X?" honestly). <b>Never-hard-delete</b> is a trust guarantee, not an oversight — see the failure table in §11.9.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: INDEX DDL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.4</span>
+      <h2>The indexes</h2>
+      <span class="sec-tag">the doorways into the one truth</span>
+    </div>
+    <p class="sec-sub">The row is small; the indexes on it are where recall actually starts. These are the Postgres indexes a real deployment would create — each one exists to serve a named query pattern from another plane. Every index leads with <code>user_id</code> because the tenancy filter is always present and always first.</p>
+
+    <p class="codecap">Indexes on memory_object — each serves a named access pattern</p>
+<pre><code><span class="cm">-- timeline recall (§05): "what happened around last Tuesday"</span>
+<span class="k">create index</span> ix_mo_user_created
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, created_at <span class="k">desc</span>);
+
+<span class="cm">-- expiry / decay scan (§06): find objects past their soft TTL</span>
+<span class="k">create index</span> ix_mo_user_ttl
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, ttl_at)
+  <span class="k">where</span> ttl_at <span class="k">is not null</span>;            <span class="cm">-- partial: most rows have no ttl</span>
+
+<span class="cm">-- heat-ordered pre-rank &amp; tiering input (§06)</span>
+<span class="k">create index</span> ix_mo_user_heat
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, heat <span class="k">desc</span>);
+
+<span class="cm">-- provenance lookups (§05 citations, trust filters)</span>
+<span class="k">create index</span> ix_mo_provenance_gin
+  <span class="k">on</span> <span class="t">memory_object</span> <span class="k">using gin</span> (provenance jsonb_path_ops);
+
+<span class="cm">-- fuzzy keyword recall over text (§05 hybrid retrieval)</span>
+<span class="k">create extension if not exists</span> pg_trgm;
+<span class="k">create index</span> ix_mo_content_trgm
+  <span class="k">on</span> <span class="t">memory_object</span> <span class="k">using gin</span> (content gin_trgm_ops);
+<span class="k">create index</span> ix_mo_summary_trgm
+  <span class="k">on</span> <span class="t">memory_object</span> <span class="k">using gin</span> (summary gin_trgm_ops);
+
+<span class="cm">-- tiering migration scan (§06): the nightly "what moves?" pass</span>
+<span class="cm">-- partial index keeps the scan tiny — only the migratable tiers</span>
+<span class="k">create index</span> ix_mo_migrate
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, tier, heat)
+  <span class="k">where</span> status = <span class="s">'active'</span> <span class="k">and</span> tier <span class="k">in</span> (<span class="s">'hot'</span>,<span class="s">'warm'</span>,<span class="s">'cool'</span>);
+
+<span class="cm">-- type-scoped recall (§05) and prospective trigger sweeps (§07)</span>
+<span class="k">create index</span> ix_mo_user_type
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, mem_type)
+  <span class="k">where</span> status = <span class="s">'active'</span>;
+
+<span class="cm">-- recall must never surface tombstones; most reads carry this predicate</span>
+<span class="k">create index</span> ix_mo_user_active_created
+  <span class="k">on</span> <span class="t">memory_object</span> (user_id, created_at <span class="k">desc</span>)
+  <span class="k">where</span> status = <span class="s">'active'</span>;</code></pre>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">PARTIAL</span>Partial where it pays</h3>
+        <p class="tag">Three indexes are partial — they index only the rows that matter.</p>
+        <ul>
+          <li><code>ix_mo_user_ttl</code> skips the majority of rows that never expire.</li>
+          <li><code>ix_mo_migrate</code> indexes only active, movable tiers — frozen never migrates, so it's excluded, keeping the nightly scan small.</li>
+          <li>Partial indexes shrink with the working set, not the whole corpus — a million-memory user has a tiny migration index.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">GIN</span>Three GIN indexes, two jobs</h3>
+        <p class="tag">jsonb and trigram both want GIN.</p>
+        <ul>
+          <li><code>jsonb_path_ops</code> on <code>provenance</code> — fast containment queries ("memories from this source").</li>
+          <li><code>gin_trgm_ops</code> on <code>content</code>/<code>summary</code> — fuzzy substring match for the keyword leg of hybrid recall (§05), complementing the Qdrant vector leg.</li>
+          <li>Vectors themselves are <b>not</b> a Postgres index — they live in Qdrant (§11.5).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: CROSS-STORE KEY CONTRACT ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.5</span>
+      <h2>One id, five stores</h2>
+      <span class="sec-tag">the cross-store key contract</span>
+    </div>
+    <p class="sec-sub">This is the most important idea in the section. <code>memory_object.id</code> is not just the Postgres primary key — it is the <b>address of the memory in every engine</b>. Qdrant's point id <i>is</i> the uuid. Neo4j's memory-node id <i>is</i> the uuid. Temporal's schedule id is derived from it. R2's object key is reachable from <code>raw_ref</code>. There is never a translation table, never a secondary mapping to keep in sync — the join is the identity.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="One id fanning out to five stores">
+        <defs>
+          <marker id="ka" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+        </defs>
+
+        <!-- center: the id -->
+        <rect class="svg-box" x="390" y="158" width="200" height="64" rx="12" style="stroke:rgba(255,106,61,.65);stroke-width:2"/>
+        <text class="svg-lbl" x="490" y="184" text-anchor="middle" font-size="12">memory_object.id</text>
+        <text class="svg-sub" x="490" y="204" text-anchor="middle">uuid · the one address</text>
+
+        <!-- Postgres (top) -->
+        <rect class="svg-box" x="400" y="30" width="180" height="58" rx="10" style="stroke:rgba(255,159,28,.6)"/>
+        <text class="svg-lbl" x="490" y="54" text-anchor="middle" font-size="11">Postgres row</text>
+        <text class="svg-sub" x="490" y="72" text-anchor="middle">SOURCE OF TRUTH · the 20 cols</text>
+
+        <!-- Qdrant (left top) -->
+        <rect class="svg-box" x="40" y="90" width="190" height="58" rx="10" style="stroke:rgba(55,196,245,.6)"/>
+        <text class="svg-lbl" x="135" y="114" text-anchor="middle" font-size="11">Qdrant point</text>
+        <text class="svg-sub" x="135" y="132" text-anchor="middle">point.id = id · the vector</text>
+
+        <!-- Neo4j (left bottom) -->
+        <rect class="svg-box" x="40" y="232" width="190" height="58" rx="10" style="stroke:rgba(91,141,239,.6)"/>
+        <text class="svg-lbl" x="135" y="256" text-anchor="middle" font-size="11">Neo4j node</text>
+        <text class="svg-sub" x="135" y="274" text-anchor="middle">(:Memory {id}) · the edges</text>
+
+        <!-- Temporal (right top) -->
+        <rect class="svg-box" x="750" y="90" width="190" height="58" rx="10" style="stroke:rgba(72,229,160,.6)"/>
+        <text class="svg-lbl" x="845" y="114" text-anchor="middle" font-size="11">Temporal schedule</text>
+        <text class="svg-sub" x="845" y="132" text-anchor="middle">"sched:"+id · the trigger</text>
+
+        <!-- R2 (right bottom) -->
+        <rect class="svg-box" x="750" y="232" width="190" height="58" rx="10" style="stroke:rgba(154,166,232,.6)"/>
+        <text class="svg-lbl" x="845" y="256" text-anchor="middle" font-size="11">R2 object</text>
+        <text class="svg-sub" x="845" y="274" text-anchor="middle">key = raw_ref · the blob</text>
+
+        <!-- spokes -->
+        <line x1="490" y1="158" x2="490" y2="92" stroke="#ff9f1c" stroke-width="1.6" marker-end="url(#ka)"/>
+        <line x1="390" y1="172" x2="232" y2="124" stroke="#37c4f5" stroke-width="1.6" marker-end="url(#ka)"/>
+        <line x1="390" y1="208" x2="232" y2="256" stroke="#5b8def" stroke-width="1.6" marker-end="url(#ka)"/>
+        <line x1="590" y1="172" x2="748" y2="124" stroke="#48e5a0" stroke-width="1.6" marker-end="url(#ka)"/>
+        <line x1="590" y1="208" x2="748" y2="256" stroke="#9aa6e8" stroke-width="1.6" marker-end="url(#ka)"/>
+
+        <!-- spoke labels -->
+        <text x="500" y="128" fill="#5f6e7b" font-size="9">is a row in →</text>
+        <text x="250" y="150" fill="#5f6e7b" font-size="9">= point id</text>
+        <text x="250" y="232" fill="#5f6e7b" font-size="9">= node id</text>
+        <text x="640" y="150" fill="#5f6e7b" font-size="9">keys the schedule</text>
+        <text x="640" y="232" fill="#5f6e7b" font-size="9">derives the key</text>
+
+        <text x="490" y="345" fill="#8595a3" font-size="10" text-anchor="middle" letter-spacing=".08em">NO translation table · NO secondary mapping · the uuid IS the join</text>
+      </svg>
+      <div class="dcap">FIG 11.5 — the same uuid addresses the memory in all five engines. Postgres holds the truth (top); the four derived stores (sides) each key off <code>id</code> with no intermediate lookup.</div>
+    </div>
+
+    <div class="deflist">
+      <div class="drow"><dt>Qdrant</dt><dd>The embedding for a memory is a point whose <code>point_id</code> is the memory's <code>id</code>. A vector search returns ids; recall (§05) hydrates them from Postgres in one <code>WHERE id IN (...)</code>.</dd></div>
+      <div class="drow"><dt>Neo4j</dt><dd>Each memory is a <code>(:Memory {id})</code> node; entity and co-activation edges hang off it (§10). Graph-walk recall yields ids, hydrated the same way.</dd></div>
+      <div class="drow"><dt>Temporal</dt><dd>A prospective memory provisions a schedule whose workflow id is <code>"sched:" + id</code> (§07). Firing the schedule loads the row by id; cancelling the memory cancels the schedule by the same derived key.</dd></div>
+      <div class="drow"><dt>R2</dt><dd>The verbatim blob (audio, original file) lives under an object key recorded in <code>raw_ref</code> — typically <code>user_id/id/raw.ext</code>, so the key is reconstructable from the row alone.</dd></div>
+    </div>
+
+    <p class="prose">Because the key is the identity, the <b>write fan-out</b> (§04) is just "insert the row, then project it into each store under the same id", and the <b>read fan-in</b> (§05) is "search each store, collect ids, hydrate once from the truth". No store ever needs to ask another store for a translation. This is the structural reason MNEMO can run heterogeneous engines without a consistency nightmare — covered next.</p>
+  </section>
+
+  <!-- ===================== SECTION 6: CONSISTENCY MODEL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.6</span>
+      <h2>Consistency &amp; the rebuildable projection</h2>
+      <span class="sec-tag">Postgres is truth; the rest are derived</span>
+    </div>
+    <p class="sec-sub">MNEMO does not run a distributed transaction across five engines — that would be slow and fragile. Instead it picks one store as <b>truth</b> and treats the others as <b>eventually-consistent projections</b> kept current by the event bus. The write commits to Postgres first; everything else catches up asynchronously and can be rebuilt from scratch if it drifts.</p>
+
+    <div class="callout">
+      <div class="lab">Truth, projection, reconciliation</div>
+      <p>A write commits the Postgres row, then publishes a <code>memory.upserted</code> event on the bus. Consumers project that event into Qdrant (embed + upsert point), Neo4j (upsert node + edges), and Temporal (provision schedule if prospective). Each projection is <b>idempotent on <code>id</code></b>, so a redelivered event is a safe overwrite. If a projection consumer is down, its store falls behind — but the truth is already durable, and the backfill will catch it up. Crucially, <b>Qdrant and Neo4j can be fully rebuilt</b> from Postgres + R2: re-embed every <code>content</code>, re-derive every edge. They are caches with good memory, not databases.</p>
+    </div>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">STALE</span>What if a derived store is stale?</h3>
+        <p class="tag">Recall degrades gracefully — it never errors.</p>
+        <ul>
+          <li>If Qdrant missed the latest point, vector recall just doesn't surface that one memory yet; keyword recall (<code>pg_trgm</code>, on the truth) still can.</li>
+          <li>If Neo4j missed an edge, associative recall is slightly thinner this hour; direct recall is unaffected.</li>
+          <li>The hydrate step always reads the <b>fresh truth</b> from Postgres, so a returned memory is never stale even if the index that found it was.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">FIX</span>Nightly reconcile / backfill</h3>
+        <p class="tag">Consolidation (§08) doubles as the repair job.</p>
+        <ul>
+          <li>The nightly job re-projects the day's changed rows and spot-checks counts (Postgres rows vs Qdrant points per user).</li>
+          <li>A divergence triggers a targeted backfill — re-embed and re-upsert the missing ids.</li>
+          <li>A full rebuild of a derived store is a known, runnable operation, not an emergency — it is the disaster-recovery path.</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="prose">The trade is explicit: MNEMO accepts <b>read-your-writes-eventually</b> on the derived stores in exchange for fast writes and operable failure. A memory captured one second ago is guaranteed durable (Postgres committed) but might not be vector-searchable for a few seconds until its point lands in Qdrant. For a memory OS, that latency is invisible — you almost never recall something the same second you capture it — and the payoff is a system where any index can fail, lag, or be wiped and rebuilt without losing a single memory.</p>
+  </section>
+
+  <!-- ===================== SECTION 7: VERSIONING + DOORWAYS + SUB-SCHEMAS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.7</span>
+      <h2>Versioning, doorways &amp; typed sub-schemas</h2>
+      <span class="sec-tag">recall is a rewrite · many doors, one truth · per-type columns</span>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:6px 0 8px">Versioning — the lossy rewrite</h3>
+    <p class="sec-sub">§05 makes the claim that <b>recall is a rewrite</b>: surfacing a memory and re-expressing it in a new context subtly reshapes its <code>summary</code>. The object models this honestly. A rewrite increments <code>version</code> and appends the prior form to <code>provenance.history</code> — MNEMO keeps a diff trail, not a full copy of every version, so the cost is bounded.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--live)">
+        <div class="no">1</div>
+        <div>
+          <h4>Recall surfaces memory <code>m</code> at version N</h4>
+          <p>A query lands on <code>m</code>; recall re-expresses its <code>summary</code> in the new context, and the user implicitly or explicitly confirms the reshaped form.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">2</div>
+        <div>
+          <h4>Append the old form, bump the version</h4>
+          <p><code>provenance.history</code> gets <code>{v: N, summary: &lt;old&gt;, at: now, cause: "recall-rewrite"}</code>; <code>version</code> becomes N+1; the new <code>summary</code> is written. The old text is recoverable but not the active form.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--violet)">
+        <div class="no">3</div>
+        <div>
+          <h4>Re-project the changed object</h4>
+          <p>Because <code>summary</code> changed, the bus event triggers a re-embed (new Qdrant point under the same id) and, if entities shifted, an edge refresh. The id never changes; only the projection content does.</p>
+        </div>
+      </div>
+    </div>
+
+    <p class="codecap">A rewrite, in provenance</p>
+<pre><code><span class="p">{</span>
+  <span class="t">"origin"</span><span class="p">:</span>   <span class="p">{</span> <span class="t">"source"</span><span class="p">:</span> <span class="s">"voice"</span><span class="p">,</span> <span class="t">"at"</span><span class="p">:</span> <span class="s">"2026-06-14T19:42Z"</span><span class="p">,</span> <span class="t">"device"</span><span class="p">:</span> <span class="s">"ios"</span> <span class="p">},</span>
+  <span class="t">"history"</span><span class="p">:</span> <span class="p">[</span>
+    <span class="p">{</span> <span class="t">"v"</span><span class="p">:</span> <span class="n">1</span><span class="p">,</span> <span class="t">"summary"</span><span class="p">:</span> <span class="s">"Marco might switch teams"</span><span class="p">,</span>      <span class="t">"cause"</span><span class="p">:</span> <span class="s">"encode"</span><span class="p">,</span>          <span class="t">"at"</span><span class="p">:</span> <span class="s">"06-14"</span> <span class="p">},</span>
+    <span class="p">{</span> <span class="t">"v"</span><span class="p">:</span> <span class="n">2</span><span class="p">,</span> <span class="t">"summary"</span><span class="p">:</span> <span class="s">"Marco is moving to product"</span><span class="p">,</span>     <span class="t">"cause"</span><span class="p">:</span> <span class="s">"recall-rewrite"</span><span class="p">,</span> <span class="t">"at"</span><span class="p">:</span> <span class="s">"06-21"</span> <span class="p">}</span>
+  <span class="p">]</span>                                              <span class="cm">// version column is now 3; current summary lives in the row</span>
+<span class="p">}</span></code></pre>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 8px">Many doorways, one truth</h3>
+    <p class="prose">The cleanest way to hold the whole model in your head: <b>the object is the truth; the indexes are doorways.</b> The vector index is the "what does this mean" door, keyword is the "what words appeared" door, the graph is the "what's related" door, and the timeline/Temporal layer is the "when" door. A recall (§05) is a <b>fan-in</b> — it knocks on several doors, collects the ids behind them, and hydrates the single truth. A write (§04) is a <b>fan-out</b> — it puts one truth behind every door. Every door leads to the same room.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--warm)"><div class="v">~20</div><div class="l">columns on the core row</div></div>
+      <div class="stat" style="--c:var(--hot)"><div class="v">1</div><div class="l">source of truth (Postgres)</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">4</div><div class="l">derived stores (Qdrant · Neo4j · Temporal · R2)</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">1 uuid</div><div class="l">keys all five, no translation table</div></div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 8px">Typed sub-schemas — one column, many shapes</h3>
+    <p class="prose">Rather than nullable columns for every type's extras (most of which would be empty), the per-type fields live in <code>type_attrs jsonb</code>, validated by a <code>CHECK</code> keyed on <code>mem_type</code>. The common headers stay in real columns (they drive indexes and tiering); the type-specific tail stays flexible.</p>
+
+    <p class="codecap">type_attrs shapes, by mem_type</p>
+<pre><code><span class="cm">-- episodic: the event details</span>
+<span class="p">{</span> <span class="t">"event_time"</span><span class="p">:</span> <span class="s">"2026-06-14T19:42Z"</span><span class="p">,</span>
+  <span class="t">"participants"</span><span class="p">:</span> <span class="p">[</span><span class="s">"person:marco"</span><span class="p">],</span>
+  <span class="t">"location"</span><span class="p">:</span> <span class="s">"Trattoria, Lisbon"</span> <span class="p">}</span>
+
+<span class="cm">-- prospective: the trigger that provisions a Temporal schedule (§07)</span>
+<span class="p">{</span> <span class="t">"trigger_spec"</span><span class="p">:</span> <span class="p">{</span> <span class="t">"type"</span><span class="p">:</span> <span class="s">"deadline"</span><span class="p">,</span> <span class="t">"at"</span><span class="p">:</span> <span class="s">"2026-06-20T17:00Z"</span> <span class="p">},</span>
+  <span class="t">"fire_state"</span><span class="p">:</span> <span class="s">"pending"</span><span class="p">,</span>
+  <span class="t">"workflow_id"</span><span class="p">:</span> <span class="s">"sched:9f3e…"</span> <span class="p">}</span>
+
+<span class="cm">-- semantic: back-edges to the episodes it was distilled from (§08.6)</span>
+<span class="p">{</span> <span class="t">"source_memory_ids"</span><span class="p">:</span> <span class="p">[</span><span class="s">"a1f…"</span><span class="p">,</span> <span class="s">"b7c…"</span><span class="p">],</span>
+  <span class="t">"subject"</span><span class="p">:</span> <span class="s">"person:marco"</span><span class="p">,</span>
+  <span class="t">"predicate"</span><span class="p">:</span> <span class="s">"works_in"</span> <span class="p">}</span>
+
+<span class="cm">-- emotional: affect coordinates (§08.8 handles with care)</span>
+<span class="p">{</span> <span class="t">"valence"</span><span class="p">:</span> <span class="o">-</span><span class="n">0.7</span><span class="p">,</span> <span class="t">"arousal"</span><span class="p">:</span> <span class="n">0.6</span><span class="p">,</span> <span class="t">"trigger_topic"</span><span class="p">:</span> <span class="s">"work-review"</span> <span class="p">}</span>
+
+<span class="cm">-- procedural: the ordered steps</span>
+<span class="p">{</span> <span class="t">"steps"</span><span class="p">:</span> <span class="p">[</span><span class="s">"hold pin 12s"</span><span class="p">,</span> <span class="s">"wait for blink"</span><span class="p">],</span> <span class="t">"applies_to"</span><span class="p">:</span> <span class="s">"home-router"</span> <span class="p">}</span></code></pre>
+  </section>
+
+  <!-- ===================== SECTION 8: FAILURE / EDGE CASES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">11.8</span>
+      <h2>Failure &amp; edge cases</h2>
+      <span class="sec-tag">drift, dangling edges, version races</span>
+    </div>
+    <p class="sec-sub">The one-truth model makes most failures benign: if the truth is intact, the rest is repairable. The interesting cases are the ones that arise precisely <i>because</i> the stores are decoupled — a derived store drifting, an edge outliving its memory, two writers racing on one row.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Edge case</th><th>Detection</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Derived store drift</span><div class="alt">Qdrant point missing or stale vs Postgres</div></td>
+            <td>Nightly count reconcile (§11.6); per-user row-vs-point parity check</td>
+            <td>Targeted <b>backfill</b> re-embeds and re-upserts the missing ids. Keyword recall (on the truth) covers the gap in the meantime. Full rebuild is a runnable last resort.</td>
+            <td class="choice"><b>Brief &amp; partial</b> — one memory not vector-findable for seconds; never lost</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Dangling edge to a tombstone</span><div class="alt">Neo4j edge points at a tombstoned memory</div></td>
+            <td>Recall hydrate finds <code>status = 'tombstoned'</code> on a graph-walk hit</td>
+            <td><b>Soft handling:</b> recall filters tombstoned ids out of results but keeps the edge (the association is historically real and may be restored). The nightly graph job re-points or prunes edges to long-dead tombstones.</td>
+            <td class="choice"><b>None</b> — tombstoned memory simply isn't surfaced</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Version race</span><div class="alt">recall-rewrite and consolidation touch one row at once</div></td>
+            <td>Two writers increment <code>version</code> from the same N</td>
+            <td><b>Last-writer-wins on the row + full log in provenance.</b> Both attempted summaries land in <code>provenance.history</code> with their cause; the row's current <code>summary</code> is whichever committed last. No write is silently dropped — both are recoverable from the history.</td>
+            <td class="choice"><b>None / auditable</b> — current value is sane; both forms preserved</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Orphaned schedule</span><div class="alt">prospective memory deleted, Temporal schedule lingers</div></td>
+            <td>Schedule fires, loads row by id, finds it tombstoned</td>
+            <td>The firing activity is a <b>no-op on tombstoned/expired</b> rows and cancels its own schedule. Because the schedule id is derived from <code>id</code>, delete can also cancel it directly — belt and suspenders.</td>
+            <td class="choice"><b>None</b> — no reminder fires for a deleted intent</td>
+          </tr>
+          <tr>
+            <td><span class="nm">R2 blob missing</span><div class="alt"><code>raw_ref</code> set but object gone</div></td>
+            <td>Detail view or re-derive can't fetch the key</td>
+            <td>The structured layers (<code>content</code>, <code>summary</code>) remain fully usable — the blob is the verbatim source, not the working memory. The missing blob is flagged in <code>provenance</code>; recall degrades to "original unavailable", never to failure.</td>
+            <td class="choice"><b>Minor</b> — "play original" disabled; the memory still works</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Projection redelivered</span><div class="alt">bus replays a <code>memory.upserted</code> event</div></td>
+            <td>Consumer sees an event for an id it already projected</td>
+            <td>Every projection is <b>idempotent on <code>id</code></b> — upsert, not insert. A redelivered event is a harmless overwrite with the same content. This is what makes at-least-once bus delivery safe.</td>
+            <td class="choice"><b>None</b> — duplicates are absorbed</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Why "never hard-delete" makes the hard cases easy</div>
+      <p>Three of the rows above resolve cleanly because of one decision: deletion is <b>tombstoning</b>, not destruction. A dangling edge is harmless when the node it points at still exists (just hidden). An orphaned schedule is harmless when the row it loads can report "I'm tombstoned, stand down". A wrong merge or a regretted delete is recoverable when nothing was actually erased. The <code>status</code> column is one byte of state, and it converts a whole class of distributed-deletion races into non-events.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="10-full-stack.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 10 · The full stack</div>
+    </a>
+    <a class="next" href="12-scale-privacy-cost-quality.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 12 · Scale, privacy, cost, quality</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">twenty columns · one uuid · <b>one truth, many doorways</b> · the row every plane reads</div>
+    <div class="sig">MNEMO://OS · § 11 · THE MEMORY OBJECT · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 07 · Scheduling &amp; Notification</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 07 · SCHEDULING &amp; NOTIFY</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 07 · The Inform Job</div>
+    <h1>Scheduling &amp;<br><span class="l2">Notification</span></h1>
+    <div class="subline">// telling you something <b>before</b> you ask — at the moment it matters — without ever becoming the app you mute.</div>
+    <p class="lede">A memory that you have to <b>go and ask for</b> is a filing cabinet. A memory that <b>reaches out at the right moment</b> is a second brain. §07 is where MNEMO earns the second description: four independent <b>trigger sources</b> feed one <b>policy-governed delivery pipe</b> that decides, per item, whether to interrupt you, batch you, or stay silent. The hard part is not firing notifications — anyone can fire notifications. The hard part is the <b>restraint</b>: a single useless ping too many and the user mutes you forever, and a muted second brain is a dead one. Triage and backpressure are therefore <code style="font-family:var(--mono);color:var(--hot)">P0</code>, not polish.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P05 · Temporal / Scheduling</span>
+      <span class="plane-pill">P06 · Priority / Urgency</span>
+    </div>
+    <div class="law">
+      <div class="lab">The notification contract</div>
+      <code><span class="v">deliver(item)</span> <span class="o">⟺</span> <span class="h">urgency(item) · importance(item)</span> <span class="o">≥</span> <span class="c">τ(context, quiet_hours, load)</span></code>
+      <code><span class="o">∀ ping:</span> <span class="v">regret(ping)</span> <span class="o">≪</span> <span class="h">value(ping)</span> <span class="o">—</span> <span class="c">else suppress</span></code>
+      <p>The first line: an item is delivered only when its score clears a threshold that <i>moves</i> with the moment — quiet hours raise it, system load raises it, a known-relevant context lowers it. The second line is the product law: the expected <b>regret</b> of any ping (the chance it annoys) must be far below its expected <b>value</b>, or we don't send it. Silence is always a valid action.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: FOUR TRIGGER SOURCES ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">07.1</span>
+      <h2>Four trigger sources, one pipe</h2>
+      <span class="sec-tag">time · context · insight · interrupt → triage → delivery</span>
+    </div>
+    <p class="sec-sub">Everything that could ever cause MNEMO to speak first comes from exactly <b>four sources</b>. They are deliberately separate because they <i>arm</i> differently — a cron is not a geofence is not a consolidation insight — but they <b>converge</b> on a single triage scorer so the anti-spam policy is applied once, uniformly, no matter where the urge to notify came from. Colours track the heat palette: <b>amber</b> time, <b>cool</b> context, <b>live</b> insight, <b>hot</b> interrupt.</p>
+
+    <div class="grid">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">TIME</span>Temporal schedules</h3>
+        <p class="tag">The clock is the trigger. Two flavours: recurring crons and decaying deadline timers.</p>
+        <ul>
+          <li><b>Fires when:</b> a wall-clock instant arrives — a recurring <code>cron</code> (mom's birthday, rent on the 5th) or a one-shot <b>deadline-decay</b> timer that escalates as the due-date nears.</li>
+          <li><b>Arming mechanism:</b> a durable <b>Temporal</b> schedule or workflow, keyed by <code>object_id</code>, surviving worker restarts and redeploys (see §07.4).</li>
+          <li><b>Example:</b> "rent's due on the 5th" → cron <code>0 9 5 * *</code>; "submit the grant by Friday 5pm" → decay timer with 4 escalating leads.</li>
+          <li><b>Carries:</b> <code>{object_id, fire_at, recurrence, base_urgency, lead_index}</code>.</li>
+        </ul>
+        <div class="chips"><span class="chip">cron</span><span class="chip">deadline-decay</span><span class="chip">Temporal</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">CONTEXT</span>Prospective triggers</h3>
+        <p class="tag">The trigger is a <i>situation</i>, not a time. It arms and waits until the world matches a predicate.</p>
+        <ul>
+          <li><b>Fires when:</b> a <b>place / time-window / situation</b> matches — "remind me at the store", "next time I'm near the office", "when I'm talking to Priya".</li>
+          <li><b>Arming mechanism:</b> stored as a <b>prospective memory</b> with an <code>arming_predicate</code>; evaluated against the device's context stream (geofence, calendar, activity) — see §07.8.</li>
+          <li><b>Example:</b> "remind me to buy milk at the store" → arms a geofence on any <code>grocery</code> POI within 120m.</li>
+          <li><b>Carries:</b> <code>{object_id, predicate, armed_since, match_confidence}</code>.</li>
+        </ul>
+        <div class="chips"><span class="chip">geofence</span><span class="chip">predicate</span><span class="chip">prospective</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">INSIGHT</span>Consolidation patterns</h3>
+        <p class="tag">The trigger is a <i>pattern</i> the system noticed that you didn't ask it to watch for.</p>
+        <ul>
+          <li><b>Fires when:</b> the consolidation pass (§08) surfaces a cross-memory pattern worth telling you — "you've mentioned burnout 4× this month", "you keep deferring the dentist".</li>
+          <li><b>Arming mechanism:</b> emitted by the nightly <b>insight-mining</b> job as an <code>insight_candidate</code> event onto the bus; never real-time.</li>
+          <li><b>Example:</b> four episodic memories tagged <code>stress</code> in 30 days → one gentle reflective nudge, delivered in the morning slot.</li>
+          <li><b>Carries:</b> <code>{insight_id, evidence_refs[], salience, suggested_tone}</code>.</li>
+        </ul>
+        <div class="chips"><span class="chip">insight-mining</span><span class="chip">reflective</span><span class="chip">batched</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">INTERRUPT</span>High-salience preempt</h3>
+        <p class="tag">The trigger is a genuine emergency of attention — it is allowed to break the rules.</p>
+        <ul>
+          <li><b>Fires when:</b> an item scores <b>INTERRUPT-class</b> (urgency × importance over the hard ceiling) — a deadline 20 minutes out you'll otherwise blow, a flight that just got moved.</li>
+          <li><b>Arming mechanism:</b> any source can <i>escalate</i> into this class; it is a <b>priority band</b>, not a separate queue. The only class permitted to break quiet hours.</li>
+          <li><b>Example:</b> deadline-decay's final 30-min lead on a high-salience commitment fires at 2am while you're awake by light sensor → still delivered.</li>
+          <li><b>Carries:</b> the originating event plus <code>{class: INTERRUPT, override_quiet: true}</code>.</li>
+        </ul>
+        <div class="chips"><span class="chip">preempt</span><span class="chip">breaks quiet hours</span><span class="chip">rare</span></div>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why four sources but one pipe</div>
+      <p>Splitting the <i>arming</i> logic keeps each source simple and testable — a cron knows nothing about geofences, insight-mining knows nothing about Temporal. <b>Merging the delivery</b> logic means the anti-spam policy lives in exactly one place. If quiet hours, dedup, rate-limiting and backpressure were re-implemented per source, they would drift, and the user would get four subtly different definitions of "too much". One pipe, one policy, one place to be careful.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: DELIVERY PIPELINE DIAGRAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.2</span>
+      <h2>The delivery pipeline</h2>
+      <span class="sec-tag">sources → triage → policy gate → push | digest | suppress</span>
+    </div>
+    <p class="sec-sub">Every trigger becomes a <b>notify candidate</b> and enters the same funnel. The <b>triage scorer</b> assigns a priority class; the <b>policy gate</b> (quiet hours · dedup · rate limit · backpressure) decides the <i>shape</i> of delivery; and exactly one of three things happens — an <b>immediate push</b>, a <b>row appended to the digest queue</b>, or a <b>silent suppress</b>. Only the push path touches a device transport.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Notification delivery pipeline">
+        <defs>
+          <marker id="p_h" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+          <marker id="p_g" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker>
+          <marker id="p_c" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#37c4f5"/></marker>
+          <marker id="p_o" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#ff9f1c"/></marker>
+          <marker id="p_r" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#ff5630"/></marker>
+        </defs>
+
+        <!-- four sources -->
+        <g>
+          <rect class="svg-box" x="20" y="40" width="150" height="42" rx="9" style="stroke:rgba(255,201,77,.55)"/>
+          <text class="svg-lbl" x="34" y="60" font-size="11" fill="#ffc94d">TIME</text>
+          <text class="svg-sub" x="34" y="75">cron · decay timer</text>
+
+          <rect class="svg-box" x="20" y="150" width="150" height="42" rx="9" style="stroke:rgba(55,196,245,.55)"/>
+          <text class="svg-lbl" x="34" y="170" font-size="11" fill="#37c4f5">CONTEXT</text>
+          <text class="svg-sub" x="34" y="185">geofence · predicate</text>
+
+          <rect class="svg-box" x="20" y="260" width="150" height="42" rx="9" style="stroke:rgba(72,229,160,.55)"/>
+          <text class="svg-lbl" x="34" y="280" font-size="11" fill="#48e5a0">INSIGHT</text>
+          <text class="svg-sub" x="34" y="295">consolidation</text>
+
+          <rect class="svg-box" x="20" y="370" width="150" height="42" rx="9" style="stroke:rgba(255,86,48,.6)"/>
+          <text class="svg-lbl" x="34" y="390" font-size="11" fill="#ff5630">INTERRUPT</text>
+          <text class="svg-sub" x="34" y="405">high-salience</text>
+        </g>
+
+        <!-- arrows sources -> triage -->
+        <line x1="170" y1="61"  x2="296" y2="200" stroke="#ffc94d" stroke-width="1.5" marker-end="url(#p_o)"/>
+        <line x1="170" y1="171" x2="296" y2="210" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#p_c)"/>
+        <line x1="170" y1="281" x2="296" y2="226" stroke="#48e5a0" stroke-width="1.5" marker-end="url(#p_g)"/>
+        <line x1="170" y1="391" x2="296" y2="236" stroke="#ff5630" stroke-width="2" marker-end="url(#p_r)"/>
+
+        <!-- triage scorer -->
+        <rect class="svg-box" x="300" y="178" width="150" height="80" rx="12" style="stroke:rgba(183,148,246,.6)"/>
+        <text class="svg-lbl" x="375" y="205" text-anchor="middle" font-size="12">TRIAGE</text>
+        <text class="svg-sub" x="375" y="222" text-anchor="middle">urgency × importance</text>
+        <text class="svg-sub" x="375" y="238" text-anchor="middle">→ priority class</text>
+
+        <!-- triage -> policy gate -->
+        <line x1="450" y1="218" x2="496" y2="218" stroke="#8595a3" stroke-width="1.5" marker-end="url(#p_h)"/>
+
+        <!-- policy gate -->
+        <rect class="svg-box" x="500" y="120" width="180" height="200" rx="12" style="stroke:rgba(255,159,28,.5)"/>
+        <text class="svg-lbl" x="590" y="142" text-anchor="middle" font-size="12" fill="#ff9f1c">POLICY GATE</text>
+        <line x1="516" y1="152" x2="664" y2="152" stroke="rgba(180,210,235,.12)" stroke-dasharray="3 3"/>
+        <text class="svg-sub" x="516" y="174">▸ quiet hours / circadian</text>
+        <text class="svg-sub" x="516" y="196">▸ dedup (idempotent key)</text>
+        <text class="svg-sub" x="516" y="218">▸ rate limit (token bucket)</text>
+        <text class="svg-sub" x="516" y="240">▸ backpressure → batch</text>
+        <text class="svg-sub" x="516" y="262">────────────────</text>
+        <text class="svg-sub" x="516" y="284" fill="#48e5a0">decide delivery shape</text>
+
+        <!-- three outcomes -->
+        <!-- immediate push -->
+        <line x1="680" y1="160" x2="760" y2="92" stroke="#48e5a0" stroke-width="2" marker-end="url(#p_g)"/>
+        <rect class="svg-box" x="764" y="62" width="196" height="56" rx="10" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="778" y="84" font-size="11" fill="#48e5a0">IMMEDIATE PUSH</text>
+        <text class="svg-sub" x="778" y="102">now · breaks quiet if INTERRUPT</text>
+
+        <!-- digest queue -->
+        <line x1="680" y1="220" x2="760" y2="220" stroke="#ff9f1c" stroke-width="2" marker-end="url(#p_o)"/>
+        <rect class="svg-box" x="764" y="192" width="196" height="56" rx="10" style="stroke:rgba(255,159,28,.5)"/>
+        <text class="svg-lbl" x="778" y="214" font-size="11" fill="#ff9f1c">DIGEST QUEUE</text>
+        <text class="svg-sub" x="778" y="232">coalesce → 1 morning ping</text>
+
+        <!-- suppress -->
+        <line x1="680" y1="280" x2="760" y2="348" stroke="#5f6e7b" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#p_h)"/>
+        <rect class="svg-box" x="764" y="322" width="196" height="56" rx="10" style="stroke:rgba(95,110,123,.5)"/>
+        <text class="svg-lbl" x="778" y="344" font-size="11" fill="#8595a3">SUPPRESS</text>
+        <text class="svg-sub" x="778" y="362">silent · in-app feed only</text>
+
+        <!-- transports row -->
+        <text class="svg-gl" x="764" y="430">TRANSPORT</text>
+        <line x1="862" y1="118" x2="862" y2="424" stroke="rgba(72,229,160,.3)" stroke-dasharray="3 4"/>
+        <g>
+          <rect class="svg-box" x="640" y="440" width="100" height="36" rx="8"/><text x="690" y="463" text-anchor="middle" fill="#48e5a0" font-size="10">Expo Push</text>
+          <rect class="svg-box" x="750" y="440" width="100" height="36" rx="8"/><text x="800" y="463" text-anchor="middle" fill="#48e5a0" font-size="10">APNs</text>
+          <rect class="svg-box" x="860" y="440" width="100" height="36" rx="8"/><text x="910" y="463" text-anchor="middle" fill="#48e5a0" font-size="10">FCM</text>
+        </g>
+        <!-- push & digest feed transports -->
+        <line x1="862" y1="118" x2="862" y2="436" stroke="#48e5a0" stroke-width="0" />
+        <line x1="800" y1="248" x2="800" y2="436" stroke="#ff9f1c" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#p_o)"/>
+        <line x1="690" y1="118" x2="690" y2="436" stroke="#48e5a0" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#p_g)"/>
+
+        <!-- device -->
+        <rect class="svg-box" x="745" y="500" width="110" height="42" rx="10" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="800" y="526" text-anchor="middle" font-size="11" fill="#48e5a0">DEVICE</text>
+        <line x1="690" y1="476" x2="790" y2="500" stroke="#48e5a0" stroke-width="1.5" marker-end="url(#p_g)"/>
+        <line x1="910" y1="476" x2="812" y2="500" stroke="#48e5a0" stroke-width="1.5" marker-end="url(#p_g)"/>
+        <line x1="800" y1="476" x2="800" y2="500" stroke="#48e5a0" stroke-width="1.5" marker-end="url(#p_g)"/>
+
+        <!-- feedback loop -->
+        <line x1="745" y1="521" x2="375" y2="521" stroke="#b794f6" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#p_h)"/>
+        <line x1="375" y1="521" x2="375" y2="262" stroke="#b794f6" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#p_h)"/>
+        <text x="400" y="515" fill="#b794f6" font-size="9" letter-spacing=".1em">FEEDBACK · dismiss ↓ salience · engage ↑ salience</text>
+      </svg>
+      <div class="dcap">FIG 07.2 — four sources converge on one triage scorer; the policy gate emits exactly one of push / digest / suppress; engagement feeds back into salience</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: TRIAGE / SCORING MODEL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.3</span>
+      <h2>Triage &amp; the four priority classes</h2>
+      <span class="sec-tag">urgency × importance → INTERRUPT | TIMELY | DIGEST | SILENT</span>
+    </div>
+    <p class="sec-sub">Triage collapses everything we know about an item into a single <b>priority score</b>, then bins that score into one of four <b>classes</b> that completely determine delivery behaviour. <b>Urgency</b> is "how time-sensitive" (a deadline 20 minutes out is urgent; a birthday next month is not). <b>Importance</b> is "how much it matters" (inherited from the memory's salience, the user's feedback history, and the source). The two are <b>multiplied</b>, not added — a thing must be both time-sensitive <i>and</i> meaningful to earn an interruption.</p>
+
+    <p class="codecap">The triage score — multiplicative, context-modulated</p>
+<pre><code><span class="k">def</span> <span class="f">triage</span>(item, ctx) -&gt; <span class="t">PriorityClass</span>:
+    <span class="cm"># urgency ramps 0→1 as the actionable window closes</span>
+    u = <span class="f">urgency</span>(item.fire_at, item.lead_index)        <span class="cm"># decay curve, §07.4</span>
+    <span class="cm"># importance = salience, shaped by learned feedback (§07.7)</span>
+    i = item.salience * ctx.feedback_multiplier(item.topic)  <span class="cm"># 0.4..1.6</span>
+
+    score = u * i                                       <span class="cm"># multiplicative AND</span>
+
+    <span class="cm"># context can only *lower* the bar, never raise past the ceiling</span>
+    <span class="k">if</span> ctx.matches(item.relevance_context):
+        score *= <span class="n">1.25</span>                                  <span class="cm"># "you're at the store right now"</span>
+
+    <span class="k">if</span>   score &gt;= <span class="n">0.85</span>: <span class="k">return</span> <span class="t">INTERRUPT</span>   <span class="cm"># break quiet hours, deliver now</span>
+    <span class="k">elif</span> score &gt;= <span class="n">0.55</span>: <span class="k">return</span> <span class="t">TIMELY</span>      <span class="cm"># push now, but respect quiet hours</span>
+    <span class="k">elif</span> score &gt;= <span class="n">0.25</span>: <span class="k">return</span> <span class="t">DIGEST</span>      <span class="cm"># batch into next digest slot</span>
+    <span class="k">else</span>:               <span class="k">return</span> <span class="t">SILENT</span>      <span class="cm"># in-app feed only, no push</span></code></pre>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Class</th><th>Score</th><th>When delivered</th><th>Breaks quiet hours?</th><th>Batched?</th><th>Example</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="plane">INTERRUPT</td>
+            <td class="choice">≥ 0.85</td>
+            <td>Immediately, any hour</td>
+            <td class="choice"><b>Yes</b> — the only class that may</td>
+            <td>Never</td>
+            <td class="why">Flight moved to a gate you must reach in 25 min</td>
+          </tr>
+          <tr>
+            <td class="plane">TIMELY</td>
+            <td class="choice">0.55–0.85</td>
+            <td>Now, <i>unless</i> in quiet hours → deferred to first wake slot</td>
+            <td class="choice"><b>No</b></td>
+            <td>Only under backpressure</td>
+            <td class="why">"Leave for the dentist in 30 min" at 2pm</td>
+          </tr>
+          <tr>
+            <td class="plane">DIGEST</td>
+            <td class="choice">0.25–0.55</td>
+            <td>Next digest slot (default 8:30am local)</td>
+            <td class="choice"><b>No</b></td>
+            <td class="choice"><b>Always</b></td>
+            <td class="why">"You've mentioned burnout 4× this month"</td>
+          </tr>
+          <tr>
+            <td class="plane">SILENT</td>
+            <td class="choice">&lt; 0.25</td>
+            <td>Never pushed — visible in in-app feed if opened</td>
+            <td class="choice"><b>No</b></td>
+            <td>N/A</td>
+            <td class="why">A low-salience recurring note you rarely act on</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Why multiply, not add</div>
+      <p>Addition lets a single dimension dominate: a wildly <i>urgent</i> but trivial item ("the 9am standup starts in 1 minute" you attend every day) would clear an additive bar on urgency alone and earn an interruption it doesn't deserve. <b>Multiplication forces an AND</b> — an item must be both time-sensitive <i>and</i> meaningful. The product collapses to zero the moment either factor does, which is exactly the behaviour you want: nothing trivial ever interrupts, no matter how imminent.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: DEADLINE-DECAY WORKFLOW ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.4</span>
+      <h2>The deadline-decay workflow</h2>
+      <span class="sec-tag">durable timers that escalate as the wire gets short</span>
+    </div>
+    <p class="sec-sub">A deadline isn't one notification — it's a <b>ramp</b>. Telling you about a Friday deadline only on Friday morning is useless; telling you every hour for a week is torture. The deadline-decay workflow fires at a small set of <b>escalating lead times</b>, each at a higher urgency than the last, so the nudges start gentle and far out and grow insistent only as the actionable window genuinely closes. It runs on <b>Temporal</b>, which means the timer is <b>durable</b>: it survives worker crashes, redeploys, and multi-day sleeps without a cron table or a polling loop.</p>
+
+    <p class="codecap">DeadlineDecay — a durable Temporal workflow</p>
+<pre><code><span class="p">@</span>workflow.<span class="f">defn</span>
+<span class="k">class</span> <span class="t">DeadlineDecay</span>:
+    <span class="k">async def</span> <span class="f">run</span>(<span class="k">self</span>, memory_id, due_at):
+        <span class="k">for</span> lead <span class="k">in</span> [<span class="n">7</span>*DAY, <span class="n">1</span>*DAY, <span class="n">3</span>*HOUR, <span class="n">30</span>*MIN]:
+            <span class="k">await</span> workflow.<span class="f">sleep_until</span>(due_at - lead)
+            urgency = <span class="n">1.0</span> - (lead / (<span class="n">7</span>*DAY))      <span class="cm"># ramps 0 → 1</span>
+            <span class="k">await</span> workflow.<span class="f">execute_activity</span>(
+                notify, <span class="f">NotifyReq</span>(memory_id, urgency),
+                schedule_to_close=<span class="n">30</span>)              <span class="cm"># durable, survives restarts</span>
+
+    <span class="p">@</span>workflow.<span class="f">signal</span>                                <span class="cm"># done early? cancel the rest</span>
+    <span class="k">async def</span> <span class="f">completed</span>(<span class="k">self</span>):
+        workflow.<span class="f">cancel</span>()                            <span class="cm"># no more pings fire</span></code></pre>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">RAMP</span>The escalating lead</h3>
+        <p class="tag">Four touchpoints, each more urgent than the last.</p>
+        <ul>
+          <li><b>7 days out</b> → urgency <code>0.0</code> — a whisper. Almost always lands in the morning digest, never a push.</li>
+          <li><b>1 day out</b> → urgency <code>0.857</code> — TIMELY. A real "tomorrow" reminder during waking hours.</li>
+          <li><b>3 hours out</b> → urgency <code>0.982</code> — verging on INTERRUPT if salience is high.</li>
+          <li><b>30 min out</b> → urgency <code>0.997</code> — INTERRUPT-class for anything that matters; the last honest chance to act.</li>
+        </ul>
+        <div class="chips"><span class="chip">7d → 1d → 3h → 30m</span><span class="chip">0 → 1 ramp</span></div>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">DURABLE</span>Survives everything</h3>
+        <p class="tag">Temporal persists the workflow's position; sleep is not a held thread.</p>
+        <ul>
+          <li><code>sleep_until</code> is a <b>durable timer</b> in Temporal's event history, not a thread parked in RAM — a pod can die and the timer still fires.</li>
+          <li>On worker restart the workflow is <b>replayed</b> from history to its exact sleep point; no nudge is lost or duplicated.</li>
+          <li><code>schedule_to_close=30</code> bounds the <code>notify</code> activity; if a transport hangs it retries with backoff, idempotent on the delivery key (§07.9).</li>
+        </ul>
+        <div class="chips"><span class="chip">event-sourced</span><span class="chip">replay-safe</span></div>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Done? Cancel the schedule.</div>
+      <p>The instant the underlying prospective memory is marked <b>completed</b> — the user pays the rent, submits the grant, taps "done" on the reminder — a <code>completed</code> signal is sent to the workflow and <code>workflow.cancel()</code> tears down every remaining timer. There is no worse notification than one reminding you to do a thing you <i>already did</i>; cancellation-on-completion is what keeps the decay ramp from outliving its own purpose. Completion can arrive from anywhere — an explicit tap, an inferred state change, or another memory that contradicts the open intention — and all of them route to the same signal.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: QUIET HOURS & CIRCADIAN ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.5</span>
+      <h2>Quiet hours &amp; circadian awareness</h2>
+      <span class="sec-tag">nothing at 3am — unless it's an INTERRUPT</span>
+    </div>
+    <p class="sec-sub">A notification at the wrong <i>hour</i> is as bad as the wrong content. The policy gate carries a per-user <b>circadian model</b> — quiet windows, timezone, and an estimate of when the user actually sleeps — and silently <b>defers</b> any non-interrupt notification that would land inside a quiet window to the next reasonable wake slot. The only exception is the INTERRUPT class, which is rare by design (§07.3) precisely so that the override stays trustworthy.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>quiet_window</dt><dd>Per-user, defaults to <code>22:00–08:00</code> local. Anything TIMELY or below that resolves inside this window is <b>held</b>, not dropped, and re-evaluated at the window's end.</dd></div>
+      <div class="drow"><dt>timezone</dt><dd>Resolved from the device, not the account — a user who flies to Tokyo gets Tokyo quiet hours the same evening (see §07.9, traveling row). Stored as an IANA zone so DST is automatic.</dd></div>
+      <div class="drow"><dt>circadian_estimate</dt><dd>A learned sleep/wake model from device signals — last-interaction time, screen-on history, ambient light. Lets quiet hours <b>track the actual person</b>, not a static 10pm assumption; a night-shift worker's quiet window inverts on its own.</dd></div>
+      <div class="drow"><dt>interrupt_override</dt><dd>Only <code>class == INTERRUPT</code> sets <code>override_quiet=true</code>. Every override is logged and counts against a hard weekly ceiling (§07.6) — if we're overriding quiet hours often, the triage thresholds are miscalibrated, and that's an alert.</dd></div>
+      <div class="drow"><dt>morning_slot</dt><dd>The default release valve. Held DIGEST and deferred TIMELY items flush at the user's estimated <b>first wake</b> (default 08:30 local), coalesced into one digest rather than a burst of N pings.</dd></div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Circadian, not clock</div>
+      <p>A fixed 10pm cutoff is wrong for the shift nurse, the new parent, the founder in a different timezone every week. The circadian estimate means quiet hours are a property of <b>this person's sleep</b>, learned and adjusted, not a global constant. The cost of getting it wrong is asymmetric in the user's favour: when we're unsure whether you're asleep, we <b>assume you are</b> and defer to morning. A reminder that arrives a few hours late is a minor annoyance; one that wakes you at 3am for something that could have waited is the kind of betrayal that ends with notifications off forever.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: BACKPRESSURE / DIGEST ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.6</span>
+      <h2>Backpressure &amp; the digest</h2>
+      <span class="sec-tag">N low-priority pings → one digest · never spam is P0</span>
+    </div>
+    <p class="sec-sub">When many things want your attention at once — a busy travel day, a flood of insight candidates after consolidation, a calendar packed with prospective triggers — the failure mode is a <b>burst of pings</b> that trains you to mute. Backpressure is the valve: under load, low-priority items are <b>coalesced into a single digest</b> instead of fired individually, and a per-user <b>token bucket</b> caps the raw rate of pushes so no run of events can ever turn into a notification storm.</p>
+
+    <p class="codecap">Per-user token bucket — the rate ceiling</p>
+<pre><code><span class="cm"># budget: ~4 push tokens/hour, burst capacity 6, INTERRUPT exempt</span>
+<span class="k">def</span> <span class="f">admit_push</span>(user, item) -&gt; <span class="t">bool</span>:
+    <span class="k">if</span> item.cls == <span class="t">INTERRUPT</span>:
+        <span class="k">return</span> <span class="k">True</span>                              <span class="cm"># never throttle an emergency</span>
+
+    bucket = buckets[user]
+    bucket.tokens = <span class="f">min</span>(bucket.cap,
+        bucket.tokens + REFILL * <span class="f">elapsed</span>())     <span class="cm"># 4/hr refill</span>
+
+    <span class="k">if</span> bucket.tokens &gt;= <span class="n">1.0</span>:
+        bucket.tokens -= <span class="n">1.0</span>
+        <span class="k">return</span> <span class="k">True</span>                              <span class="cm"># push immediately</span>
+
+    digest_queue[user].<span class="f">append</span>(item)             <span class="cm"># out of tokens → batch it</span>
+    <span class="k">return</span> <span class="k">False</span></code></pre>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">MATH</span>The token bucket</h3>
+        <p class="tag">A leaky budget that recovers slowly and bursts a little.</p>
+        <ul>
+          <li><b>Refill</b> <code>≈ 4 tokens/hour</code>; <b>capacity</b> <code>6</code>. A quiet user banks up to 6 and can absorb a small burst; a noisy day drains the bucket and everything else digests.</li>
+          <li>Steady-state ceiling is the refill rate — <b>at most ~4 interruptions/hour</b> from non-INTERRUPT items, no matter how many fire.</li>
+          <li>INTERRUPT-class is <b>exempt</b> but counted, so a flood of "emergencies" surfaces as a calibration alert rather than spamming the user.</li>
+        </ul>
+        <div class="chips"><span class="chip">4/hr refill</span><span class="chip">burst 6</span><span class="chip">INTERRUPT exempt</span></div>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">DIGEST</span>Coalesce, don't drop</h3>
+        <p class="tag">Throttled items aren't lost — they're folded into one summary.</p>
+        <ul>
+          <li>Everything the bucket rejects lands in the <b>digest queue</b>, flushed at the morning slot (or a midday slot if the queue is large and stale).</li>
+          <li>The digest is <b>one notification</b>: "3 reminders + 1 insight" → tap to expand. One ping, not four.</li>
+          <li>Items are <b>merged by topic</b> where possible — three nudges about the same project become one line, not three.</li>
+        </ul>
+        <div class="chips"><span class="chip">one ping</span><span class="chip">topic-merged</span><span class="chip">expandable</span></div>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">P0: never spam — one ping too many and you're muted forever</div>
+      <p>This is not a tuning knob; it is the highest-priority invariant in §07. The economics are brutally asymmetric: a <i>useful</i> notification buys a little trust, but a single <i>useless</i> one — fired at a bad time, about a thing you don't care about — can cost you the channel <b>permanently</b>, because the user reaches for the OS-level mute and never comes back. Backpressure, the token bucket, and the digest exist so that no surge of events can ever produce a burst the user experiences as spam. When in doubt between an extra push and silence, <b>the system chooses silence</b>. A second brain that has been muted is just a database again.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: FEEDBACK LOOP ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.7</span>
+      <h2>The feedback loop</h2>
+      <span class="sec-tag">dismiss lowers salience · engage raises it</span>
+    </div>
+    <p class="sec-sub">Triage thresholds are a starting guess; the user's <b>behaviour</b> is the ground truth. Every notification is an experiment with an outcome — <b>dismissed</b>, <b>engaged</b> (tapped, acted on, snoozed-with-intent), or <b>ignored</b> — and each outcome updates the salience of similar items so future triage gets quieter where you don't care and sharper where you do. This is the loop that closes §07 back into §06 tiering and §08 insight mining: the same salience the notifier learns from feeds heat placement and which patterns are worth surfacing at all.</p>
+
+    <p class="codecap">Salience update on notification outcome</p>
+<pre><code><span class="k">def</span> <span class="f">on_outcome</span>(item, outcome):
+    <span class="cm"># exponential update on the item AND its topic cluster</span>
+    delta = {
+        <span class="t">"engaged"</span>:   <span class="n">+0.15</span>,   <span class="cm"># tapped / acted → this mattered</span>
+        <span class="t">"snoozed"</span>:   <span class="n">+0.05</span>,   <span class="cm"># mattered, just not now</span>
+        <span class="t">"ignored"</span>:   <span class="n">-0.04</span>,   <span class="cm"># soft signal, small decay</span>
+        <span class="t">"dismissed"</span>: <span class="n">-0.18</span>,   <span class="cm"># swiped away → don't show this kind</span>
+    }[outcome]
+
+    item.salience = <span class="f">clamp</span>(item.salience + delta, <span class="n">0.0</span>, <span class="n">1.0</span>)
+
+    <span class="cm"># generalize: shift the topic's feedback_multiplier toward the signal</span>
+    m = feedback[item.topic]
+    feedback[item.topic] = <span class="f">clamp</span>(m + delta * <span class="n">0.5</span>, <span class="n">0.4</span>, <span class="n">1.6</span>)
+
+    <span class="cm"># closes the loop: salience feeds §06 heat + §08 insight mining</span>
+    bus.<span class="f">publish</span>(<span class="s">"salience.updated"</span>, item)</code></pre>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">↓</span>Dismissal</h3>
+        <p class="tag">The loudest negative signal.</p>
+        <ul>
+          <li>A swipe-away drops the item's salience by <code>0.18</code> and shifts the whole <b>topic multiplier</b> down.</li>
+          <li>Repeated dismissals on a topic push future similar items from TIMELY → DIGEST → SILENT.</li>
+          <li>Three dismissals of one recurring reminder → the system <b>proposes muting it entirely</b>.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">↑</span>Engagement</h3>
+        <p class="tag">The signal we optimize toward.</p>
+        <ul>
+          <li>A tap or an action raises salience by <code>0.15</code> and lifts the topic multiplier.</li>
+          <li>Items in topics you reliably act on can <b>cross into INTERRUPT</b> earlier next time.</li>
+          <li>Engagement is also the reward signal for whether a trigger <i>type</i> is worth keeping.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">○</span>Ignore</h3>
+        <p class="tag">The ambiguous middle.</p>
+        <ul>
+          <li>Neither tapped nor dismissed — a weak negative, decays salience by only <code>0.04</code>.</li>
+          <li>We don't over-read silence: maybe you saw it and it was fine, maybe you missed it.</li>
+          <li>Sustained ignore on a topic eventually behaves like soft dismissal.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Closing the loop with §06 and §08</div>
+      <p>The <code>salience.updated</code> event is not just for the notifier. It flows to <b>§06 tiering</b> — an item you keep engaging with stays <i>hot</i> and recall-fast; one you keep dismissing <i>cools</i> and eventually decays — and to <b>§08 insight mining</b>, which only bothers surfacing patterns from topics with positive feedback history. The notifier is the system's <b>fastest sensor</b> for what you actually care about, and that sensor improves recall and consolidation, not just delivery. One swipe teaches three subsystems at once.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: CONTEXT / PROSPECTIVE TRIGGERS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.8</span>
+      <h2>Context &amp; prospective triggers</h2>
+      <span class="sec-tag">"remind me at the store" — arm a predicate, wait for the world</span>
+    </div>
+    <p class="sec-sub">Some reminders have no time at all — they have a <b>situation</b>. "Remind me to buy milk at the store" can't be a cron; it has to <b>arm</b> and then quietly watch until the world matches. MNEMO stores these as <b>prospective memories</b> carrying an <code>arming_predicate</code>, and a lightweight on-device matcher evaluates the predicate against the context stream — location, time-window, calendar state, detected activity — firing exactly once when it first becomes true.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 940 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Prospective trigger arming and firing">
+        <defs><marker id="ctx_o" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#37c4f5"/></marker>
+        <marker id="ctx_g" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker></defs>
+
+        <!-- capture -->
+        <rect class="svg-box" x="20" y="118" width="220" height="64" rx="10" style="stroke:rgba(255,159,28,.5)"/>
+        <text class="svg-lbl" x="36" y="142" font-size="11">"remind me to buy milk</text>
+        <text class="svg-lbl" x="36" y="158" font-size="11">at the store"</text>
+        <text class="svg-sub" x="36" y="174">→ prospective memory</text>
+
+        <!-- arm -->
+        <line x1="240" y1="150" x2="296" y2="150" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#ctx_o)"/>
+        <rect class="svg-box" x="300" y="110" width="180" height="80" rx="10" style="stroke:rgba(55,196,245,.55)"/>
+        <text class="svg-lbl" x="390" y="134" text-anchor="middle" font-size="11" fill="#37c4f5">ARM PREDICATE</text>
+        <text class="svg-sub" x="390" y="152" text-anchor="middle">geofence(grocery, 120m)</text>
+        <text class="svg-sub" x="390" y="168" text-anchor="middle">AND time ∈ [07:00,22:00]</text>
+        <text class="svg-sub" x="390" y="184" text-anchor="middle">status: ARMED · waiting</text>
+
+        <!-- context stream -->
+        <rect class="svg-box" x="540" y="36" width="180" height="42" rx="9"/>
+        <text class="svg-sub" x="554" y="54">location updates</text>
+        <text class="svg-sub" x="554" y="70">calendar · activity</text>
+        <rect class="svg-box" x="540" y="222" width="180" height="42" rx="9"/>
+        <text class="svg-sub" x="554" y="240">on-device matcher</text>
+        <text class="svg-sub" x="554" y="256">evals predicate cheaply</text>
+
+        <line x1="480" y1="135" x2="536" y2="62"  stroke="#37c4f5" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#ctx_o)"/>
+        <line x1="480" y1="165" x2="536" y2="240" stroke="#37c4f5" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#ctx_o)"/>
+
+        <!-- match -->
+        <line x1="720" y1="150" x2="776" y2="150" stroke="#48e5a0" stroke-width="2" marker-end="url(#ctx_g)"/>
+        <rect class="svg-box" x="780" y="120" width="150" height="60" rx="10" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="855" y="146" text-anchor="middle" font-size="11" fill="#48e5a0">MATCH → fire</text>
+        <text class="svg-sub" x="855" y="164" text-anchor="middle">enters triage once</text>
+      </svg>
+      <div class="dcap">FIG 07.8 — a prospective memory arms a predicate, the on-device matcher watches the context stream, and the trigger fires exactly once at first match — then enters the same triage pipe</div>
+    </div>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">STORE</span>Prospective memory shape</h3>
+        <p class="tag">A normal memory object with an extra arming clause.</p>
+        <ul>
+          <li><code>type: prospective</code> with an <code>arming_predicate</code> — a small boolean expression over context features (place, time, activity, companion).</li>
+          <li><code>fire_policy: once | every_match</code> — milk fires once; "every time I'm at the gym, log a workout" re-arms.</li>
+          <li>Lives in the graph linked to its source capture, so recall can still find it before it ever fires.</li>
+        </ul>
+        <div class="chips"><span class="chip">arming_predicate</span><span class="chip">fire_once</span><span class="chip">re-armable</span></div>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">WATCH</span>Evaluating cheaply</h3>
+        <p class="tag">On-device geofences do the heavy lifting; the cloud only confirms.</p>
+        <ul>
+          <li>Location predicates compile to <b>OS-level geofences</b> — the phone wakes the app only on region entry, so there's no battery-draining polling.</li>
+          <li>Non-location predicates (calendar, time-window) are checked on the same wake; the match is <b>confirmed server-side</b> before triage to avoid GPS jitter false-fires.</li>
+          <li>An unmatched predicate has a <b>TTL</b> — "at the store" you never visit expires after 30 days rather than arming forever.</li>
+        </ul>
+        <div class="chips"><span class="chip">OS geofence</span><span class="chip">debounced</span><span class="chip">TTL'd</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: TARGETS + FAILURE MODES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">07.9</span>
+      <h2>Targets &amp; failure modes</h2>
+      <span class="sec-tag">measure the regret, then engineer it down</span>
+    </div>
+    <p class="sec-sub">The whole point of §07 is restraint, so the metrics that matter are <b>negative-shaped</b>: how rarely we ping uselessly, how rarely we breach quiet hours, how accurate our lead times are. Below, the targets we hold the system to — and then the edge cases that would otherwise quietly break the contract.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">&lt;3%</div><div class="l">false-positive rate (useless pings, dismissed within 5s)</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">±8 min</div><div class="l">median lead-time accuracy on deadline nudges</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">~0%</div><div class="l">pushes delivered inside quiet hours (excl. INTERRUPT)</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">≥70%</div><div class="l">multi-item bursts collapsed into a single digest</div></div>
+    </div>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Failure</th><th>Detection</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Missed timer</span><div class="alt">worker down across the fire instant</div></td>
+            <td>Temporal history shows a timer that should have fired but the activity didn't run</td>
+            <td>Temporal guarantees the timer fires <b>late, not never</b> — on recovery the workflow replays to its sleep point and runs the activity. A <code>too_late</code> guard suppresses a nudge whose deadline has already fully passed.</td>
+            <td class="choice"><b>Minor</b> — nudge arrives a few minutes late, or is skipped if moot</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Duplicate notification</span><div class="alt">activity retried after a transport hiccup</div></td>
+            <td>same item delivered twice within a short window</td>
+            <td>Every delivery carries an <b>idempotent key</b> <code>notify:{object_id}:{lead_index}</code>; the transport layer and the device both dedup on it, so a retried push is collapsed.</td>
+            <td class="choice"><b>None</b> — exactly one ping per (item, lead)</td>
+          </tr>
+          <tr>
+            <td><span class="nm">User traveling</span><div class="alt">timezone changed mid-schedule</div></td>
+            <td>device reports a new IANA zone</td>
+            <td>Quiet hours and digest slots are resolved against the <b>device's current zone at delivery time</b>, not at schedule time — so an 8:30am digest is 8:30am wherever you wake up. Absolute-instant deadlines (a flight) stay anchored to UTC.</td>
+            <td class="choice"><b>None</b> — local-feeling times follow you</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Push permission revoked</span><div class="alt">OS notifications turned off</div></td>
+            <td>transport returns a permanent <code>NotRegistered</code> / denied token</td>
+            <td>Fall back to the <b>in-app feed</b>: every notification still lands as a feed entry, so reopening the app surfaces everything that was missed. A single gentle in-app prompt offers to re-enable; we never nag.</td>
+            <td class="choice"><b>Degraded</b> — no pings, but nothing lost in-app</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Triage misfires loud</span><div class="alt">an item over-scored to INTERRUPT</div></td>
+            <td>dismissed within 5s; INTERRUPT override rate exceeds weekly ceiling</td>
+            <td>Feedback loop (§07.7) sharply decays that topic's multiplier; an internal <b>calibration alert</b> fires if INTERRUPT overrides exceed budget, flagging mis-tuned thresholds before users mute.</td>
+            <td class="choice"><b>Minor, self-correcting</b> — fewer such pings next time</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Digest never opened</span><div class="alt">morning digest ignored repeatedly</div></td>
+            <td>N consecutive digests delivered, none expanded</td>
+            <td>Treat as a soft ignore signal across the whole digest; <b>shrink the slot frequency</b> and demote chronically-ignored topics to SILENT so the digest stays worth opening.</td>
+            <td class="choice"><b>None</b> — digest gets leaner, not louder</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The product risk, stated plainly</div>
+      <p>This is the section to re-read before shipping. The entire value of a proactive second brain rests on a fragile contract: <b>the user has to trust that when MNEMO speaks, it's worth listening.</b> That trust is bought slowly — one genuinely well-timed reminder at a time — and lost instantly. A single useless ping at a bad hour, and the rational user reaches for the OS mute, and from that moment every perfectly-timed insight you could ever have surfaced is screaming into a closed channel. Triage, quiet hours, and backpressure are therefore not features that make the notifier nicer — they are <b>the load-bearing wall</b> that keeps the channel open at all. Treat any regression in false-positive rate as a <code style="font-family:var(--mono);color:var(--hot)">P0</code> incident, because it is one.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="06-tiering-engine.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 06 · The tiering engine</div>
+    </a>
+    <a class="next" href="08-consolidation.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 08 · Consolidation</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">four triggers · one policy pipe · <b>never spam is P0</b> · silence is a valid action</div>
+    <div class="sig">MNEMO://OS · § 07 · SCHEDULING &amp; NOTIFICATION · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

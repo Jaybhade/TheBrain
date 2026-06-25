@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO · § 03 — System Topology · three planes of execution</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 03 · SYSTEM TOPOLOGY</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 03 · Topology</div>
+    <h1>System<br><span class="l2">Topology</span></h1>
+    <div class="subline">// three planes of execution — a thin always-on edge for instant capture, a stateful cognition tier hosting the agents, and a durable orchestrator that drives everything time-bound. The datastores hang off cognition; the orchestrator schedules work against all of them.</div>
+    <p class="lede">The master spec lays the planes flat on one page. In production they fold into <b>three planes of execution</b> with very different physics. The <b>edge</b> is stateless, global, and exists to say <i>"got it"</i> in under a heartbeat. The <b>cognition</b> tier is stateful, hungry, and scales on how far behind the bus it is. The <b>orchestrator</b> is durable and slow on purpose — it reasons across <i>time</i>, not within a request. Get the boundaries between these three right and the rest of MNEMO is just filling in services.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P00 · edge / instant ack</span>
+      <span class="plane-pill">P03–P08 · cognition</span>
+      <span class="plane-pill">P05 · 08 · 10 · orchestrator</span>
+      <span class="plane-pill">P01 · 02 · 09 · datastores</span>
+    </div>
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">3</div><div class="l">execution planes</div></div>
+      <div class="stat" style="--c:var(--cold)"><div class="v">6</div><div class="l">datastores in the substrate</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">5</div><div class="l">first-class services</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">300+</div><div class="l">global edge PoPs (Cloudflare)</div></div>
+    </div>
+  </header>
+
+  <!-- ========================= THE BIG DIAGRAM ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.1</span>
+      <h2>The whole topology, one frame</h2>
+      <span class="sec-tag">clients · edge · cognition · orchestrator · substrate</span>
+    </div>
+    <p class="sec-sub">Five horizontal bands. Edges are colour-coded by the flow they carry: <b>orange</b> is the synchronous write path (capture → instant ack), <b>grey</b> is async processing pulled off the bus, <b>green</b> is recall and the proactive push back to the client. Note that no client ever talks to a datastore directly — every hop crosses a trust boundary at the edge or the BFF.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 1000 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MNEMO system topology diagram">
+        <defs>
+          <marker id="ah-w" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L7,3 L0,6 Z" fill="#ff6a3d"/>
+          </marker>
+          <marker id="ah-a" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L7,3 L0,6 Z" fill="#8595a3"/>
+          </marker>
+          <marker id="ah-r" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L7,3 L0,6 Z" fill="#48e5a0"/>
+          </marker>
+        </defs>
+
+        <!-- band group frames -->
+        <rect class="svg-grp" x="20" y="14"  width="960" height="86"  rx="10"/>
+        <text class="svg-gl" x="34" y="34">CLIENTS</text>
+        <rect class="svg-grp" x="20" y="118" width="960" height="74" rx="10"/>
+        <text class="svg-gl" x="34" y="138">EDGE · INSTANT ACK · GLOBAL</text>
+        <rect class="svg-grp" x="20" y="210" width="960" height="150" rx="10"/>
+        <text class="svg-gl" x="34" y="230">COGNITION · FastAPI + LangGraph</text>
+        <rect class="svg-grp" x="20" y="378" width="960" height="116" rx="10"/>
+        <text class="svg-gl" x="34" y="398">DURABLE ORCHESTRATOR</text>
+        <rect class="svg-grp" x="20" y="512" width="960" height="120" rx="10"/>
+        <text class="svg-gl" x="34" y="532">MEMORY SUBSTRATE</text>
+
+        <!-- CLIENTS -->
+        <g class="svg-grp" stroke="none"></g>
+        <rect class="svg-box" x="60"  y="44" width="230" height="42" rx="8"/>
+        <text class="svg-lbl" x="75" y="62">Expo app</text>
+        <text class="svg-sub" x="75" y="78">mic · push · capture</text>
+        <rect class="svg-box" x="385" y="44" width="230" height="42" rx="8"/>
+        <text class="svg-lbl" x="400" y="62">Next.js web</text>
+        <text class="svg-sub" x="400" y="78">dashboard · ask</text>
+        <rect class="svg-box" x="710" y="44" width="230" height="42" rx="8"/>
+        <text class="svg-lbl" x="725" y="62">Quick-capture</text>
+        <text class="svg-sub" x="725" y="78">macOS notch / widget</text>
+
+        <!-- EDGE -->
+        <rect class="svg-box" x="60"  y="142" width="320" height="42" rx="8" stroke="#ff9f1c"/>
+        <text class="svg-lbl" x="75" y="160">CF Worker · Hono</text>
+        <text class="svg-sub" x="75" y="176">auth · WAL append · 202 ack</text>
+        <rect class="svg-box" x="430" y="142" width="240" height="42" rx="8" stroke="#5b8def"/>
+        <text class="svg-lbl" x="445" y="160">Product API · NestJS BFF</text>
+        <text class="svg-sub" x="445" y="176">dashboard / ask gateway</text>
+        <rect class="svg-box" x="720" y="142" width="220" height="42" rx="8" stroke="#37c4f5"/>
+        <text class="svg-lbl" x="735" y="160">NATS / Redpanda</text>
+        <text class="svg-sub" x="735" y="176">durable event bus</text>
+
+        <!-- COGNITION -->
+        <rect class="svg-box" x="60" y="252" width="200" height="44" rx="8" stroke="#37c4f5"/>
+        <text class="svg-lbl" x="74" y="270">Supervisor</text>
+        <text class="svg-sub" x="74" y="286">LangGraph router</text>
+        <rect class="svg-box" x="60" y="304" width="200" height="44" rx="8" stroke="#b794f6"/>
+        <text class="svg-lbl" x="74" y="322">Model router</text>
+        <text class="svg-sub" x="74" y="338">LiteLLM · Claude · Haiku · embed</text>
+
+        <rect class="svg-box" x="300" y="252" width="150" height="40" rx="8"/>
+        <text class="svg-lbl" x="312" y="276">Encoder</text>
+        <rect class="svg-box" x="470" y="252" width="150" height="40" rx="8"/>
+        <text class="svg-lbl" x="482" y="276">Linker</text>
+        <rect class="svg-box" x="640" y="252" width="170" height="40" rx="8"/>
+        <text class="svg-lbl" x="652" y="276">Triage / Salience</text>
+        <rect class="svg-box" x="300" y="304" width="150" height="40" rx="8" stroke="#48e5a0"/>
+        <text class="svg-lbl" x="312" y="328">Recall</text>
+        <rect class="svg-box" x="470" y="304" width="150" height="40" rx="8"/>
+        <text class="svg-lbl" x="482" y="328">Consolidator</text>
+        <rect class="svg-box" x="640" y="304" width="170" height="40" rx="8"/>
+        <text class="svg-lbl" x="652" y="328">Metacognition</text>
+
+        <!-- ORCHESTRATOR -->
+        <rect class="svg-box" x="60"  y="412" width="280" height="62" rx="8" stroke="#ffc94d"/>
+        <text class="svg-lbl" x="75" y="438">Temporal</text>
+        <text class="svg-sub" x="75" y="455">schedules · timers · retries · sagas</text>
+        <rect class="svg-box" x="370" y="412" width="250" height="62" rx="8" stroke="#ff9f1c"/>
+        <text class="svg-lbl" x="385" y="438">Notification engine</text>
+        <text class="svg-sub" x="385" y="455">policy · quiet hours · digest</text>
+        <rect class="svg-box" x="650" y="412" width="290" height="62" rx="8" stroke="#48e5a0"/>
+        <text class="svg-lbl" x="665" y="438">Push delivery</text>
+        <text class="svg-sub" x="665" y="455">Expo Push · APNs · FCM</text>
+
+        <!-- SUBSTRATE -->
+        <rect class="svg-box" x="50"  y="546" width="150" height="64" rx="8" stroke="#5b8def"/>
+        <text class="svg-lbl" x="62" y="572">Postgres</text>
+        <text class="svg-sub" x="62" y="590">truth · metadata</text>
+        <rect class="svg-box" x="210" y="546" width="150" height="64" rx="8" stroke="#37c4f5"/>
+        <text class="svg-lbl" x="222" y="572">Qdrant</text>
+        <text class="svg-sub" x="222" y="590">vectors</text>
+        <rect class="svg-box" x="370" y="546" width="150" height="64" rx="8" stroke="#b794f6"/>
+        <text class="svg-lbl" x="382" y="572">Neo4j</text>
+        <text class="svg-sub" x="382" y="590">graph</text>
+        <rect class="svg-box" x="530" y="546" width="150" height="64" rx="8" stroke="#ff5630"/>
+        <text class="svg-lbl" x="542" y="572">Redis</text>
+        <text class="svg-sub" x="542" y="590">working set</text>
+        <rect class="svg-box" x="690" y="546" width="250" height="64" rx="8" stroke="#9aa6e8"/>
+        <text class="svg-lbl" x="702" y="572">R2 object store</text>
+        <text class="svg-sub" x="702" y="590">cold · frozen · audio</text>
+
+        <!-- ===== EDGES ===== -->
+        <!-- WRITE PATH (orange) : client -> edge worker -> bus -> cognition -->
+        <path d="M175,86 L200,142" stroke="#ff6a3d" stroke-width="2.4" fill="none" marker-end="url(#ah-w)"/>
+        <path d="M380,163 L720,163" stroke="#ff6a3d" stroke-width="2.4" fill="none" marker-end="url(#ah-w)"/>
+        <path d="M825,142 C825,225 720,210 600,252" stroke="#ff6a3d" stroke-width="2.4" fill="none" marker-end="url(#ah-w)" stroke-dasharray="0"/>
+        <text x="500" y="156" fill="#ff6a3d" font-size="10">WAL append → bus</text>
+
+        <!-- ASYNC (grey): bus -> cognition agents; cognition -> stores -->
+        <path d="M770,184 C700,210 560,228 540,252" stroke="#8595a3" stroke-width="1.8" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+        <path d="M375,292 L375,546" stroke="#8595a3" stroke-width="1.8" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+        <path d="M545,292 C545,420 300,470 285,546" stroke="#8595a3" stroke-width="1.6" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+        <path d="M725,292 C725,420 460,480 445,546" stroke="#8595a3" stroke-width="1.6" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+        <text x="150" y="430" fill="#8595a3" font-size="10">async write-behind</text>
+
+        <!-- ORCHESTRATOR drives cognition + stores (grey, time-bound) -->
+        <path d="M200,412 C200,380 220,360 360,348" stroke="#8595a3" stroke-width="1.6" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+        <path d="M120,474 L120,546" stroke="#8595a3" stroke-width="1.6" fill="none" marker-end="url(#ah-a)" stroke-dasharray="5 4"/>
+
+        <!-- RECALL + PUSH (green) -->
+        <path d="M500,184 C470,210 400,300 375,304" stroke="#48e5a0" stroke-width="2.2" fill="none" marker-end="url(#ah-r)"/>
+        <path d="M300,324 L210,578" stroke="#48e5a0" stroke-width="1.8" fill="none" marker-end="url(#ah-r)" stroke-dasharray="0"/>
+        <path d="M495,412 C460,360 420,330 450,310" stroke="#48e5a0" stroke-width="1.8" fill="none" marker-end="url(#ah-r)"/>
+        <path d="M795,412 C900,300 900,150 290,65" stroke="#48e5a0" stroke-width="2.2" fill="none" marker-end="url(#ah-r)"/>
+        <text x="620" y="120" fill="#48e5a0" font-size="10">proactive push</text>
+      </svg>
+      <div class="dcap">LEGEND — <span style="color:#ff6a3d">▬ orange</span> write path (instant ack) · <span style="color:#8595a3">▬ grey</span> async processing &amp; time-bound orchestration · <span style="color:#48e5a0">▬ green</span> recall + proactive push · dashed = pulled off the bus, never blocking</div>
+    </div>
+
+    <p class="prose">Read the orange path first: a client hits the <span class="inl">CF Worker</span>, which authenticates, appends to a write-ahead log, publishes to the bus, and returns <code>202</code> — all before any agent has woken up. Everything grey happens <b>afterward</b>, decoupled by the bus. Green is the only path that flows <i>back</i> toward the client: a recall response, or a notification the orchestrator decided to send. The clean property to preserve: <b>orange is bounded by a latency budget, grey and green are bounded by correctness</b>.</p>
+  </section>
+
+  <!-- ========================= THREE PLANES ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.2</span>
+      <h2>Three planes of execution</h2>
+      <span class="sec-tag">different physics, different SLOs</span>
+    </div>
+    <p class="sec-sub">The single most important architectural decision is to <b>not</b> let these three blur together. Each has its own statefulness, scaling signal, and behaviour under failure. Conflate them and you get an edge that's slow because it waits on a model, or a cognition tier that drops work because it had no durable queue behind it.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">PLANE A</span> Edge</h3>
+        <p class="tag">Always-on, stateless, global. Exists to acknowledge.</p>
+        <ul>
+          <li><b>Responsibility:</b> authenticate, validate, WAL-append, publish to bus, return <code>202</code>. Nothing else.</li>
+          <li><b>Scaling:</b> automatic &amp; horizontal — it's a Cloudflare Worker. No capacity planning; scales with PoP traffic.</li>
+          <li><b>State:</b> none of its own. The WAL is the only durable artefact, and it lives in the substrate, not the worker.</li>
+          <li><b>Failure:</b> a PoP dies → request reroutes to the next PoP. If the bus is down, the WAL still has the record for replay.</li>
+        </ul>
+        <div class="chips"><span class="chip">Hono</span><span class="chip">stateless</span><span class="chip">&lt;100ms ack</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">PLANE B</span> Cognition</h3>
+        <p class="tag">Stateful agents. Scales on how far it lags the bus.</p>
+        <ul>
+          <li><b>Responsibility:</b> consume bus events; run the encode / link / triage / recall / consolidate / metacog agents through the LangGraph supervisor and LiteLLM router.</li>
+          <li><b>Scaling:</b> signal is <b>consumer lag</b> on NATS/Redpanda, not CPU. Lag rises → add FastAPI replicas → lag drains.</li>
+          <li><b>State:</b> stateful in-flight (graph state, model context) but checkpointable; the datastores hold the durable truth.</li>
+          <li><b>Failure:</b> a worker crashes mid-graph → the event is un-acked and redelivered; idempotency keys make reprocessing safe.</li>
+        </ul>
+        <div class="chips"><span class="chip">FastAPI</span><span class="chip">LangGraph</span><span class="chip">LiteLLM</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">PLANE C</span> Orchestrator</h3>
+        <p class="tag">Durable. Time-bound. Reasons across days, not requests.</p>
+        <ul>
+          <li><b>Responsibility:</b> own everything with a <i>when</i> — nightly consolidation, deadline timers, retries, sagas, the notification pipe.</li>
+          <li><b>Scaling:</b> by Temporal worker pool against task-queue depth; work is durable so backlog is safe, not lost.</li>
+          <li><b>State:</b> fully durable — workflow histories survive process death, deploys, and multi-day timers.</li>
+          <li><b>Failure:</b> the whole fleet can restart and every in-flight workflow resumes from its last recorded step. This is the point of Temporal.</li>
+        </ul>
+        <div class="chips"><span class="chip">Temporal</span><span class="chip">durable</span><span class="chip">timers · sagas</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================= SERVICE INVENTORY ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.3</span>
+      <h2>Service inventory</h2>
+      <span class="sec-tag">what runs · what it answers to</span>
+    </div>
+    <p class="sec-sub">Five first-class services span the three planes. The columns that matter operationally are <b>scales on</b> (the autoscaling signal) and <b>state</b> (what you lose if the process dies).</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Service</th><th>Runtime</th><th>Responsibility</th><th>Scales on</th><th>State</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Edge worker</span><br><span class="pc">CF · Hono</span></td>
+            <td>Cloudflare Workers (V8 isolate, global)</td>
+            <td><span class="why">Auth, validate, WAL append, publish to bus, return instant ack.</span></td>
+            <td><span class="pc">requests/PoP (auto)</span></td>
+            <td><span class="why">Stateless</span></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Product API</span><br><span class="pc">NestJS BFF</span></td>
+            <td>Node / NestJS (primary region)</td>
+            <td><span class="why">Dashboard + ask gateway: session auth, query shaping, fan-in of recall results for the web/app UI.</span></td>
+            <td><span class="pc">RPS / p95 latency</span></td>
+            <td><span class="why">Stateless (sessions in Redis)</span></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Cognition</span><br><span class="pc">FastAPI</span></td>
+            <td>Python / FastAPI + LangGraph workers</td>
+            <td><span class="why">The agent fleet — encode, link, triage, recall, consolidate, metacog — behind the supervisor + LiteLLM router.</span></td>
+            <td class="choice"><b>bus consumer lag</b></td>
+            <td><span class="why">In-flight graph state (checkpointed)</span></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Temporal workers</span><br><span class="pc">orchestrator</span></td>
+            <td>Temporal SDK workers (Python)</td>
+            <td><span class="why">Execute durable workflows: consolidation, deadline-decay timers, write-path sagas, retry/backfill.</span></td>
+            <td><span class="pc">task-queue depth</span></td>
+            <td class="choice"><b>fully durable</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Notification engine</span><br><span class="pc">delivery</span></td>
+            <td>Temporal activities → Expo / APNs / FCM</td>
+            <td><span class="why">Policy gate (quiet hours, dedup, digest backpressure) then fan-out to device push providers.</span></td>
+            <td><span class="pc">pending-deliveries</span></td>
+            <td><span class="why">Durable (workflow-owned)</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ========================= DATA STORE OWNERSHIP ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.4</span>
+      <h2>Data-store ownership</h2>
+      <span class="sec-tag">one writer of record per store</span>
+    </div>
+    <p class="sec-sub">Six stores in the substrate. The rule: <b>every store has exactly one owning service</b> that writes the canonical version; everyone else reads or proposes through it. This is what keeps Postgres, Qdrant, and Neo4j from drifting apart — covered in depth in <a class="lnk" href="11-memory-object.html">§ 11, the memory object</a>.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Store</th><th>Owner service</th><th>What it holds</th><th>Consistency</th><th>Backup</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="plane">Postgres</td>
+            <td><span class="nm">Cognition (encoder)</span></td>
+            <td><span class="why">Source of truth: memory rows, metadata, user/account, enums, version history.</span></td>
+            <td class="choice">strong · ACID</td>
+            <td><span class="why">PITR + nightly snapshot</span></td>
+          </tr>
+          <tr>
+            <td class="plane">Qdrant</td>
+            <td><span class="nm">Cognition (encoder)</span></td>
+            <td><span class="why">Dense vectors keyed to the Postgres memory id; payload filters for tier/user.</span></td>
+            <td class="choice">eventual (rebuildable)</td>
+            <td><span class="why">Re-embeddable from Postgres</span></td>
+          </tr>
+          <tr>
+            <td class="plane">Neo4j</td>
+            <td><span class="nm">Cognition (linker)</span></td>
+            <td><span class="why">Entity/episode graph, typed edges, spreading-activation neighbourhoods.</span></td>
+            <td class="choice">eventual (derived)</td>
+            <td><span class="why">Re-derivable from Postgres + dumps</span></td>
+          </tr>
+          <tr>
+            <td class="plane">Redis</td>
+            <td><span class="nm">Product API + Recall</span></td>
+            <td><span class="why">Working set: hot memories, recall caches, sessions, rate limits, dedup keys.</span></td>
+            <td class="choice">ephemeral</td>
+            <td><span class="why">None — pure cache</span></td>
+          </tr>
+          <tr>
+            <td class="plane">R2</td>
+            <td><span class="nm">Tiering (consolidator)</span></td>
+            <td><span class="why">Cold/frozen blobs and raw audio; immutable objects keyed by memory id + version.</span></td>
+            <td class="choice">strong (per-object)</td>
+            <td><span class="why">Versioned + cross-region</span></td>
+          </tr>
+          <tr>
+            <td class="plane">NATS/Redpanda</td>
+            <td><span class="nm">Edge worker (producer)</span></td>
+            <td><span class="why">Durable event log: capture events, agent triggers, the WAL replay source.</span></td>
+            <td class="choice">durable · ordered</td>
+            <td><span class="why">Replicated partitions</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout note">
+      <div class="lab">Why so many stores</div>
+      <p>Each store earns its place by answering a query the others answer badly: Postgres for <i>"give me this exact record, transactionally"</i>, Qdrant for <i>"what's semantically near this"</i>, Neo4j for <i>"what connects to this, two hops out"</i>, Redis for <i>"what did I just touch"</i>, R2 for <i>"cheaply hold this forever"</i>. The bus is the seam that lets them stay eventually consistent without distributed transactions.</p>
+    </div>
+  </section>
+
+  <!-- ========================= NETWORK PATHS ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.5</span>
+      <h2>Three canonical request paths</h2>
+      <span class="sec-tag">trace the hops · mark sync vs async</span>
+    </div>
+    <p class="sec-sub">Every feature is a composition of three traces. Knowing which hop is <b>synchronous</b> (the user is waiting) versus <b>async</b> (decoupled by bus or timer) tells you exactly where a latency budget applies and where it doesn't.</p>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:26px 0 10px;color:var(--ink)">(a) Capture — the write path</h3>
+    <div class="flow">
+      <div class="step" style="--c:var(--hot)"><div class="no">1</div><div><h4>Client → Edge worker <span style="color:var(--hot);font-family:var(--mono);font-size:11px">SYNC</span></h4><p>Expo/notch posts the capture. The <code>CF Worker</code> verifies the JWT and shape. Trust boundary crossed here, once.</p></div></div>
+      <div class="step" style="--c:var(--hot)"><div class="no">2</div><div><h4>Edge → WAL → bus <span style="color:var(--hot);font-family:var(--mono);font-size:11px">SYNC</span></h4><p>Append to the write-ahead log, publish to <code>NATS/Redpanda</code>, return <code>202</code> with the memory id. The user's wait ends here — budget &lt;100ms.</p></div></div>
+      <div class="step" style="--c:var(--muted2)"><div class="no">3</div><div><h4>Bus → Cognition <span style="color:var(--muted);font-family:var(--mono);font-size:11px">ASYNC</span></h4><p>The encoder consumes the event, types/embeds it, writes Postgres + Qdrant. The linker and triage agents fire downstream. No one is waiting.</p></div></div>
+      <div class="step" style="--c:var(--muted2)"><div class="no">4</div><div><h4>Saga via Temporal <span style="color:var(--muted);font-family:var(--mono);font-size:11px">ASYNC</span></h4><p>A Temporal workflow tracks the write end-to-end so a Qdrant or Neo4j failure becomes a retry, not a half-written memory. Full failure analysis in <a class="lnk" href="04-write-path.html">§ 04</a>.</p></div></div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 10px;color:var(--ink)">(b) Ask — the read path</h3>
+    <div class="flow">
+      <div class="step" style="--c:var(--live)"><div class="no">1</div><div><h4>Client → Product API <span style="color:var(--hot);font-family:var(--mono);font-size:11px">SYNC</span></h4><p>The <code>NestJS BFF</code> authenticates the session and shapes the query. Every hop from here is synchronous — the user is staring at a spinner.</p></div></div>
+      <div class="step" style="--c:var(--live)"><div class="no">2</div><div><h4>BFF → Recall agent <span style="color:var(--hot);font-family:var(--mono);font-size:11px">SYNC</span></h4><p>The recall LangGraph plans the query, fans out to Qdrant (vectors), Neo4j (graph), and Redis (hot set), then fuses and reranks.</p></div></div>
+      <div class="step" style="--c:var(--live)"><div class="no">3</div><div><h4>Recall → grounded answer <span style="color:var(--hot);font-family:var(--mono);font-size:11px">SYNC</span></h4><p>LiteLLM routes the reconstruction to Claude/Haiku; the answer streams back through the BFF. The recall state machine is detailed in <a class="lnk" href="05-read-path.html">§ 05</a>.</p></div></div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 10px;color:var(--ink)">(c) Scheduled notification push</h3>
+    <div class="flow">
+      <div class="step" style="--c:var(--amber)"><div class="no">1</div><div><h4>Temporal timer fires <span style="color:var(--muted);font-family:var(--mono);font-size:11px">ASYNC</span></h4><p>A durable timer (set days earlier) or the nightly consolidation surfaces a candidate nudge. Nothing user-initiated; the orchestrator owns the clock.</p></div></div>
+      <div class="step" style="--c:var(--amber)"><div class="no">2</div><div><h4>Notification engine policy gate <span style="color:var(--muted);font-family:var(--mono);font-size:11px">ASYNC</span></h4><p>Quiet-hours, dedup, and digest backpressure decide <i>send now</i>, <i>defer</i>, or <i>roll into a digest</i>. Logic lives in <a class="lnk" href="07-scheduling-notification.html">§ 07</a>.</p></div></div>
+      <div class="step" style="--c:var(--live)"><div class="no">3</div><div><h4>Push fan-out → device <span style="color:var(--live);font-family:var(--mono);font-size:11px">OUTBOUND</span></h4><p>Expo Push / APNs / FCM deliver to the device. The dismissal/engagement signal flows back as a new bus event, closing the loop.</p></div></div>
+    </div>
+  </section>
+
+  <!-- ========================= TWO CONTROL PLANES ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.6</span>
+      <h2>Two control planes</h2>
+      <span class="sec-tag">Temporal executes across time · LangGraph reasons in the moment</span>
+    </div>
+    <p class="sec-sub">MNEMO has <b>two</b> orchestrators and they are not competing. They operate on different axes — and the cleanest mental model is that <b>a Temporal activity invokes a LangGraph graph</b>, never the reverse.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">PLANE</span> Temporal</h3>
+        <p class="tag">The <b>time</b> control plane.</p>
+        <ul>
+          <li>Owns anything with a <i>when</i>: schedules, multi-day timers, retries, compensation sagas.</li>
+          <li>Durable to the bone — workflow history survives crashes and deploys.</li>
+          <li>Deterministic replay; it does not "think", it endures.</li>
+          <li>Calls cognition as an <b>activity</b> when a step needs reasoning.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">PLANE</span> LangGraph supervisor</h3>
+        <p class="tag">The <b>moment</b> control plane.</p>
+        <ul>
+          <li>Owns a single reasoning episode: route to the right agent, loop, branch on tool output, decide done.</li>
+          <li>Stateful within a request; checkpointable but not designed for multi-day durability.</li>
+          <li>Talks to models through LiteLLM; talks to stores to ground itself.</li>
+          <li>Is <b>invoked by</b> Temporal (or the BFF), and returns a result.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">The clean split</div>
+      <p>If a step must survive a server restart or wait until 3am, it belongs to <b>Temporal</b>. If a step must decide what to do <i>right now</i> given context, it belongs to the <b>LangGraph supervisor</b>. Concretely: the nightly consolidation is a Temporal <i>workflow</i>; each per-user summarization inside it is a Temporal <i>activity</i> that invokes the Consolidator <i>graph</i>. Time wraps reasoning — reasoning never wraps time. The full agent contracts are in <a class="lnk" href="09-multi-agent.html">§ 09</a>.</p>
+    </div>
+  </section>
+
+  <!-- ========================= DEPLOYMENT / REGIONS ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.7</span>
+      <h2>Deployment &amp; regions</h2>
+      <span class="sec-tag">global edge · regional brain · global cold storage</span>
+    </div>
+    <p class="sec-sub">The deployment shape follows the three planes directly: the edge is everywhere, the cognition tier and its stateful stores live in <b>one primary region</b>, and object storage is global because it's cheap and immutable.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>Edge — global</dt><dd>Cloudflare Workers run in <b>300+ PoPs</b>. A capture is ack'd at the PoP nearest the user; the WAL/bus write is the only hop that leaves the edge. Latency to ack is dominated by physics, not by us.</dd></div>
+      <div class="drow"><dt>Cognition — primary region</dt><dd>FastAPI agents, Temporal workers, and the Notification engine co-locate with the stores. Co-location matters: recall fans out to three databases per request and cross-region hops there would blow the read budget.</dd></div>
+      <div class="drow"><dt>Stateful stores — primary region</dt><dd>Postgres, Qdrant, Neo4j, Redis pin to the primary region with same-region replicas. These are the hard-to-move components in any multi-region story.</dd></div>
+      <div class="drow"><dt>R2 — global</dt><dd>Object storage is globally distributed and immutable, so cold/frozen/audio blobs need no region affinity. This is the easy half of multi-region.</dd></div>
+      <div class="drow"><dt>Multi-region path</dt><dd>The honest answer for v1 is <b>single primary region + global edge + global R2</b>. Going truly multi-region means sharding the brain <i>by user</i> (each user's data pinned to a home region) rather than replicating it — far simpler than global consensus, and it doubles as the residency mechanism below.</dd></div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">Data residency hook · DPDP / GDPR</div>
+      <p>Because the substrate is <b>partitioned by user</b>, residency is a placement decision, not a re-architecture. A user's home region is a column on their account record; the edge routes their captures to the bus partition for that region, and their stores live there. An EU user's memories never leave the EU region; an India user's stay within DPDP scope. The edge plane stays global and stateless — it holds no user data at rest, only forwards it to the correct regional brain. Full compliance treatment in <a class="lnk" href="12-scale-privacy-cost-quality.html">§ 12</a>.</p>
+    </div>
+  </section>
+
+  <!-- ========================= TRUST BOUNDARIES ========================= -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">03.8</span>
+      <h2>Trust boundaries</h2>
+      <span class="sec-tag">authenticate once, at the edge · isolate per user, everywhere</span>
+    </div>
+    <p class="sec-sub">There are exactly two places identity is asserted, and one invariant that everything downstream relies on.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">BOUNDARY 1</span> Edge auth</h3>
+        <p class="tag">The write path's only checkpoint.</p>
+        <ul>
+          <li>The <b>CF Worker authenticates</b> every capture before the WAL append — JWT verification, shape validation, rate limit.</li>
+          <li>Past the edge, the bus and cognition tier are inside the trust boundary; they trust the <code>user_id</code> stamped on the event.</li>
+          <li>No client ever holds a database credential or reaches a store directly.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">BOUNDARY 2</span> BFF auth</h3>
+        <p class="tag">The read path's gateway.</p>
+        <ul>
+          <li>The <b>NestJS BFF authenticates</b> dashboard/ask sessions and is the only door to recall for the web/app.</li>
+          <li>It injects the authenticated <code>user_id</code> into every recall query as a non-negotiable filter.</li>
+          <li>It never proxies a raw store query from the client — it shapes and constrains.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The isolation invariant</div>
+      <p>Every query against every store carries the authenticated <code>user_id</code> as a mandatory predicate — a Postgres row filter, a Qdrant payload filter, a Neo4j label/property scope, a Redis key namespace. Cross-user reads are not a permission to deny; they are <b>impossible to express</b> in the data layer's query shape. This is enforced once, where the boundary is crossed (edge for writes, BFF for reads), so the agents in the cognition tier can be written as if every user owned the whole database.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="02-cluster-to-infra.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 02 · Cluster → infrastructure</div>
+    </a>
+    <a class="next" href="04-write-path.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 04 · The write path</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">three planes · one substrate · <b>authenticate at the edge, isolate everywhere</b></div>
+    <div class="sig">MNEMO://OS · § 03 SYSTEM TOPOLOGY · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

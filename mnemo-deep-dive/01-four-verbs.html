@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 01 · The Four Verbs</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 01 · THE FOUR VERBS</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 01 · Product Surface</div>
+    <h1>Four<br><span class="l2">Verbs</span></h1>
+    <div class="subline">// the UI hides a cluster. the user sees a capture field and an occasional notification. every screen is one of four jobs — four paths through one memory substrate.</div>
+    <p class="lede">A memory operating system has exactly one hard problem on the surface: <b>do not make the human do the filing.</b> No folders, no tags, no decisions about where a thought belongs. The product is therefore not a set of features but a set of <b>verbs</b> — Capture, Remember, Inform, Ask — and each is a different read/write mix over the same typed, tiered, linked memory store. This document specifies the surface contract for all four: what the user sees, what they must do (ideally nothing), the latency they feel versus the latency that actually runs, and the principle that underwrites the entire thing — <b>the write is instant; the thinking is async.</b></p>
+    <div class="planes-row">
+      <span class="plane-pill">P00 · capture log</span>
+      <span class="plane-pill">P01 · working set</span>
+      <span class="plane-pill">P05 · scheduler</span>
+      <span class="plane-pill">P06 · notification</span>
+      <span class="plane-pill">P07 · recall</span>
+    </div>
+  </header>
+
+  <!-- ============ THE LAW ============ -->
+  <section class="sec" style="border-top:none;margin-top:6px;padding-top:8px">
+    <div class="sec-head">
+      <span class="sec-code">LAW</span>
+      <h2>One principle holds the surface together</h2>
+      <span class="sec-tag">memorise this before reading anything else</span>
+    </div>
+    <div class="law">
+      <div class="lab">// the load-bearing invariant</div>
+      <code><span class="h">ACK</span>(thought) <span class="o">&lt;</span> <span class="v">100ms</span> &nbsp;<span class="o">∧</span>&nbsp; <span class="c">cognition</span>(thought) <span class="o">→</span> <span class="o">async</span> <span class="o">on</span> bus <span class="o">(</span>retryable, backfillable<span class="o">)</span></code>
+      <p>Capture appends to a durable log — the brain's write-ahead log, its sensory register — and is acknowledged <b>before any AI runs</b>. Transcription, classification, embedding, entity-linking, scheduling: all of it happens downstream, on a message bus, where it can retry, backfill, and improve without the user ever waiting. The only latency a human is allowed to feel is the time to get the thought out of their head.</p>
+    </div>
+  </section>
+
+  <!-- ============ FOUR VERBS OVERVIEW ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.1</span>
+      <h2>The product is four verbs</h2>
+      <span class="sec-tag">one substrate · four access patterns</span>
+    </div>
+    <p class="sec-sub">Every screen in MNEMO resolves to one of these. They are colour-coded by the heat palette used across the deep-dives: <b>hot</b> is the instant write, <b>cool</b> is the encode transform, <b>warm</b> is the proactive push, <b>live</b> is interactive recall. Read them as four verbs the user performs against a single corpus, not four apps.</p>
+
+    <div class="grid two">
+
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">CAPTURE</span> Drop a thought</h3>
+        <p class="tag">Write-only. Voice or text. Acknowledged in &lt;100ms, processed later. The user never waits for "thinking."</p>
+        <ul>
+          <li><b>Zero required fields</b> — no tags, no folders, no decisions, no destination</li>
+          <li>On-device STT produces a <b>draft transcript</b> instantly; a server re-transcription pass corrects it async</li>
+          <li>Write is <b>appended to a durable log and ACK'd before any model runs</b></li>
+          <li>Works offline — captures queue locally and sync on reconnect</li>
+          <li>One field on screen. One affordance. That is the whole surface.</li>
+        </ul>
+        <div class="chips"><span class="chip">P00</span><span class="chip">append-only</span><span class="chip">&lt;100ms ack</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">REMEMBER</span> File it by heat</h3>
+        <p class="tag">Transform. The encode pipeline turns raw text into typed, linked, indexed memory objects that migrate across storage tiers on their own.</p>
+        <ul>
+          <li>Classified into <b>memory types</b> — episodic, semantic, prospective, procedural</li>
+          <li><b>Embedded</b> for vector recall and <b>entity-linked</b> into a knowledge graph</li>
+          <li>Tagged with a <b>salience score</b> and a <b>TTL</b> at encode time</li>
+          <li><b>Demotes toward cold</b> when untouched; <b>re-warms on recall</b></li>
+          <li>The user authored none of this — they just dropped a sentence</li>
+        </ul>
+        <div class="chips"><span class="chip">encode</span><span class="chip">salience+TTL</span><span class="chip">graph</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">INFORM</span> Surface proactively</h3>
+        <p class="tag">Scheduled read + push. Time, place, and pattern triggers fire notifications — the half of memory the user can't ask for because they forgot it exists.</p>
+        <ul>
+          <li><b>Cron + decaying timers</b> for deadlines, reminders, and recurrence</li>
+          <li><b>Context / insight triggers</b> mined by nightly consolidation</li>
+          <li>A <b>notification policy</b>: quiet hours, digesting, urgency preemption</li>
+          <li>The only verb the system initiates — everything else the user starts</li>
+          <li>Dismissals feed back as negative signal on the triggering memory</li>
+        </ul>
+        <div class="chips"><span class="chip">P05</span><span class="chip">P06</span><span class="chip">policy-gated</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">ASK</span> Query the past</h3>
+        <p class="tag">Read. Conversational recall over the whole corpus. "What did I think about X?" "When did I last…?" "Summarise my…"</p>
+        <ul>
+          <li><b>Hybrid retrieval</b> — vector + lexical + graph — fused and reranked</li>
+          <li>Grounded <b>reconstruction</b>: answers <b>cite the source memories</b>, never hallucinate</li>
+          <li>Returns a <b>confidence score</b> and <b>provenance</b> with every answer</li>
+          <li>Honest about uncertainty; <b>widens the search</b> on a miss instead of guessing</li>
+          <li>Re-warms every memory it touches — recall is also a tiering signal</li>
+        </ul>
+        <div class="chips"><span class="chip">P07</span><span class="chip">grounded</span><span class="chip">cited</span></div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ READ/WRITE MIX ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.2</span>
+      <h2>Four read/write mixes over one store</h2>
+      <span class="sec-tag">the verbs differ only in how they touch the substrate</span>
+    </div>
+    <p class="sec-sub">There is exactly one corpus. What separates the verbs is the <b>dominant operation</b> they perform against it and which planes and datastores that operation lights up. Capture only writes. Remember only transforms what was written. Inform reads on a schedule and pushes. Ask reads on demand and returns. Nothing in the product escapes this table.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Verb</th><th>Dominant operation</th><th>Planes touched</th><th>Datastores</th><th>Latency class</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Capture</span></td>
+            <td class="choice"><b>WRITE</b> append-only</td>
+            <td class="plane">P00</td>
+            <td class="why">append log · object store (audio)</td>
+            <td class="why">synchronous, &lt;100ms</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Remember</span></td>
+            <td class="choice"><b>TRANSFORM</b> read→derive→write</td>
+            <td class="plane">P00→P09</td>
+            <td class="why">Postgres · vector index · graph · scheduler</td>
+            <td class="why">async, ~2–5s on bus</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Inform</span></td>
+            <td class="choice"><b>READ + PUSH</b> scheduled</td>
+            <td class="plane">P05 · P06</td>
+            <td class="why">scheduler · notification queue · Postgres</td>
+            <td class="why">within trigger window</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Ask</span></td>
+            <td class="choice"><b>READ</b> on demand</td>
+            <td class="plane">P07</td>
+            <td class="why">vector + lexical + graph · Postgres</td>
+            <td class="why">interactive, p50 ~1.5s</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout note">
+      <div class="lab">// why this framing matters</div>
+      <p>Because the verbs share one store, a write made by <b>Capture</b> is immediately visible to <b>Ask</b> (as raw text) even before <b>Remember</b> has encoded it. Encoding improves the answer; it is never a precondition for one. This is what lets the ack return in under 100ms without lying to the user about durability — the thought is already queryable the instant it lands.</p>
+    </div>
+  </section>
+
+  <!-- ============ LATENCY BUDGET ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.3</span>
+      <h2>Latency budget</h2>
+      <span class="sec-tag">perceived latency ≠ actual latency</span>
+    </div>
+    <p class="sec-sub">The user feels exactly one number — the capture ack — and it is the only one with a hard ceiling. Everything else runs behind the curtain on the bus, where being slow is fine as long as it is reliable. The split below is the whole trick: spend the millisecond budget where a human is watching, spend seconds where they are not.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">&lt;100ms</div><div class="l">capture → ack (felt)</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">~1–3s</div><div class="l">re-transcription pass (async)</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">~2–5s</div><div class="l">full encode pipeline (async)</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~1.5s</div><div class="l">ask p50 (felt)</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~4s</div><div class="l">ask p95 (felt)</div></div>
+      <div class="stat" style="--c:var(--warm)"><div class="v">≤ window</div><div class="l">notification delivery</div></div>
+    </div>
+
+    <p class="prose"><b>Perceived latency</b> is the time the user is blocked, watching a cursor. <b>Actual latency</b> is the wall-clock time for the work to truly complete. For Capture these diverge by two orders of magnitude on purpose: the ack fires at the durable-log write (felt: &lt;100ms), while the on-device STT draft, the server re-transcription, the classification, the embedding, and the graph link all complete somewhere in the next few seconds (actual: ~2–5s) without anyone waiting. For Ask the two numbers nearly converge — the user is genuinely blocked on the answer — which is why Ask gets the heaviest interactive budget and Capture gets none.</p>
+
+    <div class="callout amber">
+      <div class="lab">// budget rule</div>
+      <p>Never spend interactive latency on work that can be deferred. If a step can run on the bus and be backfilled, it <b>must</b> run on the bus. The capture ack is sacred: it touches the durable log and returns. A model that takes 1.8s to classify a memory type is fine — it just doesn't get to stand between the human and the green check.</p>
+    </div>
+  </section>
+
+  <!-- ============ CAPTURE SEQUENCE DIAGRAM ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.4</span>
+      <h2>Capture, in sequence</h2>
+      <span class="sec-tag">the ack returns before cognition even starts</span>
+    </div>
+    <p class="sec-sub">The single most important sequence in the product. Follow the bold path: the client writes, the edge appends to the durable log, the edge acks, and only <b>then</b> does cognition begin — fanned out across the bus, invisible, retryable.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 920 420" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+            <path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/>
+          </marker>
+          <marker id="ahHot" markerWidth="10" markerHeight="10" refX="7.5" refY="3.4" orient="auto">
+            <path d="M0,0 L7.5,3.4 L0,6.8 Z" fill="#ff5630"/>
+          </marker>
+          <marker id="ahCool" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+            <path d="M0,0 L7,3.2 L0,6.4 Z" fill="#37c4f5"/>
+          </marker>
+        </defs>
+
+        <!-- lifelines -->
+        <g class="svg-grp">
+          <line x1="90" y1="70" x2="90" y2="400"/>
+          <line x1="300" y1="70" x2="300" y2="400"/>
+          <line x1="510" y1="70" x2="510" y2="400"/>
+          <line x1="760" y1="70" x2="760" y2="400"/>
+        </g>
+
+        <!-- actor boxes -->
+        <rect class="svg-box" x="30" y="34" width="120" height="38" rx="8"/>
+        <text class="svg-lbl" x="90" y="52" text-anchor="middle">Client</text>
+        <text class="svg-sub" x="90" y="65" text-anchor="middle">on-device STT</text>
+
+        <rect class="svg-box" x="238" y="34" width="124" height="38" rx="8"/>
+        <text class="svg-lbl" x="300" y="52" text-anchor="middle">Edge API</text>
+        <text class="svg-sub" x="300" y="65" text-anchor="middle">P00 ingest</text>
+
+        <rect class="svg-box" x="446" y="34" width="128" height="38" rx="8"/>
+        <text class="svg-lbl" x="510" y="52" text-anchor="middle">Durable log</text>
+        <text class="svg-sub" x="510" y="65" text-anchor="middle">append-only WAL</text>
+
+        <rect class="svg-box" x="694" y="34" width="132" height="38" rx="8"/>
+        <text class="svg-lbl" x="760" y="52" text-anchor="middle">Cognition bus</text>
+        <text class="svg-sub" x="760" y="65" text-anchor="middle">async workers</text>
+
+        <!-- 1: client -> edge -->
+        <line x1="90" y1="108" x2="298" y2="108" stroke="#ff5630" stroke-width="2" marker-end="url(#ahHot)"/>
+        <text class="svg-gl" x="100" y="100" style="fill:#ff5630">1 · POST /capture {draft, audio}</text>
+
+        <!-- 2: edge -> log -->
+        <line x1="300" y1="146" x2="508" y2="146" stroke="#ff5630" stroke-width="2" marker-end="url(#ahHot)"/>
+        <text class="svg-gl" x="310" y="138" style="fill:#ff5630">2 · append(event)</text>
+
+        <!-- 3: log -> edge durable confirm -->
+        <line x1="510" y1="184" x2="302" y2="184" stroke="#48e5a0" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+        <text class="svg-gl" x="320" y="176" style="fill:#48e5a0">3 · fsync ✓ durable</text>
+
+        <!-- 4: edge -> client ACK (the moment) -->
+        <line x1="300" y1="222" x2="92" y2="222" stroke="#ff5630" stroke-width="2.4" marker-end="url(#ahHot)"/>
+        <text class="svg-gl" x="100" y="214" style="fill:#ff5630">4 · 202 ACK  ⟵ &lt;100ms · USER UNBLOCKED</text>
+
+        <!-- ack boundary -->
+        <line x1="40" y1="240" x2="880" y2="240" stroke="rgba(255,86,48,.35)" stroke-width="1" stroke-dasharray="2 5"/>
+        <text class="svg-gl" x="44" y="256" style="fill:#ff5630">— above: synchronous · below: everything async, retryable —</text>
+
+        <!-- 5: log -> bus fanout -->
+        <line x1="510" y1="290" x2="758" y2="290" stroke="#37c4f5" stroke-width="1.8" marker-end="url(#ahCool)"/>
+        <text class="svg-gl" x="520" y="282" style="fill:#37c4f5">5 · publish(captured)</text>
+
+        <!-- 6: bus self loop cognition -->
+        <rect x="700" y="306" width="120" height="64" rx="8" fill="rgba(55,196,245,.06)" stroke="rgba(55,196,245,.3)" stroke-width="1"/>
+        <text class="svg-sub" x="760" y="324" text-anchor="middle" style="fill:#37c4f5">6 · re-transcribe</text>
+        <text class="svg-sub" x="760" y="340" text-anchor="middle" style="fill:#37c4f5">classify · embed</text>
+        <text class="svg-sub" x="760" y="356" text-anchor="middle" style="fill:#37c4f5">link · schedule</text>
+
+        <!-- 7: bus -> log backfill -->
+        <line x1="700" y1="386" x2="512" y2="386" stroke="#37c4f5" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ahCool)"/>
+        <text class="svg-gl" x="520" y="378" style="fill:#37c4f5">7 · backfill memory object</text>
+      </svg>
+      <div class="dcap">Fig 01.4 — CAPTURE sequence. Steps 1–4 are synchronous and complete in under 100ms; the ACK at step 4 unblocks the user. Steps 5–7 run on the bus, can retry, and improve the record after the fact.</div>
+    </div>
+
+    <div class="flow" style="margin-top:18px">
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">1</div>
+        <div>
+          <h4>Client captures, drafts locally</h4>
+          <p>Voice or text. On-device STT produces a <b>draft transcript</b> shown immediately so the user sees their words land. Audio + draft are bundled into a single <code>capture</code> event with a client-generated idempotency key.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">2</div>
+        <div>
+          <h4>Edge appends to the durable log</h4>
+          <p>The edge API does <b>no thinking</b>. It validates shape, stamps a server timestamp, and appends the event to the append-only log (P00). This is the only write on the critical path.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--live)">
+        <div class="no">3</div>
+        <div>
+          <h4>Log confirms durability</h4>
+          <p>The write is <code>fsync</code>'d. Once durable, the thought cannot be lost — even if every downstream worker is on fire. Durability, not processing, is the ack precondition.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">4</div>
+        <div>
+          <h4>ACK returns — user is done</h4>
+          <p>A <code>202 Accepted</code> goes back to the client in &lt;100ms. The capture field clears, the human moves on. <b>No model has run yet.</b> This is the entire felt latency of the product.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">5</div>
+        <div>
+          <h4>Log fans out to the bus</h4>
+          <p>The durable event is published to the cognition bus. Workers pick it up at their own pace. If they are backed up, the queue absorbs it; nothing upstream blocks.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">6</div>
+        <div>
+          <h4>Cognition runs, async</h4>
+          <p>Server re-transcription corrects the draft, then classification, embedding, entity-linking, salience scoring, and any prospective scheduling all run. Each step is independently retryable; a failure in one does not lose the others.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">7</div>
+        <div>
+          <h4>Backfill the memory object</h4>
+          <p>The enriched, typed, linked memory object is written back and indexed. The raw capture was queryable from step 4; now the <b>good</b> version exists. The user never saw the seam.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">// the write is instant; the thinking is async</div>
+      <p>This is the principle the whole surface rests on. Capture hits an append-only log — the brain's write-ahead log, its sensory register — and is ACK'd immediately. <b>All</b> encoding, embedding, linking, and scheduling happen downstream on a bus. The only latency the user feels is getting the thought out of their head, in under 100ms, while expensive cognition runs behind the curtain where it can retry, backfill, and improve.</p>
+    </div>
+  </section>
+
+  <!-- ============ UX CONTRACT TABLE ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.5</span>
+      <h2>The UX contract</h2>
+      <span class="sec-tag">what the user sees · does · and what fails gracefully</span>
+    </div>
+    <p class="sec-sub">For each verb: what the user perceives, what they are required to do (the answer is almost always <b>nothing</b>), what state is read, what state is written, and — critically — the failure UX. A memory OS that drops a thought on a flaky network has broken its one promise, so the failure column is the load-bearing one.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Verb</th><th>User sees</th><th>User must do</th><th>State read</th><th>State written</th><th>Failure UX</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Capture</span></td>
+            <td class="why">Draft text appears, then a green ack. Field clears.</td>
+            <td class="choice">nothing</td>
+            <td class="why">— (write-only)</td>
+            <td class="why">durable log entry</td>
+            <td class="why"><b>Offline:</b> queues locally, syncs on reconnect. User sees "saved · syncing." Never blocks, never loses.</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Remember</span></td>
+            <td class="why">Nothing live. Item later appears typed &amp; linked in the feed.</td>
+            <td class="choice">nothing</td>
+            <td class="why">capture log</td>
+            <td class="why">memory object, indexes, graph edges</td>
+            <td class="why"><b>Encode fails:</b> retried on the bus; raw text stays queryable meanwhile. Degrades, never disappears.</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Inform</span></td>
+            <td class="why">A notification at the right moment.</td>
+            <td class="choice">nothing (acks/dismisses)</td>
+            <td class="why">schedule, triggers, policy</td>
+            <td class="why">delivery record, dismissal signal</td>
+            <td class="why"><b>Quiet hours / backpressure:</b> non-urgent nudges fold into a digest rather than spam. Urgent preempts.</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Ask</span></td>
+            <td class="why">An answer with cited sources and a confidence read.</td>
+            <td class="choice">type a question</td>
+            <td class="why">whole corpus (hybrid)</td>
+            <td class="why">recall heat bump only</td>
+            <td class="why"><b>Miss:</b> says so honestly, widens the search, offers what's near. Never fabricates a memory.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ ONE SCREEN ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.6</span>
+      <h2>One screen, hiding a cluster</h2>
+      <span class="sec-tag">the minimal surface · everything else is behind it</span>
+    </div>
+    <p class="sec-sub">The entire product UI is four primitives. There is no settings labyrinth, no folder tree, no tag manager — those are the things the cluster exists to make unnecessary. Below each surface element maps to the verb it serves.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>The capture field</dt><dd>A single text/voice input, always reachable. Tap, speak or type, done. Serves <b>Capture</b>. No fields, no destination picker. The most-used surface in the product is the simplest.</dd></div>
+      <div class="drow"><dt>The feed / timeline</dt><dd>A reverse-chronological river of memories as they were captured and (later) enriched. Reflects the output of <b>Remember</b>. The user reads it; they never organise it.</dd></div>
+      <div class="drow"><dt>The ask surface</dt><dd>A conversational input over the whole corpus. Serves <b>Ask</b>. Answers arrive with citations and a confidence indicator. This is the only place the user types a query.</dd></div>
+      <div class="drow"><dt>The notification</dt><dd>An occasional, policy-gated push. The sole output of <b>Inform</b> and the only thing the system says unprompted. Tappable to ack, dismiss, or open the source memory.</dd></div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">// the product hides the cluster</div>
+      <p>Behind these four surfaces sit twelve cluster planes — ingest, encode, vector index, graph, scheduler, notification, recall, consolidation, orchestration, storage tiering, and the memory object itself. The user sees a text box and a notification. <b>That asymmetry is the product.</b> Every plane exists to keep the surface this small.</p>
+    </div>
+  </section>
+
+  <!-- ============ ANTI-FEATURES ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.7</span>
+      <h2>Non-goals — the anti-features</h2>
+      <span class="sec-tag">what we deliberately refuse to build</span>
+    </div>
+    <p class="sec-sub">A memory OS is defined as much by what it refuses to make the user do as by what it does. These are not missing features — they are <b>removed</b> features. Each one is a decision the cluster makes so the human doesn't have to.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">NO</span> Folders</h3>
+        <p class="tag">No hierarchy to design, maintain, or feel guilty about. Memories are typed and linked, not filed.</p>
+        <ul><li>Heat &amp; salience replace placement</li><li>The graph is the structure</li></ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">NO</span> Manual tagging</h3>
+        <p class="tag">The encode pipeline classifies and entity-links automatically. The user never assigns a label.</p>
+        <ul><li>Types inferred at encode</li><li>Entities linked into the graph</li></ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">NO</span> Required organisation</h3>
+        <p class="tag">Zero required fields on capture. No decisions block the write. Drop the thought and leave.</p>
+        <ul><li>No destination prompt</li><li>No "where does this go?"</li></ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">NO</span> Blocking spinners</h3>
+        <p class="tag">The user never waits on "thinking." Capture acks instantly; cognition is async and invisible.</p>
+        <ul><li>No model on the write path</li><li>Ack at durability, not completion</li></ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">NO</span> Per-item review</h3>
+        <p class="tag">No inbox-zero ritual, no triage queue. Consolidation curates overnight without the user's labour.</p>
+        <ul><li>Nightly batch does the work</li><li>Surfacing is proactive</li></ul>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">NO</span> Hard deletion ritual</h3>
+        <p class="tag">Forgetting decays indexes, not data. The user is never asked to curate what stays.</p>
+        <ul><li>Cold tier, not the trash</li><li>Re-warms if recalled</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ EDGE CASES ============ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01.8</span>
+      <h2>Edge cases on the write surface</h2>
+      <span class="sec-tag">where instant-write meets messy reality</span>
+    </div>
+    <p class="sec-sub">"Drop a thought" sounds simple until thoughts arrive offline, twice, half-formed, or three at once. Each of these is handled below the ack line, on the bus — the surface never exposes the mess.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">E1</span> Offline capture</h3>
+        <p class="tag">No network at capture time.</p>
+        <ul>
+          <li>The write goes to a <b>local durable queue</b> first; UI shows "saved · syncing"</li>
+          <li>On reconnect, queued events replay to the edge in order, carrying their original timestamps</li>
+          <li>The <b>idempotency key</b> guards against double-submit if the sync retries</li>
+          <li>Felt latency stays &lt;100ms — the local write is the ack</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">E2</span> Duplicate / near-duplicate</h3>
+        <p class="tag">Same thought captured twice, or rephrased.</p>
+        <ul>
+          <li>Exact dupes collapse via the <b>idempotency key</b> at ingest</li>
+          <li>Near-dupes are caught at encode by <b>embedding similarity</b> against recent memories</li>
+          <li>A near-dupe is <b>linked, not discarded</b> — it reinforces salience rather than spawning noise</li>
+          <li>Resolution happens async; capture never blocks to dedupe</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">E3</span> Ambiguous future action</h3>
+        <p class="tag">"Should probably call the dentist soon."</p>
+        <ul>
+          <li>Classified as <b>prospective</b> with a fuzzy deadline at encode</li>
+          <li>No hard timer fired without a date — instead a <b>decaying salience nudge</b> queues for Inform</li>
+          <li>If the user later supplies a time, the prospective memory <b>upgrades</b> to a scheduled trigger</li>
+          <li>Ambiguity is preserved, not forced into a false certainty</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">E4</span> Multi-thought capture</h3>
+        <p class="tag">One ramble holding three distinct ideas.</p>
+        <ul>
+          <li>A single capture event is <b>split</b> at encode into several memory objects</li>
+          <li>Each gets its own type, salience, embedding, and links</li>
+          <li>They retain a <b>shared origin edge</b> in the graph back to the parent capture</li>
+          <li>The user dropped one thought; the system filed three — invisibly</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">// the through-line</div>
+      <p>Every edge case is resolved <b>after</b> the ack. Offline queues, dedupe, prospective upgrades, multi-thought splitting — all of it runs on the bus where it can be slow, retried, and improved. The surface stays a single field that always says yes in under 100ms, because the hard parts were moved off the path the human stands on.</p>
+    </div>
+  </section>
+
+  <!-- ============ PAGER ============ -->
+  <div class="pager">
+    <a href="index.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">Index · all sections</div>
+    </a>
+    <a class="next" href="02-cluster-to-infra.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 02 · Cluster → infrastructure</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">captured fast · filed by heat · surfaced on time · <b>nothing truly lost</b></div>
+    <div class="sig">MNEMO://OS · § 01 · THE FOUR VERBS · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

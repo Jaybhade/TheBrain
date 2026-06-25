@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 08 · Consolidation</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 08 · CONSOLIDATION</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 08 · The Sleep Window</div>
+    <h1>Consolidation<br><span class="l2">The Sleep Window</span></h1>
+    <div class="subline">// the maintenance the live system can't afford — run nightly, per user, off-peak, on the strong model. This is where raw captures become real knowledge.</div>
+    <p class="lede">The write path (§04) is fast because it is shallow: it captures, structures lightly, and gets out of the way. The deep work — <b>deduplicating, abstracting, re-tiering, sharpening the graph, reconciling contradictions, and mining for insight</b> — is too expensive to run on the hot path and too important to skip. So MNEMO does what brains do: it runs it during a <b>sleep window</b>. Once a night, per user, in their own timezone's quiet hours, a strong-model batch job replays the day's captures and consolidates them into durable structure. This is also where the <b>insights</b> that power tomorrow's proactive nudges (§07) are born.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P08 · Background jobs</span>
+      <span class="plane-pill">P05 · Index</span>
+      <span class="plane-pill">P06 · Tiering</span>
+      <span class="plane-pill">P07 · Notify</span>
+      <span class="plane-pill">P10 · Graph</span>
+    </div>
+    <div class="law">
+      <div class="lab">The consolidation invariant</div>
+      <code><span class="v">knowledge(t+1)</span> <span class="o">=</span> <span class="h">consolidate</span><span class="o">(</span><span class="c">captures(t)</span><span class="o">,</span> <span class="v">knowledge(t)</span><span class="o">)</span> <span class="o">·</span> <span class="o">run when</span> <span class="c">cost ≈ min</span></code>
+      <code><span class="o">∀ job ∈ nightly:</span> <span class="v">idempotent(job)</span> <span class="o">∧</span> <span class="v">resumable(job)</span> <span class="o">∧</span> <span class="v">reversible(merge)</span></code>
+      <p>The first line is the promise: every night, the corpus is strictly more organized than it was, computed when compute is cheapest. The second is what makes it safe to run unattended — every job can be replayed, resumed mid-flight, and (for destructive steps like merge) rolled back from preserved provenance.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: SLEEP FRAMING ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">08.1</span>
+      <h2>Why memory has a sleep window</h2>
+      <span class="sec-tag">hippocampal replay → cortical consolidation</span>
+    </div>
+    <p class="sec-sub">Biological memory does its real bookkeeping <b>offline</b>. During sleep, the hippocampus <i>replays</i> the day's experiences at high speed; the neocortex listens, abstracts the gist, integrates it with what was already known, and prunes what no longer matters. Nothing is recalled, nothing is captured — the brain is too busy reorganizing. MNEMO copies the architecture, not just the metaphor.</p>
+
+    <div class="callout">
+      <div class="lab">The biological mandate</div>
+      <p>The day-system can't pause to think. Recall must be sub-second; capture must be instant. Both are <b>read/write-optimized for the moment</b>, which leaves no room to ask "is this a duplicate of something from Tuesday?" or "does this contradict what I believed last month?" Those questions need the whole corpus, the strong model, and minutes of slack — exactly the budget that sleep provides.</p>
+      <p>So consolidation is MNEMO's <b>sleep</b>: <i>replay</i> the day's deltas, <i>abstract</i> them into higher-order memory, <i>prune</i> the stale, and <i>integrate</i> the new with the old. It runs when the user is almost certainly asleep, when GPU spot pricing is at its lowest, and when no recall query is competing for the corpus. The system wakes up smarter than it went to bed.</p>
+    </div>
+
+    <p class="prose">There is a second, quieter reason. The live path is deliberately <b>conservative</b> — the attention gate (§04.4) keeps junk rather than risk dropping a real thought; the encoder splits eagerly and resolves entities loosely. That conservatism produces a daily sediment of near-duplicates, half-resolved entities, and fragments of the same event captured minutes apart. Consolidation is the <b>garbage collector and the librarian</b> for that sediment: it is allowed to be slow and thorough precisely because it runs while the user is away.</p>
+  </section>
+
+  <!-- ===================== SECTION 2: THE SIX JOBS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.2</span>
+      <h2>The six consolidation jobs</h2>
+      <span class="sec-tag">compact · summarize · decay · strengthen · migrate · mine</span>
+    </div>
+    <p class="sec-sub">Each night runs six jobs in a fixed order (§08.3). Each takes a well-defined <b>input</b>, applies a <b>transformation</b>, emits an <b>output</b>, and feeds a specific <b>downstream system</b>. Colours track the heat palette and the job's character: structural work in hot/amber, the cooling/graph work in cool/blue, the generative insight work in green/violet.</p>
+
+    <div class="grid three">
+
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">J1</span>Compaction &amp; merge</h3>
+        <p class="tag">Collapse the day's redundancy into richer single objects.</p>
+        <ul>
+          <li><b>In:</b> the day's admitted captures + their embeddings &amp; timestamps</li>
+          <li><b>Transform:</b> similarity + time-proximity clustering → merge fragments of one event</li>
+          <li><b>Out:</b> one richer episodic object per cluster; fragments tombstoned, links kept</li>
+          <li><b>Feeds:</b> §05 recall (fewer, denser hits), §06 tiering</li>
+        </ul>
+        <div class="chips"><span class="chip">dedup</span><span class="chip">merge</span><span class="chip">tombstone</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">J2</span>Summarize clusters</h3>
+        <p class="tag">Roll related notes up into a higher-level semantic memory.</p>
+        <ul>
+          <li><b>In:</b> clusters of related episodic/semantic objects (the week's threads)</li>
+          <li><b>Transform:</b> strong-model roll-up → "your thinking on X this week", links to sources</li>
+          <li><b>Out:</b> new <code>semantic</code>/<code>thematic</code> object with back-edges to every source</li>
+          <li><b>Feeds:</b> §05 recall (gist-level answers), §07 insight context</li>
+        </ul>
+        <div class="chips"><span class="chip">roll-up</span><span class="chip">abstraction</span><span class="chip">provenance</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">J3</span>Decay &amp; tier-migrate</h3>
+        <p class="tag">Recompute heat; demote the untouched; re-embed the changed.</p>
+        <ul>
+          <li><b>In:</b> the whole corpus's heat metadata + the day's access log</li>
+          <li><b>Transform:</b> recompute heat, apply decay, plan HOT→WARM→COOL migrations</li>
+          <li><b>Out:</b> updated tier assignments; re-embedded objects whose text changed</li>
+          <li><b>Feeds:</b> §06 tiering (the actual moves), §05 recall latency</li>
+        </ul>
+        <div class="chips"><span class="chip">decay</span><span class="chip">re-tier</span><span class="chip">re-embed</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">J4</span>Strengthen links</h3>
+        <p class="tag">Hebbian reinforcement of the recall graph.</p>
+        <ul>
+          <li><b>In:</b> co-activation log (which edges fired together during recall) + edge ages</li>
+          <li><b>Transform:</b> reinforce co-recalled edges, decay stale ones, prune the dead</li>
+          <li><b>Out:</b> updated edge weights in Neo4j; the association map sharpens</li>
+          <li><b>Feeds:</b> §05 associative recall (graph-walk ranking)</li>
+        </ul>
+        <div class="chips"><span class="chip">Hebbian</span><span class="chip">co-activation</span><span class="chip">prune</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">J5</span>Belief migration</h3>
+        <p class="tag">Detect where new captures contradict old beliefs.</p>
+        <ul>
+          <li><b>In:</b> the day's semantic objects vs. stored beliefs on the same entity/topic</li>
+          <li><b>Transform:</b> stance comparison → detect contradiction/supersession</li>
+          <li><b>Out:</b> version-link, "changed view" edge, or a flag for §11 conflict resolver</li>
+          <li><b>Feeds:</b> §11 conflict resolution, §12 metacognition (gentle question)</li>
+        </ul>
+        <div class="chips"><span class="chip">contradiction</span><span class="chip">supersede</span><span class="chip">version-link</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">J6</span>Insight mining</h3>
+        <p class="tag">Surface patterns &amp; neglected intentions → candidate nudges.</p>
+        <ul>
+          <li><b>In:</b> the consolidated corpus + theme frequencies + prospective backlog</li>
+          <li><b>Transform:</b> mine recurring themes, neglected intents, emotional patterns; score</li>
+          <li><b>Out:</b> scored candidate insights, each with a usefulness + a creepiness check</li>
+          <li><b>Feeds:</b> §07 scheduling &amp; notification (tomorrow's nudge queue)</li>
+        </ul>
+        <div class="chips"><span class="chip">themes</span><span class="chip">neglected intents</span><span class="chip">candidates</span></div>
+      </div>
+
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Order is not arbitrary</div>
+      <p>The jobs run in dependency order. <b>Compaction</b> must run first so every later job sees one clean object per event, not five fragments. <b>Summarization</b> needs the compacted set. <b>Decay</b> needs to know which objects summarization just created or changed (so it can re-embed them). <b>Insight mining</b> runs last because it consumes the output of all five — it mines the corpus as it will look <i>tomorrow</i>, not as it looked when the night began.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: NIGHTLY WORKFLOW ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.3</span>
+      <h2>The nightly workflow</h2>
+      <span class="sec-tag">one Temporal workflow per user · off-peak · strong model · batch</span>
+    </div>
+    <p class="sec-sub">Consolidation is a <b>Temporal workflow</b> — one instance per user — scheduled to fire during the user's local quiet hours (a window around <code>03:00</code> in their timezone). Because each user's night is independent, the system is <b>embarrassingly parallel</b>: ten million users are ten million tiny workflows, sharded across the batch fleet, none of them aware of any other. The work runs on the <b>strong/batch model tier</b> (50% cheaper, higher latency tolerance) because no one is waiting.</p>
+
+    <p class="codecap">Nightly consolidation — one workflow instance per user</p>
+<pre><code><span class="k">@workflow</span>
+<span class="k">async def</span> <span class="f">ConsolidateUser</span>(user_id: <span class="t">str</span>, night: <span class="t">Date</span>):
+    <span class="cm"># scheduled per user in their tz: cron "0 3 * * *" @ user.tz</span>
+    <span class="cm"># every activity below is idempotent on (user_id, night) and resumable</span>
+
+    deltas = <span class="k">await</span> activity.<span class="f">load_day_deltas</span>(user_id, night)     <span class="cm"># the captures since last run</span>
+    <span class="k">if</span> <span class="k">not</span> deltas.has_work():
+        <span class="k">return</span> <span class="f">Skip</span>(<span class="s">"quiet day"</span>)                         <span class="cm"># no captures → cheap no-op</span>
+
+    <span class="cm"># --- J1 structural: collapse the day's redundancy ---</span>
+    merged   = <span class="k">await</span> activity.<span class="f">compact_and_merge</span>(deltas)        <span class="cm"># tombstones fragments, keeps links</span>
+
+    <span class="cm"># --- J2 abstraction: roll related threads up ---</span>
+    summaries = <span class="k">await</span> activity.<span class="f">summarize_clusters</span>(merged)    <span class="cm"># strong model, back-linked</span>
+
+    <span class="cm"># --- J3 cooling: recompute heat over the corpus, re-embed changed ---</span>
+    <span class="k">await</span> activity.<span class="f">decay_and_retier</span>(user_id, changed=merged + summaries)
+
+    <span class="cm"># --- J4 graph: Hebbian reinforce / prune ---</span>
+    <span class="k">await</span> activity.<span class="f">strengthen_links</span>(user_id, coactivation=deltas.recall_log)
+
+    <span class="cm"># --- J5 reconcile: contradiction detection on new beliefs ---</span>
+    conflicts = <span class="k">await</span> activity.<span class="f">migrate_beliefs</span>(user_id, new=summaries)
+
+    <span class="cm"># --- J6 generative: mine candidate insights for tomorrow ---</span>
+    insights = <span class="k">await</span> activity.<span class="f">mine_insights</span>(user_id, corpus_after=night)
+
+    <span class="cm"># hand the day's products to downstream planes</span>
+    <span class="k">await</span> activity.<span class="f">enqueue_nudges</span>(user_id, insights, conflicts)   <span class="cm"># → §07</span>
+    <span class="k">return</span> <span class="f">Report</span>(merged, summaries, conflicts, insights)</code></pre>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">RESUME</span>Resumable by construction</h3>
+        <p class="tag">Temporal persists the workflow's progress after every activity completes.</p>
+        <ul>
+          <li>A pod dies after J3? The workflow <b>resumes at J4</b> on a new worker — J1–J3 are not re-run.</li>
+          <li>Each activity is <b>idempotent on <code>(user_id, night)</code></b>, so a redelivered activity is a safe overwrite.</li>
+          <li>The whole night is one durable timeline — no orphaned half-merges, no double-mining.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">SCALE</span>Embarrassingly parallel</h3>
+        <p class="tag">One workflow per user, sharded by user_id across the batch fleet.</p>
+        <ul>
+          <li>No cross-user coordination — your night never touches my corpus.</li>
+          <li>Scheduling spreads load across 24 timezones, so the global fleet stays smooth.</li>
+          <li>Cost scales with <b>active users × deltas</b>, never with total corpus size (see §08.9).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: PIPELINE DIAGRAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.4</span>
+      <h2>The night, in sequence</h2>
+      <span class="sec-tag">load → compact → summarize → re-tier → graph → belief → mine → enqueue</span>
+    </div>
+    <p class="sec-sub">The stages flow strictly left to right. The <b>structural</b> stages (hot/amber) clean and abstract; the <b>cooling/graph</b> stages (cool/blue) re-tier and sharpen the map; the <b>generative</b> tail (green) produces what tomorrow's user actually sees. The dashed return at the end is the only edge that crosses back into the live system — handing candidate nudges to §07.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Nightly consolidation pipeline">
+        <defs>
+          <marker id="ch" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+          <marker id="cl" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker>
+        </defs>
+
+        <!-- night band -->
+        <rect x="20" y="20" width="940" height="34" rx="8" fill="none" stroke="rgba(91,141,239,.35)" stroke-dasharray="5 5"/>
+        <text x="36" y="42" fill="#5b8def" font-size="11" letter-spacing=".14em">SLEEP WINDOW · ~03:00 user-local · strong/batch model · no recall traffic</text>
+
+        <!-- source -->
+        <rect class="svg-box" x="20" y="180" width="120" height="60" rx="10" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="80" y="206" text-anchor="middle" font-size="11">day's deltas</text>
+        <text class="svg-sub" x="80" y="224" text-anchor="middle">captures(t) + recall log</text>
+
+        <!-- J1 compact -->
+        <rect class="svg-box" x="172" y="180" width="118" height="60" rx="10" style="stroke:rgba(255,86,48,.55)"/>
+        <text class="svg-lbl" x="231" y="204" text-anchor="middle" font-size="11">J1 compact</text>
+        <text class="svg-sub" x="231" y="222" text-anchor="middle">merge fragments</text>
+
+        <!-- J2 summarize -->
+        <rect class="svg-box" x="322" y="180" width="118" height="60" rx="10" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="381" y="204" text-anchor="middle" font-size="11">J2 summarize</text>
+        <text class="svg-sub" x="381" y="222" text-anchor="middle">roll-up clusters</text>
+
+        <!-- J3 retier -->
+        <rect class="svg-box" x="472" y="180" width="118" height="60" rx="10" style="stroke:rgba(55,196,245,.55)"/>
+        <text class="svg-lbl" x="531" y="204" text-anchor="middle" font-size="11">J3 re-tier</text>
+        <text class="svg-sub" x="531" y="222" text-anchor="middle">decay + re-embed</text>
+
+        <!-- J4 graph -->
+        <rect class="svg-box" x="622" y="180" width="118" height="60" rx="10" style="stroke:rgba(91,141,239,.55)"/>
+        <text class="svg-lbl" x="681" y="204" text-anchor="middle" font-size="11">J4 graph</text>
+        <text class="svg-sub" x="681" y="222" text-anchor="middle">Hebbian links</text>
+
+        <!-- J5 belief -->
+        <rect class="svg-box" x="772" y="120" width="118" height="60" rx="10" style="stroke:rgba(255,126,182,.55)"/>
+        <text class="svg-lbl" x="831" y="144" text-anchor="middle" font-size="11">J5 belief</text>
+        <text class="svg-sub" x="831" y="162" text-anchor="middle">contradiction</text>
+
+        <!-- J6 mine -->
+        <rect class="svg-box" x="772" y="240" width="118" height="60" rx="10" style="stroke:rgba(72,229,160,.6)"/>
+        <text class="svg-lbl" x="831" y="264" text-anchor="middle" font-size="11">J6 mine</text>
+        <text class="svg-sub" x="831" y="282" text-anchor="middle">candidate insights</text>
+
+        <!-- flow arrows -->
+        <line x1="140" y1="210" x2="168" y2="210" stroke="#8595a3" stroke-width="1.5" marker-end="url(#ch)"/>
+        <line x1="290" y1="210" x2="318" y2="210" stroke="#ff5630" stroke-width="1.5" marker-end="url(#ch)"/>
+        <line x1="440" y1="210" x2="468" y2="210" stroke="#ff9f1c" stroke-width="1.5" marker-end="url(#ch)"/>
+        <line x1="590" y1="210" x2="618" y2="210" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#ch)"/>
+        <line x1="740" y1="195" x2="768" y2="150" stroke="#5b8def" stroke-width="1.5" marker-end="url(#ch)"/>
+        <line x1="740" y1="225" x2="768" y2="270" stroke="#5b8def" stroke-width="1.5" marker-end="url(#ch)"/>
+
+        <!-- enqueue out -->
+        <rect class="svg-box" x="772" y="332" width="170" height="48" rx="10" style="stroke:rgba(72,229,160,.6)"/>
+        <text class="svg-lbl" x="857" y="354" text-anchor="middle" font-size="11">enqueue → §07 nudges</text>
+        <text class="svg-sub" x="857" y="371" text-anchor="middle">tomorrow's notification queue</text>
+        <line x1="831" y1="300" x2="831" y2="328" stroke="#48e5a0" stroke-width="1.5" marker-end="url(#cl)"/>
+        <line x1="831" y1="180" x2="831" y2="238" stroke="#ff7eb6" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#ch)"/>
+
+        <!-- belief out to conflict -->
+        <text x="900" y="138" fill="#ff7eb6" font-size="9">→ §11/§12</text>
+
+        <!-- return to live -->
+        <line x1="772" y1="356" x2="80" y2="356" stroke="#48e5a0" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#cl)"/>
+        <text x="120" y="350" fill="#48e5a0" font-size="9" letter-spacing=".1em">the only edge back into the waking system — delivered when the user opens the app</text>
+
+        <!-- corpus annotation -->
+        <text x="231" y="262" fill="#5f6e7b" font-size="9" text-anchor="middle">tombstones kept</text>
+        <text x="531" y="262" fill="#5f6e7b" font-size="9" text-anchor="middle">heat over whole corpus</text>
+      </svg>
+      <div class="dcap">FIG 08.4 — the night flows left→right; structural cleanup (hot/amber) → cooling &amp; graph (cool/blue) → generative tail (green/rose); only the dashed green return ever re-enters the day system</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: COMPACTION & MERGE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.5</span>
+      <h2>Compaction &amp; merge</h2>
+      <span class="sec-tag">five fragments of one dinner become one rich memory</span>
+    </div>
+    <p class="sec-sub">During the day a single event often arrives as several captures, minutes apart — "at dinner with Marco", then "Marco's switching to product", then "Marco asked about the Q3 roadmap". The live path deliberately keeps all three. Compaction's job is to recognize they are <b>one episode</b> and fuse them, without ever losing the fact that three captures existed.</p>
+
+    <p class="prose"><b>Clustering.</b> The day's captures are clustered on two axes at once: <b>embedding similarity</b> (cosine ≥ <code>0.86</code>) <i>and</i> <b>time proximity</b> (within a sliding ~90-minute window, entity overlap weighted). A pair must be close in <i>both</i> meaning and time to merge — high semantic similarity alone is a <i>theme</i> (that's J2's job, §08.6), not a duplicate event.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>merge policy</dt><dd>The strong model reads the whole cluster and writes <b>one richer object</b> — a single coherent summary that subsumes every fragment, with the union of all entities and the max salience of the set.</dd></div>
+      <div class="drow"><dt>provenance kept</dt><dd>The merged object stores <code>merged_from: [key₁, key₂, key₃]</code>. Nothing about which captures fed it is lost — recall can still say "you noted this across three moments at dinner".</dd></div>
+      <div class="drow"><dt>tombstones, not deletes</dt><dd>The original fragments are <b>tombstoned</b>, not destroyed: marked <code>superseded_by: merged_id</code>, dropped from recall ranking, but retained on the log. A wrong merge is fully reversible (§08.10).</dd></div>
+      <div class="drow"><dt>links re-pointed</dt><dd>Any graph edges or scheduled timers that pointed at a fragment are <b>re-pointed</b> at the merged object via <code>MERGE</code>, so no association or reminder is orphaned.</dd></div>
+    </div>
+
+    <p class="codecap">Before — three fragments, three index hits</p>
+<pre><code><span class="p">[</span>
+  <span class="p">{</span> <span class="t">"id"</span><span class="p">:</span> <span class="s">"a1"</span><span class="p">,</span> <span class="t">"ts"</span><span class="p">:</span> <span class="s">"19:42"</span><span class="p">,</span> <span class="t">"summary"</span><span class="p">:</span> <span class="s">"at dinner with Marco"</span><span class="p">,</span>          <span class="t">"sal"</span><span class="p">:</span> <span class="n">0.4</span> <span class="p">},</span>
+  <span class="p">{</span> <span class="t">"id"</span><span class="p">:</span> <span class="s">"a2"</span><span class="p">,</span> <span class="t">"ts"</span><span class="p">:</span> <span class="s">"19:51"</span><span class="p">,</span> <span class="t">"summary"</span><span class="p">:</span> <span class="s">"Marco switching to product"</span><span class="p">,</span>    <span class="t">"sal"</span><span class="p">:</span> <span class="n">0.6</span> <span class="p">},</span>
+  <span class="p">{</span> <span class="t">"id"</span><span class="p">:</span> <span class="s">"a3"</span><span class="p">,</span> <span class="t">"ts"</span><span class="p">:</span> <span class="s">"20:03"</span><span class="p">,</span> <span class="t">"summary"</span><span class="p">:</span> <span class="s">"Marco asked re: Q3 roadmap"</span><span class="p">,</span>   <span class="t">"sal"</span><span class="p">:</span> <span class="n">0.7</span> <span class="p">}</span>
+<span class="p">]</span></code></pre>
+
+    <p class="codecap">After — one richer episodic object, provenance preserved</p>
+<pre><code><span class="p">{</span>
+  <span class="t">"id"</span><span class="p">:</span>          <span class="s">"m_7f3"</span><span class="p">,</span>
+  <span class="t">"type"</span><span class="p">:</span>        <span class="s">"episodic"</span><span class="p">,</span>
+  <span class="t">"summary"</span><span class="p">:</span>     <span class="s">"Dinner with Marco — he's moving to product and asked about the Q3 roadmap"</span><span class="p">,</span>
+  <span class="t">"entities"</span><span class="p">:</span>    <span class="p">[</span><span class="s">"person:marco"</span><span class="p">,</span> <span class="s">"topic:q3-roadmap"</span><span class="p">],</span>
+  <span class="t">"salience"</span><span class="p">:</span>    <span class="n">0.7</span><span class="p">,</span>                          <span class="cm">// max of the set</span>
+  <span class="t">"window"</span><span class="p">:</span>      <span class="s">"19:42–20:03"</span><span class="p">,</span>
+  <span class="t">"merged_from"</span><span class="p">:</span> <span class="p">[</span><span class="s">"a1"</span><span class="p">,</span> <span class="s">"a2"</span><span class="p">,</span> <span class="s">"a3"</span><span class="p">]</span>          <span class="cm">// fragments tombstoned, retained</span>
+<span class="p">}</span></code></pre>
+
+    <div class="callout amber">
+      <div class="lab">Merge is the only destructive job — so it is the only reversible one</div>
+      <p>Every other job is additive (it writes new objects or updates weights). Compaction is the one place a memory <i>disappears</i> from recall. That is exactly why it tombstones rather than deletes and records <code>merged_from</code>: if a future query, a user correction, or a bad-merge audit decides the fusion was wrong, the fragments are restored and the merged object is tombstoned in turn. Destructive operations in MNEMO are always <b>soft</b>.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: ABSTRACTION LADDER ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.6</span>
+      <h2>Cluster summarization &amp; the abstraction ladder</h2>
+      <span class="sec-tag">raw → episodic → semantic → thematic</span>
+    </div>
+    <p class="sec-sub">Compaction works <i>within</i> an event. Summarization works <i>across</i> events — it takes a cluster of related episodic and semantic objects accumulated over days or weeks and rolls them up into a higher-order memory: "your thinking on hiring this month", "everything you've noted about the Lisbon trip". The new object lives one rung up the abstraction ladder and keeps a back-edge to every source.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>RAW</dt><dd>The verbatim capture as spoken/typed — preserved on the log, never the unit of recall. <i>"uh, dinner with Marco, he said something about product"</i></dd></div>
+      <div class="drow"><dt>EPISODIC</dt><dd>A structured event with time, place, entities. The output of encode (§04) and compaction (§08.5). <i>"Dinner with Marco, 14 Jun — he's moving to product"</i></dd></div>
+      <div class="drow"><dt>SEMANTIC</dt><dd>A timeless fact abstracted from episodes, attached to an entity. <i>"Marco works in product"</i> — survives even after the dinner episode cools.</dd></div>
+      <div class="drow"><dt>THEMATIC</dt><dd>A roll-up across many semantic/episodic items — the gist of a recurring concern. <i>"Your team is reshuffling toward product this quarter"</i></dd></div>
+    </div>
+
+    <div class="diagram">
+      <svg viewBox="0 0 940 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Abstraction ladder">
+        <defs><marker id="lu" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker></defs>
+
+        <rect class="svg-box" x="30" y="232" width="150" height="48" rx="10" style="stroke:rgba(95,110,123,.6)"/>
+        <text class="svg-lbl" x="105" y="254" text-anchor="middle" font-size="11">RAW</text>
+        <text class="svg-sub" x="105" y="270" text-anchor="middle">verbatim capture</text>
+
+        <rect class="svg-box" x="250" y="172" width="170" height="48" rx="10" style="stroke:rgba(255,159,28,.6)"/>
+        <text class="svg-lbl" x="335" y="194" text-anchor="middle" font-size="11">EPISODIC</text>
+        <text class="svg-sub" x="335" y="210" text-anchor="middle">structured event</text>
+
+        <rect class="svg-box" x="490" y="112" width="170" height="48" rx="10" style="stroke:rgba(55,196,245,.6)"/>
+        <text class="svg-lbl" x="575" y="134" text-anchor="middle" font-size="11">SEMANTIC</text>
+        <text class="svg-sub" x="575" y="150" text-anchor="middle">timeless fact</text>
+
+        <rect class="svg-box" x="730" y="52" width="170" height="48" rx="10" style="stroke:rgba(183,148,246,.6)"/>
+        <text class="svg-lbl" x="815" y="74" text-anchor="middle" font-size="11">THEMATIC</text>
+        <text class="svg-sub" x="815" y="90" text-anchor="middle">recurring gist</text>
+
+        <!-- rising arrows -->
+        <line x1="180" y1="248" x2="248" y2="206" stroke="#8595a3" stroke-width="1.5" marker-end="url(#lu)"/>
+        <line x1="420" y1="188" x2="488" y2="146" stroke="#8595a3" stroke-width="1.5" marker-end="url(#lu)"/>
+        <line x1="660" y1="128" x2="728" y2="86"  stroke="#8595a3" stroke-width="1.5" marker-end="url(#lu)"/>
+
+        <!-- back-edges (provenance, dashed downward) -->
+        <line x1="730" y1="92"  x2="662" y2="130" stroke="#48e5a0" stroke-width="1" stroke-dasharray="3 4"/>
+        <line x1="490" y1="152" x2="422" y2="192" stroke="#48e5a0" stroke-width="1" stroke-dasharray="3 4"/>
+        <line x1="250" y1="212" x2="182" y2="250" stroke="#48e5a0" stroke-width="1" stroke-dasharray="3 4"/>
+        <text x="470" y="265" fill="#48e5a0" font-size="9">every rung keeps a back-edge (provenance) to its sources — recall can always descend the ladder</text>
+
+        <text x="105" y="226" fill="#5f6e7b" font-size="9" text-anchor="middle">on the log</text>
+        <text x="335" y="166" fill="#5f6e7b" font-size="9" text-anchor="middle">encode + J1</text>
+        <text x="575" y="106" fill="#5f6e7b" font-size="9" text-anchor="middle">J2 roll-up</text>
+        <text x="815" y="46"  fill="#5f6e7b" font-size="9" text-anchor="middle">J2 roll-up</text>
+      </svg>
+      <div class="dcap">FIG 08.6 — abstraction rises (solid, grey); provenance descends (dashed, green). A thematic memory can always be unpacked back down to the raw captures that produced it.</div>
+    </div>
+
+    <p class="prose">The back-edges are non-negotiable. A summary that can't cite its sources is just a hallucination with good posture. Every rolled-up object carries <code>derived_from: [ids…]</code>, so when recall surfaces "your team is reshuffling toward product", the user can tap through to the three episodes and the original captures. This is also what lets J3 <b>re-embed</b> a summary if any of its sources later change, and what lets metacognition (§12) ground a claim before it ever speaks it aloud.</p>
+  </section>
+
+  <!-- ===================== SECTION 7: BELIEF MIGRATION ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.7</span>
+      <h2>Belief migration &amp; contradiction detection</h2>
+      <span class="sec-tag">when today disagrees with last month</span>
+    </div>
+    <p class="sec-sub">People change their minds, and a memory system that doesn't notice is a liability — it will confidently recall a belief the user has since abandoned. J5 detects when a <b>new semantic object contradicts a stored belief</b> on the same entity/topic with an opposite stance, and routes it to one of three resolutions. This is the most subtle of the six jobs, and the most distinctly <i>cognitive</i>.</p>
+
+    <p class="codecap">Contradiction check — same subject, opposed stance</p>
+<pre><code><span class="k">async def</span> <span class="f">migrate_beliefs</span>(user_id, new_beliefs):
+    conflicts = []
+    <span class="k">for</span> nb <span class="k">in</span> new_beliefs:
+        <span class="cm"># find stored beliefs on the SAME entity+predicate</span>
+        priors = <span class="k">await</span> graph.<span class="f">match_beliefs</span>(user_id,
+                     subject=nb.subject, predicate=nb.predicate)
+        <span class="k">for</span> ob <span class="k">in</span> priors:
+            <span class="cm"># strong model judges the relationship between two claims</span>
+            rel = <span class="k">await</span> judge.<span class="f">stance</span>(old=ob.claim, new=nb.claim)
+            <span class="cm"># rel ∈ {agree, refine, contradict, unrelated}</span>
+
+            <span class="k">if</span> rel == <span class="s">"contradict"</span>:
+                <span class="k">if</span> nb.confidence &gt; ob.confidence + <span class="n">0.2</span>:
+                    <span class="cm"># clear update → supersede with a version link</span>
+                    <span class="k">await</span> graph.<span class="f">supersede</span>(ob, nb,
+                              edge=<span class="s">"SUPERSEDED_BY"</span>, keep_history=<span class="k">True</span>)
+                <span class="k">else</span>:
+                    <span class="cm"># ambiguous → don't decide; keep both, flag for a gentle ask</span>
+                    <span class="k">await</span> graph.<span class="f">link</span>(ob, nb, edge=<span class="s">"CHANGED_VIEW"</span>)
+                    conflicts.<span class="f">append</span>(<span class="f">Conflict</span>(ob, nb, ask=<span class="k">True</span>))
+
+            <span class="k">elif</span> rel == <span class="s">"refine"</span>:
+                <span class="k">await</span> graph.<span class="f">link</span>(ob, nb, edge=<span class="s">"REFINES"</span>)   <span class="cm"># nuance, not reversal</span>
+    <span class="k">return</span> conflicts                                       <span class="cm"># → §11 / §12</span></code></pre>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">A</span>Supersede</h3>
+        <p class="tag">New belief clearly wins.</p>
+        <ul>
+          <li>Old belief gets a <code>SUPERSEDED_BY</code> edge to the new one</li>
+          <li>Recall returns the new belief; the old is kept for history, demoted</li>
+          <li>"You used to prefer X; now you prefer Y" stays answerable</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">B</span>Ask gently</h3>
+        <p class="tag">Genuinely ambiguous — don't decide for the user.</p>
+        <ul>
+          <li>Both kept, linked by a <code>CHANGED_VIEW</code> edge</li>
+          <li>A <b>Conflict</b> handed to §12 metacognition: <i>"Did your view on X change?"</i></li>
+          <li>The user's answer, not the system's guess, resolves it</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">C</span>Refine</h3>
+        <p class="tag">Not a reversal — a nuance.</p>
+        <ul>
+          <li><code>REFINES</code> edge; both true, the new one adds detail</li>
+          <li>No question raised; recall composes them</li>
+          <li>"X, but only when Y" — the common, quiet case</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The system never silently overwrites a belief</div>
+      <p>The crucial restraint: when two of <i>your</i> claims disagree and the evidence is balanced, MNEMO does <b>not</b> pick a winner. It keeps both, links them as a <code>CHANGED_VIEW</code>, and — at most — asks you a single gentle question the next morning. Overwriting your past self without asking is how a memory system loses trust. The only time it supersedes automatically is when the new claim is clearly more recent <i>and</i> more confident, and even then the old belief remains recoverable.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: INSIGHT MINING + LINKS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.8</span>
+      <h2>Insight mining &amp; link strengthening</h2>
+      <span class="sec-tag">where tomorrow's nudge is born — and where the graph sharpens</span>
+    </div>
+    <p class="sec-sub">The last structural job and the last generative job both run over the freshly consolidated corpus. <b>Link strengthening</b> sharpens the recall graph used by §05; <b>insight mining</b> produces the scored candidate notifications handed to §07. Together they are what turns a passive store into something that feels like it is paying attention.</p>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:26px 0 4px">Link strengthening — Hebbian, on the graph</h3>
+    <p class="prose">"Neurons that fire together wire together." MNEMO logs which graph edges are <b>co-activated</b> during recall — when a query lands on memory A and the user follows an association to memory B, the A–B edge fired. Each night J4 reads that co-activation log and adjusts edge weights:</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">+</span>Reinforce</h3>
+        <p class="tag">Edges that fired together get heavier.</p>
+        <ul>
+          <li><code>w ← w + η·(co_activations)</code>, saturating toward a cap</li>
+          <li>Frequently co-recalled memories rank higher in graph-walk recall (§05)</li>
+          <li>The map of how <i>your</i> ideas connect tracks how you actually use them</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">−</span>Decay &amp; prune</h3>
+        <p class="tag">Edges that never fire fade.</p>
+        <ul>
+          <li><code>w ← w · (1 − λ)</code> each night for untouched edges</li>
+          <li>Below a floor, the edge is pruned — keeps the graph from saturating</li>
+          <li>An association you formed once and never used quietly dissolves</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">Insight mining — candidate nudges, scored</h3>
+    <p class="prose">J6 scans the consolidated corpus for three classes of signal and proposes candidate insights, each scored before it is allowed anywhere near §07's notification queue:</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">1</span>Recurring themes</h3>
+        <p class="tag">Topics whose frequency is rising.</p>
+        <ul>
+          <li>"You've mentioned burnout four times this week"</li>
+          <li>Detected from thematic roll-ups (§08.6) crossing a frequency threshold</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">2</span>Neglected intents</h3>
+        <p class="tag">Prospective objects going stale.</p>
+        <ul>
+          <li>"You meant to email Sarah 9 days ago — still want to?"</li>
+          <li>Scanned from the prospective backlog past its soft deadline</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">3</span>Emotional patterns</h3>
+        <p class="tag">Affect trends across captures.</p>
+        <ul>
+          <li>"Mondays have been rough lately" — surfaced cautiously, if at all</li>
+          <li>Highest bar to surface; most easily perceived as intrusive</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="prose">Each candidate is scored on two axes: a <b>usefulness</b> estimate (will acting on this help the user?) and a <b>cost-of-surfacing</b> estimate (how interruptive / sensitive is it?). Only candidates that clear <code>usefulness − cost ≥ threshold</code> are passed to §07, where they compete for the day's strictly-rationed nudge budget. Most candidates die here, silently, which is the point.</p>
+
+    <div class="callout warn">
+      <div class="lab">The creepiness line</div>
+      <p>Insight mining is the most powerful and most dangerous job in the system. A nudge that says <i>"you seem stressed about money"</i> is technically derivable and absolutely must not fire unbidden. The bar is not "is it true?" — it is <b>"would the user feel served, or surveilled?"</b> Emotional and sensitive-topic insights carry a much higher surfacing threshold, are never delivered as cold push, and are surfaced only in-context when the user is already engaged with the related topic. The system would rather <b>stay silent and seem dumb</b> than speak and seem like it's watching. Useful, never creepy — and when in doubt, not at all.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: COST & SCHEDULING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.9</span>
+      <h2>Cost &amp; scheduling</h2>
+      <span class="sec-tag">strong model, batch tier, amortized across the night</span>
+    </div>
+    <p class="sec-sub">Consolidation is the system's largest <i>compute</i> line and one of its smallest <i>cost</i> lines — because it runs on the batch model tier, off-peak, and its cost scales with the day's <b>deltas</b>, not the size of the whole corpus. A user with a decade of memories who captured nothing today costs almost nothing to consolidate.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--cold)"><div class="v">1×/night</div><div class="l">per active user, in their local quiet hours</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">~8–40s</div><div class="l">workflow wall-time / user (scales with deltas)</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">−50%</div><div class="l">strong model on the batch tier vs. realtime</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">O(Δ)</div><div class="l">cost ∝ active users × deltas, not corpus size</div></div>
+    </div>
+
+    <p class="prose">The scheduling story matters as much as the cost story. Because each user's window is anchored to <b>their</b> timezone, the global fleet never sees a single 03:00 spike — the load smears smoothly across all 24 hours as the planet rotates through its quiet periods. That, combined with the per-user-workflow sharding, means the batch fleet can be sized for the steady-state average rather than a worldwide simultaneous peak. A "quiet day" with no captures short-circuits at <code>load_day_deltas</code> and costs a single cheap read.</p>
+
+    <div class="callout amber">
+      <div class="lab">Why corpus size doesn't drive cost</div>
+      <p>The naive fear is that consolidation gets more expensive as a user's memory grows — that a million-memory user takes a million-memory night. It doesn't. Compaction, summarization, belief-checking, and mining all operate on the <b>day's deltas</b> and the small slice of corpus those deltas touch (the entities they mention, the clusters they join). Only J3's decay sweep reads broadly, and it is a cheap metadata pass, not a model call. The expensive, model-driven jobs are bounded by <i>how much you said today</i>, which is the cost we actually want to pay.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 10: FAILURE MODES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">08.10</span>
+      <h2>Failure &amp; edge cases</h2>
+      <span class="sec-tag">resumable, reversible, and never user-facing</span>
+    </div>
+    <p class="sec-sub">Because consolidation runs while the user is away, almost no failure is time-critical and almost none is visible. The workflow can resume; destructive merges can be undone; even a "bad insight" has a graceful path — it simply lowers the salience of whatever produced it.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Edge case</th><th>Detection</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Workflow interrupted mid-run</span><div class="alt">batch pod evicted after J3</div></td>
+            <td>Temporal heartbeat lapses; activity un-acked</td>
+            <td>Temporal <b>resumes the workflow on a new worker at J4</b> — completed activities are replayed from history, not re-executed. Idempotent activities make a re-delivered J4 a safe overwrite.</td>
+            <td class="choice"><b>None</b> — the night finishes minutes later</td>
+          </tr>
+          <tr>
+            <td><span class="nm">A merge was wrong</span><div class="alt">J1 fused two unrelated events</div></td>
+            <td>Audit job, user correction, or recall flagging the fused object as incoherent</td>
+            <td><b>Reverse from provenance:</b> <code>merged_from</code> + tombstones let the system restore the original fragments and tombstone the merged object. No data was ever destroyed.</td>
+            <td class="choice"><b>Minor &amp; fixable</b> — fragments reappear; no loss</td>
+          </tr>
+          <tr>
+            <td><span class="nm">User dismisses an insight</span><div class="alt">"don't show me this"</div></td>
+            <td>§07 reports the dismissal back to consolidation</td>
+            <td>The dismissal <b>lowers the salience</b> of the source pattern and raises that insight class's surfacing threshold for this user. The mining feedback loop learns what this person finds useful vs. noise.</td>
+            <td class="choice"><b>Positive</b> — fewer unwanted nudges over time</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Strong model unavailable</span><div class="alt">batch tier saturated / 5xx</div></td>
+            <td>Activity retries exhaust within the night's window</td>
+            <td>The night's run is <b>deferred</b>, not failed — deltas stay on the log and roll into the next run. Worst case, two days consolidate together; the corpus is never left inconsistent.</td>
+            <td class="choice"><b>None</b> — slightly later consolidation</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Contradiction judged wrong</span><div class="alt">J5 supersedes a belief it shouldn't</div></td>
+            <td>User says "no, I still think X" to the gentle question</td>
+            <td>Supersession is a reversible edge: the <code>SUPERSEDED_BY</code> link is dropped and the old belief is re-promoted. Because J5 <b>keeps both</b> on ambiguous cases, the high-stakes mistake is rare by construction.</td>
+            <td class="choice"><b>None / corrected</b> — one question, reversible</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Two nights overlap</span><div class="alt">a deferred night collides with the next</div></td>
+            <td>Two workflow instances for one user/date range</td>
+            <td>Workflow id is <b>derived</b>: <code>"consolidate:" + user_id + ":" + night</code>. Temporal's <code>reject-duplicate</code> policy makes the second a no-op; the deltas are partitioned by date so neither double-processes.</td>
+            <td class="choice"><b>None</b> — exactly one run per night</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why this table, too, is mostly "none"</div>
+      <p>Consolidation inherits the same discipline as the write path (§04): <b>idempotent activities, derived ids, soft deletes, preserved provenance.</b> Add Temporal's durable execution on top and the result is a job that can be interrupted, retried, and even mistaken — and still leave the user's memory strictly better off than it was the night before. The system sleeps so the user doesn't have to think about any of this.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="07-scheduling-notification.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 07 · Scheduling &amp; notification</div>
+    </a>
+    <a class="next" href="09-multi-agent.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 09 · The multi-agent system</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">captures become knowledge · <b>while you sleep</b> · replay · abstract · prune · integrate</div>
+    <div class="sig">MNEMO://OS · § 08 · CONSOLIDATION · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

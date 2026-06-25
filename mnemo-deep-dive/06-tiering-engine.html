@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 06 · The Tiering Engine</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 06 · THE TIERING ENGINE</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 06 · Heat &amp; Tiers</div>
+    <h1>The Tiering<br><span class="l2">Engine</span></h1>
+    <div class="subline">// nothing is ever deleted — memories <b>migrate</b>. a continuous job recomputes heat and moves objects across physical stores, so the things you live with answer instantly and the things you've left behind take a moment to thaw.</div>
+    <p class="lede">This is the part that makes MNEMO feel like a <b>brain</b> rather than a database dump. A real brain does not store every memory at the same temperature — what you touched this morning is right there; what you said once two years ago needs a strong cue and a beat of effort to surface. We model exactly that with a single recomputed column, <code style="font-family:var(--mono);color:var(--cool)">heat</code>. Heat decides which physical store a memory lives in and how it ranks at recall. A background loop moves objects <b>down</b> through the tiers gradually as they cool, and snaps them <b>up</b> to hot the instant you recall them. That asymmetry — slow forgetting, instant remembering — is the entire design.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P02 · Storage tiers</span>
+      <span class="plane-pill">P08 · Background</span>
+      <span class="plane-pill">P09 · Metadata / heat</span>
+    </div>
+    <div class="law">
+      <div class="lab">The recall-latency law</div>
+      <code><span class="h">heat(m)</span> <span class="o">=</span> <span class="v">recency_decay(Δt, half_life)</span> <span class="o">×</span> <span class="v">log(1 + freq)</span> <span class="o">×</span> <span class="c">salience</span></code>
+      <code><span class="o">where</span> <span class="v">recency_decay(Δt, hl)</span> <span class="o">=</span> <span class="h">exp(−λΔt)</span><span class="o">,</span> <span class="h">λ = ln2 / hl</span></code>
+      <code><span class="o">tier(m)</span> <span class="o">=</span> <span class="v">bucket(heat(m))</span> <span class="o">→</span> <span class="o">{</span> <span class="h">hot</span> · <span class="h">warm</span> · <span class="c">cool</span> · <span class="c">cold</span> · <span class="c">frozen</span> <span class="o">}</span></code>
+      <p>Heat is not a vibe — it is a <b>real numeric column</b>, recomputed on a schedule and on every access. <code>recency_decay</code> is exponential with a per-memory-type half-life; <code>freq</code> is a damped log of how often the memory has been touched; <code>salience</code> is the encoder's <code>[0,1]</code> importance score. The product lands in <code>[0,1]</code>; <code>bucket()</code> maps it to a physical tier. Recall reads this column to rank; the migration loop reads it to <i>move</i>.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE HEAT FUNCTION ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">06.1</span>
+      <h2>The heat function, fully specified</h2>
+      <span class="sec-tag">three factors, one number, a tier</span>
+    </div>
+    <p class="sec-sub">Heat is the product of three independent signals. Each one alone would mis-rank: recency without salience makes you forget important-but-old things; frequency without recency keeps stale habits hot forever; salience without decay never lets anything cool. Multiplying them means a memory needs to <b>keep mattering</b> — recently, repeatedly, and intrinsically — to stay hot.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">f₁</span>Recency decay</h3>
+        <p class="tag"><code>exp(−λΔt)</code> — a clean exponential, the Ebbinghaus forgetting curve.</p>
+        <ul>
+          <li><code>Δt</code> = time since last access, in days</li>
+          <li><code>λ = ln2 / half_life</code> — at <code>Δt = half_life</code> the factor is exactly <b>0.5</b></li>
+          <li>half-life is <b>per memory type</b>, not global (see table)</li>
+          <li>Range <code>(0, 1]</code>; resets to 1.0 on every access</li>
+        </ul>
+        <div class="chips"><span class="chip">Ebbinghaus</span><span class="chip">per-type hl</span></div>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">f₂</span>Frequency</h3>
+        <p class="tag"><code>log(1 + freq)</code> — damped so the 50th recall doesn't dwarf the 5th.</p>
+        <ul>
+          <li><code>freq</code> = <code>access_count</code> on the object's metadata row</li>
+          <li>Log damping: diminishing returns, no runaway</li>
+          <li>Normalised against a per-user rolling max so heat stays in band</li>
+          <li>This is what surfaces <b>"you keep coming back to this"</b> (§06.8)</li>
+        </ul>
+        <div class="chips"><span class="chip">log-damped</span><span class="chip">access_count</span></div>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">f₃</span>Salience</h3>
+        <p class="tag"><code>[0,1]</code> — the encoder's importance score from the write path (§04.6).</p>
+        <ul>
+          <li>Static-ish anchor: how much this <i>ever</i> mattered</li>
+          <li>Raised by reinforcement; never decays on its own</li>
+          <li>A high-salience memory cools <b>slower</b> (longer effective half-life)</li>
+          <li>Floor for "important but rarely touched" facts</li>
+        </ul>
+        <div class="chips"><span class="chip">encoder score</span><span class="chip">anti-decay</span></div>
+      </div>
+    </div>
+
+    <p class="codecap">heat() — the canonical implementation</p>
+<pre><code><span class="k">def</span> <span class="f">heat</span>(m: <span class="t">Memory</span>, now: <span class="t">float</span>) -&gt; <span class="t">float</span>:
+    hl   = <span class="f">HALF_LIFE</span>[m.type] * (<span class="n">1</span> + m.salience)   <span class="cm"># salience stretches half-life</span>
+    lam  = <span class="f">log</span>(<span class="n">2</span>) / hl
+    dt   = (now - m.last_access) / <span class="f">DAY</span>            <span class="cm"># Δt in days</span>
+    rec  = <span class="f">exp</span>(-lam * dt)                          <span class="cm"># f1 ∈ (0,1]</span>
+    freq = <span class="f">log</span>(<span class="n">1</span> + m.access_count) / m.user_freq_norm  <span class="cm"># f2, damped + normalised</span>
+    <span class="k">return</span> <span class="f">clamp</span>(rec * freq * m.salience, <span class="n">0.0</span>, <span class="n">1.0</span>)  <span class="cm"># f1 · f2 · f3</span></code></pre>
+
+    <p class="codecap">per-type half-lives (days) — episodic forgets, semantic endures</p>
+<pre><code><span class="t">HALF_LIFE</span> = <span class="p">{</span>
+  <span class="s">"episodic"</span>:    <span class="n">14</span>,    <span class="cm"># "I had lunch with Devang" — fades in ~2 weeks</span>
+  <span class="s">"prospective"</span>: <span class="n">3</span>,     <span class="cm"># reminders are urgent then irrelevant</span>
+  <span class="s">"reflective"</span>:  <span class="n">90</span>,    <span class="cm"># insights / decisions linger</span>
+  <span class="s">"semantic"</span>:    <span class="n">365</span>,   <span class="cm"># facts about the world barely decay</span>
+  <span class="s">"identity"</span>:    <span class="n">3650</span>,  <span class="cm"># "my daughter's name is Mira" — effectively permanent</span>
+<span class="p">}</span></code></pre>
+
+    <p class="prose">A worked number: an <b>episodic</b> memory (<code>half_life ≈ 14d</code>) with <code>salience 0.5</code> gets an effective half-life of <code>14 × 1.5 = 21d</code>. Touched once (<code>access_count 1</code>, <code>log(2) ≈ 0.69</code>, normalised ~0.4) and read 7 days ago: <code>rec = exp(−ln2/21 × 7) ≈ 0.79</code>, so <code>heat ≈ 0.79 × 0.4 × 0.5 ≈ 0.16</code> → <b>cool</b>. Read it again today and <code>rec</code> snaps back to <code>1.0</code>, <code>access_count</code> bumps, and heat jumps to <code>~0.23</code> and climbing — enough to promote. That single recompute, run continuously, is the engine.</p>
+  </section>
+
+  <!-- ===================== SECTION 2: TIER THRESHOLDS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.2</span>
+      <h2>The five tiers</h2>
+      <span class="sec-tag">bucket(heat) → store → latency budget</span>
+    </div>
+    <p class="sec-sub">Each heat band maps to a <b>physical store</b> chosen so that the cost of storage matches the probability of access. Hot lives in RAM because it answers in one breath; frozen lives in cheap object storage because reaching it is supposed to take a moment. The latency column is a <b>budget the user feels</b>, not an SLA on the migration job.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Tier</th><th>Heat band</th><th>Physical store</th><th>Target recall</th><th>Character</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="plane">● HOT</td>
+            <td><code>heat ≥ 0.60</code></td>
+            <td><span class="nm">Redis + pg row cache</span><div class="alt">in RAM, in use now</div></td>
+            <td class="choice"><b>&lt;50ms</b></td>
+            <td class="why">What you're thinking about today. Pre-warmed, top of every ranking.</td>
+          </tr>
+          <tr>
+            <td class="plane" style="color:var(--warm)">● WARM</td>
+            <td><code>0.30 – 0.60</code></td>
+            <td><span class="nm">Postgres (rows + pg cache)</span><div class="alt">daily facts</div></td>
+            <td class="choice" style="color:var(--warm)"><b>&lt;1s</b></td>
+            <td class="why">Recent and recurring. One indexed query away; no thaw needed.</td>
+          </tr>
+          <tr>
+            <td class="plane" style="color:var(--cool)">● COOL</td>
+            <td><code>0.12 – 0.30</code></td>
+            <td><span class="nm">Postgres + Qdrant vector</span><div class="alt">occasional</div></td>
+            <td class="choice" style="color:var(--cool)"><b>1 – 3s</b></td>
+            <td class="why">Still fully indexed and semantically searchable, just not cached.</td>
+          </tr>
+          <tr>
+            <td class="plane" style="color:var(--cold)">● COLD</td>
+            <td><code>0.04 – 0.12</code></td>
+            <td><span class="nm">R2 object store</span><div class="alt">rare · cue-gated</div></td>
+            <td class="choice" style="color:var(--cold)"><b>3 – 8s</b></td>
+            <td class="why">Serialized to object storage. Index entries decayed; needs a real cue to surface.</td>
+          </tr>
+          <tr>
+            <td class="plane" style="color:var(--frozen)">● FROZEN</td>
+            <td><code>heat &lt; 0.04</code></td>
+            <td><span class="nm">R2, compressed</span><div class="alt">index-decayed</div></td>
+            <td class="choice" style="color:var(--frozen)"><b>8 – 20s</b></td>
+            <td class="why">Compressed, dropped from the live vector index. Recall = a deliberate <b>slow thaw</b>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why the bands aren't even</div>
+      <p>The bands are <b>logarithmic by intent</b>: HOT is a wide, easy-to-reach plateau (anything you've touched recently), while the COLD→FROZEN tail is narrow because the vast majority of a mature memory's mass sits down there, barely moving. Most objects, most of the time, live in COOL or below — which is exactly why those tiers run on cheap storage. The expensive tiers stay small <b>by construction</b>.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: TIER LIFECYCLE DIAGRAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.3</span>
+      <h2>The tier lifecycle</h2>
+      <span class="sec-tag">demote gradually · promote instantly · asymmetry by design</span>
+    </div>
+    <p class="sec-sub">Read the diagram in two directions. Along the <b style="color:var(--cold)">bottom</b>, memories drift right — a slow, continuous, gravity-like demotion driven by the forgetting GC as heat decays. Over the <b style="color:var(--warm)">top</b>, a single orange arc: the instant a memory is recalled from <i>any</i> tier, it snaps straight back to HOT. Forgetting is a slope; remembering is a teleport.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Tier lifecycle: gradual demotion, instant promotion">
+        <defs>
+          <marker id="dem" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#5b8def"/></marker>
+          <marker id="pro" markerWidth="10" markerHeight="10" refX="7" refY="3.4" orient="auto"><path d="M0,0 L7,3.4 L0,6.8 Z" fill="#ff9f1c"/></marker>
+        </defs>
+
+        <!-- promote arc over the top -->
+        <path d="M 880,150 C 880,40 120,40 120,150" fill="none" stroke="#ff9f1c" stroke-width="2.2" marker-end="url(#pro)"/>
+        <text x="500" y="36" text-anchor="middle" fill="#ff9f1c" font-size="12" font-weight="700">PROMOTE ON RECALL · re-warm instantly · from any tier → HOT</text>
+
+        <!-- five tier boxes -->
+        <g>
+          <rect x="60"  y="150" width="130" height="78" rx="12" fill="#10171f" stroke="rgba(255,86,48,.55)" stroke-width="1.4"/>
+          <text x="125" y="180" text-anchor="middle" fill="#ff5630" font-size="14" font-weight="800">HOT</text>
+          <text x="125" y="200" text-anchor="middle" class="svg-sub">Redis · &lt;50ms</text>
+          <text x="125" y="216" text-anchor="middle" class="svg-sub">heat ≥ .60</text>
+
+          <rect x="248" y="150" width="130" height="78" rx="12" fill="#10171f" stroke="rgba(255,159,28,.5)" stroke-width="1.4"/>
+          <text x="313" y="180" text-anchor="middle" fill="#ff9f1c" font-size="14" font-weight="800">WARM</text>
+          <text x="313" y="200" text-anchor="middle" class="svg-sub">Postgres · &lt;1s</text>
+          <text x="313" y="216" text-anchor="middle" class="svg-sub">.30 – .60</text>
+
+          <rect x="436" y="150" width="130" height="78" rx="12" fill="#10171f" stroke="rgba(55,196,245,.5)" stroke-width="1.4"/>
+          <text x="501" y="180" text-anchor="middle" fill="#37c4f5" font-size="14" font-weight="800">COOL</text>
+          <text x="501" y="200" text-anchor="middle" class="svg-sub">pg + Qdrant · 1–3s</text>
+          <text x="501" y="216" text-anchor="middle" class="svg-sub">.12 – .30</text>
+
+          <rect x="624" y="150" width="130" height="78" rx="12" fill="#10171f" stroke="rgba(91,141,239,.5)" stroke-width="1.4"/>
+          <text x="689" y="180" text-anchor="middle" fill="#5b8def" font-size="14" font-weight="800">COLD</text>
+          <text x="689" y="200" text-anchor="middle" class="svg-sub">R2 · 3–8s</text>
+          <text x="689" y="216" text-anchor="middle" class="svg-sub">.04 – .12</text>
+
+          <rect x="812" y="150" width="130" height="78" rx="12" fill="#10171f" stroke="rgba(154,166,232,.5)" stroke-width="1.4"/>
+          <text x="877" y="180" text-anchor="middle" fill="#9aa6e8" font-size="14" font-weight="800">FROZEN</text>
+          <text x="877" y="200" text-anchor="middle" class="svg-sub">R2·gz · 8–20s</text>
+          <text x="877" y="216" text-anchor="middle" class="svg-sub">heat &lt; .04</text>
+        </g>
+
+        <!-- gradual demote arrows along the bottom -->
+        <g>
+          <line x1="190" y1="262" x2="246" y2="262" stroke="#5b8def" stroke-width="1.6" marker-end="url(#dem)"/>
+          <line x1="378" y1="262" x2="434" y2="262" stroke="#5b8def" stroke-width="1.6" marker-end="url(#dem)"/>
+          <line x1="566" y1="262" x2="622" y2="262" stroke="#5b8def" stroke-width="1.6" marker-end="url(#dem)"/>
+          <line x1="754" y1="262" x2="810" y2="262" stroke="#5b8def" stroke-width="1.6" marker-end="url(#dem)"/>
+        </g>
+        <text x="500" y="300" text-anchor="middle" fill="#5b8def" font-size="12" font-weight="700">DEMOTE GRADUALLY · silence · forgetting GC · heat decays one step at a time</text>
+        <text x="500" y="322" text-anchor="middle" class="svg-sub">each step is a separate migration cycle — never a free fall</text>
+
+        <!-- thaw note under frozen -->
+        <text x="877" y="252" text-anchor="middle" fill="#9aa6e8" font-size="9">thaw on strong cue ↑</text>
+        <text x="125" y="252" text-anchor="middle" fill="#ff5630" font-size="9">↑ landing zone</text>
+
+        <!-- asymmetry caption -->
+        <text x="500" y="360" text-anchor="middle" fill="#8595a3" font-size="10" letter-spacing=".14em">ASYMMETRY BY DESIGN — N cycles to fall, 1 recall to rise</text>
+      </svg>
+      <div class="dcap">FIG 06.3 — demotion (blue) walks one tier per cycle as heat decays; promotion (orange) is a single instant jump to HOT on any recall</div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Why asymmetric on purpose</div>
+      <p>If promotion were as gradual as demotion, recall would feel sluggish — you'd ask for something, get a cool-tier answer, and only on the <i>third</i> ask would it feel snappy. Instead, the act of recalling is itself the strongest possible signal that this memory matters <b>right now</b>, so we honour it immediately: re-warm to HOT, reset <code>last_access</code>, bump <code>access_count</code>. Forgetting, by contrast, should be reluctant and reversible — so it happens slowly, one tier at a time, never erasing anything. <b>You can always fall back asleep; waking up should be instant.</b></p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: MIGRATION CONTROL LOOP ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.4</span>
+      <h2>The migration control loop</h2>
+      <span class="sec-tag">a continuous Temporal workflow that scans, recomputes, moves</span>
+    </div>
+    <p class="sec-sub">The engine is a <b>periodic Temporal workflow</b>, one schedule per user shard, that does three things forever: select candidates whose heat is stale, recompute heat, and migrate any object that crossed a tier boundary to its new physical store. It is deliberately <b>not</b> event-driven on every access — accesses just stamp <code>last_access</code> and bump <code>access_count</code> cheaply; the loop reconciles the heavy physical moves on its own cadence.</p>
+
+    <p class="codecap">migration workflow — runs per user-shard, off-peak weighted</p>
+<pre><code><span class="cm">@workflow</span>
+<span class="k">async def</span> <span class="f">tiering_cycle</span>(shard: <span class="t">UserShard</span>):
+    <span class="cm"># 1. pick only objects whose heat is stale OR whose tier is suspect</span>
+    candidates = <span class="k">await</span> db.<span class="f">select</span>(<span class="s">"""
+        SELECT id, type, salience, access_count, last_access, tier, heat_at
+        FROM   memory
+        WHERE  user_shard = $1
+          AND  (heat_at &lt; now() - recompute_interval(tier)   -- staleness
+                OR last_access &gt; heat_at)                     -- touched since last calc
+        ORDER  BY tier_priority, heat_at ASC
+        LIMIT  $2                                             -- batch ceiling
+    """</span>, shard.id, <span class="f">BATCH</span>)
+
+    <span class="k">for</span> batch <span class="k">in</span> <span class="f">chunk</span>(candidates, <span class="n">500</span>):           <span class="cm"># 2. batch — bound activity size</span>
+        moves = []
+        <span class="k">for</span> m <span class="k">in</span> batch:
+            h        = <span class="f">heat</span>(m, now())                  <span class="cm"># recompute the column</span>
+            new_tier = <span class="f">bucket_with_hysteresis</span>(h, m.tier)  <span class="cm"># §06.5</span>
+            <span class="k">if</span> new_tier != m.tier <span class="k">and</span> <span class="f">dwell_ok</span>(m):
+                moves.<span class="f">append</span>((m, new_tier, h))
+            <span class="k">else</span>:
+                db.<span class="f">stamp_heat</span>(m.id, h)             <span class="cm"># cheap: just update the number</span>
+
+        <span class="cm"># 3. migrate physical store — each is its own idempotent activity</span>
+        <span class="k">for</span> m, new_tier, h <span class="k">in</span> moves:
+            <span class="k">await</span> workflow.<span class="f">execute_activity</span>(
+                <span class="f">migrate</span>, m.id, m.tier, new_tier, h,
+                retry_policy=<span class="f">backoff</span>(), task_queue=<span class="s">"tiering-offpeak"</span>)
+
+    <span class="cm"># reschedule self — cadence widens for colder shards</span>
+    <span class="k">await</span> workflow.<span class="f">sleep</span>(<span class="f">next_interval</span>(shard))</code></pre>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">BATCH</span>Bounded work</h3>
+        <p class="tag">Never scan the whole corpus. Pull a capped candidate set, chunk it into 500-row activities.</p>
+        <ul>
+          <li>Candidate set keyed on <b>staleness</b>, not all rows</li>
+          <li>Each chunk is a retryable Temporal activity</li>
+          <li>A crash resumes from the last completed chunk</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">OFF-PEAK</span>Cost-aware cadence</h3>
+        <p class="tag">Physical moves (especially the R2 freeze/thaw traffic) are weighted to the user's quiet hours.</p>
+        <ul>
+          <li>Hot→warm recomputes run anytime (cheap)</li>
+          <li>Cold/frozen serialization deferred to off-peak windows</li>
+          <li><code>next_interval()</code> widens for cold shards — they barely change</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">SHARD</span>Per-user partition</h3>
+        <p class="tag">One schedule per user-shard. Your memory never competes with a noisy neighbour's recompute.</p>
+        <ul>
+          <li>Isolation: a heavy user can't starve the loop for others</li>
+          <li>Parallelism: shards run on independent task queues</li>
+          <li>Fairness: each shard's cadence is its own</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Access is cheap, migration is reconciled</div>
+      <p>Critically, a <b>recall does not synchronously migrate anything heavy</b>. The read path (§05) stamps <code>last_access</code>, increments <code>access_count</code>, and — for promotion only — does the one cheap thing: write the row into the Redis hot cache. The expensive, durable physical reconciliation (dropping from cold storage, re-inserting into the live vector index) is left to the next migration cycle, which sees the heat has jumped and finishes the job. Reads stay fast; the loop does the laundry.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: HYSTERESIS / ANTI-THRASH ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.5</span>
+      <h2>Hysteresis &amp; anti-thrash</h2>
+      <span class="sec-tag">no object should oscillate at a boundary</span>
+    </div>
+    <p class="sec-sub">A naïve <code>bucket()</code> has a nasty failure mode: an object sitting exactly on a tier boundary will flap — promote, demote, promote, demote — on every cycle as heat jitters by a thousandth, generating endless pointless physical migrations. We borrow <b>hysteresis</b> from control theory: the threshold to <i>enter</i> a tier is higher than the threshold to <i>leave</i> it, and a <b>minimum dwell time</b> pins an object in place after any move.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 920 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hysteresis band between two tiers">
+        <defs>
+          <marker id="hu" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#ff9f1c"/></marker>
+          <marker id="hd" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#5b8def"/></marker>
+        </defs>
+
+        <!-- heat axis -->
+        <line x1="80" y1="120" x2="860" y2="120" stroke="rgba(180,210,235,.25)" stroke-width="1"/>
+        <text x="80" y="150" class="svg-sub">heat = 0.28</text>
+        <text x="820" y="150" class="svg-sub">heat = 0.34</text>
+        <text x="468" y="210" text-anchor="middle" fill="#8595a3" font-size="10" letter-spacing=".1em">the dead-band between COOL and WARM</text>
+
+        <!-- demote threshold -->
+        <line x1="300" y1="70" x2="300" y2="170" stroke="#5b8def" stroke-width="1.6" stroke-dasharray="4 4"/>
+        <text x="300" y="60" text-anchor="middle" fill="#5b8def" font-size="11" font-weight="700">demote ↓ at 0.30</text>
+
+        <!-- promote threshold -->
+        <line x1="640" y1="70" x2="640" y2="170" stroke="#ff9f1c" stroke-width="1.6" stroke-dasharray="4 4"/>
+        <text x="640" y="60" text-anchor="middle" fill="#ff9f1c" font-size="11" font-weight="700">promote ↑ at 0.32</text>
+
+        <!-- dead band fill -->
+        <rect x="300" y="100" width="340" height="40" fill="rgba(255,159,28,.07)" stroke="rgba(255,159,28,.25)" stroke-dasharray="3 3"/>
+        <text x="470" y="125" text-anchor="middle" fill="#8595a3" font-size="11">HYSTERESIS BAND — stay put</text>
+
+        <!-- arrows -->
+        <line x1="290" y1="185" x2="180" y2="185" stroke="#5b8def" stroke-width="1.6" marker-end="url(#hd)"/>
+        <text x="200" y="200" fill="#5b8def" font-size="9">→ WARM only if heat drops below 0.30</text>
+        <line x1="650" y1="92" x2="760" y2="92" stroke="#ff9f1c" stroke-width="1.6" marker-end="url(#hu)"/>
+        <text x="660" y="86" fill="#ff9f1c" font-size="9">→ WARM only if heat rises above 0.32</text>
+      </svg>
+      <div class="dcap">FIG 06.5 — between the demote (0.30) and promote (0.32) thresholds lies a dead-band; an object inside it does not move, killing oscillation</div>
+    </div>
+
+    <div class="deflist">
+      <div class="drow"><dt>promote_threshold</dt><dd>Higher of the two. To move <b>up</b> into a tier, heat must clear this. e.g. enter WARM at <code>≥ 0.32</code>.</dd></div>
+      <div class="drow"><dt>demote_threshold</dt><dd>Lower of the two. To fall <b>out</b> of a tier, heat must drop below this. e.g. leave WARM at <code>&lt; 0.30</code>. The 0.02 gap is the dead-band.</dd></div>
+      <div class="drow"><dt>min_dwell_time</dt><dd>After any migration, the object is pinned in its new tier for a minimum interval (HOT 1h, WARM 6h, COOL 24h, COLD 7d). A re-evaluation inside the dwell window is a no-op.</dd></div>
+      <div class="drow"><dt>promote override</dt><dd>One exception: an <b>explicit recall</b> bypasses dwell and band entirely — recall always wins, instantly (§06.3). Dwell only damps the <i>automatic</i> drift.</dd></div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Control theory, applied to memory</div>
+      <p>This is the same trick a thermostat uses so your furnace doesn't click on and off every thirty seconds around the set point. Heat near a boundary is noisy; without a dead-band that noise becomes I/O. With the band plus dwell time, an object only migrates when its heat has <b>genuinely and durably</b> crossed over — which is also the only time a human would say the memory truly got hotter or colder. The result: migration volume drops by an order of magnitude, and tiers stop flickering.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: FREEZE / THAW PROTOCOL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.6</span>
+      <h2>The freeze / thaw protocol</h2>
+      <span class="sec-tag">serialize + compress to R2 · re-hydrate on a strong cue</span>
+    </div>
+    <p class="sec-sub">Crossing into FROZEN is the most consequential migration, because it's the only one that <b>removes a memory from the live indexes</b>. A frozen memory still exists in full — it is just no longer instantly findable. Recalling it requires a cue strong enough to match a decayed pointer, and then a <b>deliberate thaw</b>. This is the "moment to remember" that makes deep recall feel earned.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 940 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Freeze and thaw protocol before/after">
+        <defs>
+          <marker id="fz" markerWidth="10" markerHeight="10" refX="7" refY="3.4" orient="auto"><path d="M0,0 L7,3.4 L0,6.8 Z" fill="#9aa6e8"/></marker>
+          <marker id="tw" markerWidth="10" markerHeight="10" refX="7" refY="3.4" orient="auto"><path d="M0,0 L7,3.4 L0,6.8 Z" fill="#48e5a0"/></marker>
+        </defs>
+
+        <!-- LIVE state (left) -->
+        <rect class="svg-box" x="30" y="60" width="300" height="180" rx="14" style="stroke:rgba(55,196,245,.4)"/>
+        <text class="svg-lbl" x="50" y="88" fill="#37c4f5">LIVE (cool)</text>
+        <text class="svg-sub" x="50" y="116">● row in Postgres</text>
+        <text class="svg-sub" x="50" y="138">● vector in Qdrant live index</text>
+        <text class="svg-sub" x="50" y="160">● full-weight graph edges</text>
+        <text class="svg-sub" x="50" y="182">● keyword in pg-FTS</text>
+        <text class="svg-sub" x="50" y="216" fill="#48e5a0">→ instantly searchable, every path</text>
+
+        <!-- FROZEN state (right) -->
+        <rect class="svg-box" x="610" y="60" width="300" height="180" rx="14" style="stroke:rgba(154,166,232,.45)"/>
+        <text class="svg-lbl" x="630" y="88" fill="#9aa6e8">FROZEN</text>
+        <text class="svg-sub" x="630" y="116">● obj+embeddings → gzip blob</text>
+        <text class="svg-sub" x="630" y="138">● blob written to R2</text>
+        <text class="svg-sub" x="630" y="160">● dropped from live Qdrant index</text>
+        <text class="svg-sub" x="630" y="182">● graph edge weights decayed</text>
+        <text class="svg-sub" x="630" y="216" fill="#9aa6e8">→ exists fully · not live-findable</text>
+
+        <!-- freeze arrow -->
+        <line x1="335" y1="120" x2="605" y2="120" stroke="#9aa6e8" stroke-width="2.2" marker-end="url(#fz)"/>
+        <text x="470" y="110" text-anchor="middle" fill="#9aa6e8" font-size="12" font-weight="700">FREEZE</text>
+        <text x="470" y="138" text-anchor="middle" class="svg-sub">serialize · compress · evict index · mark tier=frozen</text>
+
+        <!-- thaw arrow -->
+        <line x1="605" y1="180" x2="335" y2="180" stroke="#48e5a0" stroke-width="2.2" marker-end="url(#tw)"/>
+        <text x="470" y="200" text-anchor="middle" fill="#48e5a0" font-size="12" font-weight="700">THAW</text>
+        <text x="470" y="222" text-anchor="middle" class="svg-sub">on strong cue · re-hydrate · re-embed · tier=cool · bump heat</text>
+
+        <text x="470" y="270" text-anchor="middle" fill="#8595a3" font-size="10" letter-spacing=".12em">the thaw retains a "stub" pointer so a strong cue can still find the frozen blob</text>
+      </svg>
+      <div class="dcap">FIG 06.6 — freeze removes the memory from live indexes but never from existence; thaw re-hydrates it back to COOL on a sufficiently strong cue</div>
+    </div>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">FREEZE</span>What happens on freeze</h3>
+        <p class="tag">A migration activity, idempotent on <code>object_id</code>, off-peak.</p>
+        <ul>
+          <li><b>Serialize</b> the object <i>and its embedding vectors</i> into one record</li>
+          <li><b>Compress</b> (zstd) and write to <code>r2://frozen/{user}/{id}.zst</code></li>
+          <li><b>Drop</b> the point from the live Qdrant collection (reclaims index RAM)</li>
+          <li><b>Decay</b> the object's graph edge weights toward zero — it stops pulling on associative recall</li>
+          <li><b>Mark</b> <code>tier = frozen</code>, leave a tiny <b>stub</b> row in Postgres (id + decayed keyword skeleton) so a strong literal cue can still find the pointer</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">THAW</span>What happens on thaw</h3>
+        <p class="tag">Triggered only by a cue that clears the cold-recall bar (§06 fail table).</p>
+        <ul>
+          <li><b>Match</b> the cue against the stub skeleton or a deep/exhaustive scan</li>
+          <li><b>Fetch + decompress</b> the blob from R2</li>
+          <li><b>Re-embed / re-insert</b> the vector into the live Qdrant index (model may have improved → better embedding)</li>
+          <li><b>Restore</b> graph edges and FTS entry</li>
+          <li><b>Set</b> <code>tier = cool</code>, <code>last_access = now()</code>, <b>bump heat</b> — a thawed memory is warm enough to stay a while</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">The slow thaw is a feature</div>
+      <p>We could keep every embedding in the live index forever and answer frozen memories in milliseconds — but that would make the index enormous, expensive, and slow for the memories you actually use, and it would erase the human texture of <i>"give me a second… oh right, yes."</i> Freezing trades instant access on the long tail for a small, fast live index on the active set. The thaw delay is not a bug we tolerate; it's the felt weight of reaching back into something you'd half-forgotten — and once thawed, it's warm again.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: FORGETTING GC ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.7</span>
+      <h2>The forgetting GC</h2>
+      <span class="sec-tag">decays indexes &amp; access paths · never the source data</span>
+    </div>
+    <p class="sec-sub">"Forgetting" in MNEMO is not deletion — it is the continuous <b>decay of how reachable a memory is</b>. The forgetting GC is a Temporal workflow that applies Ebbinghaus-style decay to heat across the corpus, demoting cooled objects and weakening their index entries and graph edges. The one thing it never, ever touches is the <b>source record</b>. Forgetting changes the <i>indexes and access paths</i>; the memory itself is immortal.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">DECAY</span>Continuous, gentle</h3>
+        <p class="tag">Runs alongside the migration loop; applies the recency term globally.</p>
+        <ul>
+          <li>Recomputes heat for objects untouched since last pass</li>
+          <li>Weakens Qdrant index priority and graph edge weights as heat falls</li>
+          <li>Demotes anything that genuinely crossed a band (with hysteresis)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">SOFT</span>Soft-delete only</h3>
+        <p class="tag">Even "deleted" is a flag, not an erase. Tombstones, never <code>DROP</code>.</p>
+        <ul>
+          <li>User-initiated delete sets <code>deleted_at</code> + hides from recall</li>
+          <li>Source row + R2 blob retained behind the tombstone</li>
+          <li>Recoverable within the retention window; purge is a separate, audited job</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">TTL</span>TTL acceleration</h3>
+        <p class="tag">A <code>ttl_at</code> from the encoder makes a specific object decay <b>faster</b>.</p>
+        <ul>
+          <li>Prospective items past their deadline get a steeper <code>λ</code></li>
+          <li>Low-confidence gate admissions (§04.4) carry a short TTL</li>
+          <li>TTL bends the curve; it still freezes, never hard-deletes</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="codecap">forgetting GC — accelerated decay near ttl_at, still soft</p>
+<pre><code><span class="k">def</span> <span class="f">effective_lambda</span>(m: <span class="t">Memory</span>, now: <span class="t">float</span>) -&gt; <span class="t">float</span>:
+    base = <span class="f">log</span>(<span class="n">2</span>) / (<span class="f">HALF_LIFE</span>[m.type] * (<span class="n">1</span> + m.salience))
+    <span class="k">if</span> m.ttl_at <span class="k">and</span> now &gt; m.ttl_at:        <span class="cm"># past its declared shelf-life</span>
+        overdue = (now - m.ttl_at) / <span class="f">DAY</span>
+        <span class="k">return</span> base * (<span class="n">1</span> + overdue)         <span class="cm"># decay accelerates — but only the heat</span>
+    <span class="k">return</span> base
+    <span class="cm"># NB: nothing here issues a DELETE. heat → 0 means FROZEN, not gone.</span></code></pre>
+
+    <div class="callout warn">
+      <div class="lab">The hard rule: data is never erased</div>
+      <p>This is the single most important invariant in the whole tiering engine. The GC decays <b>heat</b>, <b>index priority</b>, and <b>edge weights</b>. It demotes, it freezes, it compresses, it tombstones. It does <b>not</b> run destructive deletes on source memory records — those live on the durable log and in R2 indefinitely (cf. §04.8, the raw is preserved). The user can forget; the system merely makes things harder to reach. That's why a thaw is always possible, why backfill can rebuild a richer memory later, and why "I lost a thought" is structurally impossible here.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: REINFORCEMENT ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.8</span>
+      <h2>Reinforcement &amp; spaced repetition</h2>
+      <span class="sec-tag">"you keep coming back to this"</span>
+    </div>
+    <p class="sec-sub">The inverse of forgetting. When you return to the same idea across days and weeks, MNEMO treats that the way a brain does — as evidence the memory is load-bearing. Repeated mentions <b>raise salience</b> (not just transient heat), which lengthens the effective half-life, and a frequently-recalled memory may be <b>replicated hotter</b> and surfaced proactively. This is spaced repetition, but for your own thinking.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">RAISE</span>Salience climbs with repetition</h3>
+        <p class="tag">Each fresh, spaced mention nudges the static salience anchor upward.</p>
+        <ul>
+          <li>Re-mention within a window → reinforcement event, not a duplicate (cf. §04.4 near-dup fold)</li>
+          <li><code>salience ← min(1.0, salience + γ·spacing_bonus)</code> — spacing matters: 5 mentions over a month beat 5 in an hour</li>
+          <li>Higher salience → longer half-life → the memory <b>resists cooling</b> structurally</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">SURFACE</span>Proactive recall</h3>
+        <p class="tag">A memory you keep circling back to earns the right to come to you.</p>
+        <ul>
+          <li>Detector flags objects with rising <code>access_count</code> on a spaced cadence</li>
+          <li>Metacognition may surface: <b>"you keep coming back to this — want to make it a project?"</b></li>
+          <li>Replication: the hot copy is pinned in cache and linked from related recalls</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Reinforcement and forgetting are the same dial, opposite directions</div>
+      <p>Notice that we don't bolt on a separate spaced-repetition system. Reinforcement is just the heat function read forward: <code>freq</code> rises with each spaced touch, <code>recency</code> resets, and salience — the one term that doesn't decay — ratchets up. The forgetting GC pulls heat down for what you ignore; reinforcement lets your own attention pull it back up for what you return to. The memory you keep revisiting becomes, over weeks, one of the hottest and most durable things you own — exactly as it should be.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: COST IMPACT ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.9</span>
+      <h2>Cost follows heat, not volume</h2>
+      <span class="sec-tag">you pay for active memories, not total stored</span>
+    </div>
+    <p class="sec-sub">The economic punchline of the whole engine: per-gigabyte cost spans roughly <b>three orders of magnitude</b> across tiers, and the tiering loop is constantly pushing mass toward the cheap end. A user with a decade of memories doesn't cost ten years of RAM — they cost a small hot working set plus a vast, near-free frozen archive. <b>Cost scales with what you actively use, not with what you've ever stored.</b></p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">$$$ / GB</div><div class="l">HOT · Redis RAM — tiny set, priced at memory rates</div></div>
+      <div class="stat" style="--c:var(--warm)"><div class="v">$$ / GB</div><div class="l">WARM·COOL · Postgres + Qdrant SSD</div></div>
+      <div class="stat" style="--c:var(--cold)"><div class="v">¢ / GB</div><div class="l">COLD·FROZEN · R2 object storage, compressed</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~5%</div><div class="l">typical share of corpus that's HOT+WARM</div></div>
+    </div>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Tier</th><th>Store</th><th>Rel. $/GB</th><th>Typical mass</th><th>What drives the bill</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="plane">HOT</td><td>Redis</td><td class="choice"><b>~1000×</b></td><td><code>&lt;1%</code></td><td class="why">Today's working set. Stays tiny by design.</td></tr>
+          <tr><td class="plane" style="color:var(--warm)">WARM</td><td>Postgres</td><td class="choice" style="color:var(--warm)"><b>~40×</b></td><td><code>~4%</code></td><td class="why">Recent + recurring. Indexed rows.</td></tr>
+          <tr><td class="plane" style="color:var(--cool)">COOL</td><td>pg + Qdrant</td><td class="choice" style="color:var(--cool)"><b>~30×</b></td><td><code>~15%</code></td><td class="why">Live vector index — the real index-RAM cost.</td></tr>
+          <tr><td class="plane" style="color:var(--cold)">COLD</td><td>R2</td><td class="choice" style="color:var(--cold)"><b>~2×</b></td><td><code>~30%</code></td><td class="why">Object storage, indexes decayed.</td></tr>
+          <tr><td class="plane" style="color:var(--frozen)">FROZEN</td><td>R2 · zstd</td><td class="choice" style="color:var(--frozen)"><b>1× (base)</b></td><td><code>~50%</code></td><td class="why">Compressed archive. Effectively free at rest.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The index, not the bytes, is the cost center</div>
+      <p>Raw text and embeddings are cheap to store; what's expensive is keeping a vector <b>live in an in-memory index</b> so it can be searched in milliseconds. That's the real reason freeze <i>drops the point from Qdrant</i> rather than just moving bytes around — it reclaims the scarce, expensive resource (index RAM) while the bytes themselves go to near-free R2. As a corpus ages, the live index footprint plateaus even as total stored memory grows without bound. That plateau is the business model.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 10: WORKED TIMELINE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.10</span>
+      <h2>One memory over 90 days</h2>
+      <span class="sec-tag">captured hot → cools → recalled → snaps hot → freezes</span>
+    </div>
+    <p class="sec-sub">Follow a single episodic memory — <i>"talked to Priya about the Mumbai office lease"</i> — as its heat moves through the tiers over a quarter. The blue line is the gradual decay the forgetting GC applies; the orange spike on day 31 is a recall snapping it back to HOT; after that it re-decays, untouched, all the way to FROZEN by day 90.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 940 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Heat of one memory over 90 days">
+        <!-- tier bands (horizontal) -->
+        <g>
+          <rect x="70" y="40"  width="800" height="38" fill="rgba(255,86,48,.06)"/>
+          <rect x="70" y="78"  width="800" height="46" fill="rgba(255,159,28,.05)"/>
+          <rect x="70" y="124" width="800" height="58" fill="rgba(55,196,245,.05)"/>
+          <rect x="70" y="182" width="800" height="60" fill="rgba(91,141,239,.05)"/>
+          <rect x="70" y="242" width="800" height="48" fill="rgba(154,166,232,.05)"/>
+          <text x="64" y="62"  text-anchor="end" fill="#ff5630" font-size="10">HOT</text>
+          <text x="64" y="104" text-anchor="end" fill="#ff9f1c" font-size="10">WARM</text>
+          <text x="64" y="156" text-anchor="end" fill="#37c4f5" font-size="10">COOL</text>
+          <text x="64" y="214" text-anchor="end" fill="#5b8def" font-size="10">COLD</text>
+          <text x="64" y="268" text-anchor="end" fill="#9aa6e8" font-size="10">FROZEN</text>
+        </g>
+
+        <!-- x axis -->
+        <line x1="70" y1="290" x2="870" y2="290" stroke="rgba(180,210,235,.25)"/>
+        <text x="70"  y="308" class="svg-sub">day 0</text>
+        <text x="320" y="308" class="svg-sub">day 31 · recall</text>
+        <text x="600" y="308" class="svg-sub">day 60</text>
+        <text x="840" y="308" class="svg-sub">day 90</text>
+
+        <!-- decay curve 1: capture -> cool over 31 days -->
+        <path d="M 70,58 C 130,70 200,110 290,150" fill="none" stroke="#37c4f5" stroke-width="2.4"/>
+        <!-- recall spike at day 31 -->
+        <path d="M 290,150 L 322,56" fill="none" stroke="#ff9f1c" stroke-width="2.6"/>
+        <!-- decay curve 2: hot -> frozen over 59 days -->
+        <path d="M 322,56 C 430,90 560,180 720,250 C 780,272 820,262 868,266" fill="none" stroke="#5b8def" stroke-width="2.4"/>
+
+        <!-- annotation markers -->
+        <circle cx="70" cy="58" r="5" fill="#ff5630"/>
+        <text x="78" y="34" fill="#ff5630" font-size="10">captured HOT (salience .55)</text>
+
+        <circle cx="290" cy="150" r="5" fill="#37c4f5"/>
+        <text x="180" y="138" fill="#37c4f5" font-size="10">drifted to COOL, untouched</text>
+
+        <circle cx="322" cy="56" r="6" fill="#ff9f1c"/>
+        <text x="332" y="46" fill="#ff9f1c" font-size="10" font-weight="700">recall → snaps to HOT, access_count++</text>
+
+        <circle cx="720" cy="250" r="5" fill="#5b8def"/>
+        <text x="600" y="240" fill="#5b8def" font-size="10">re-decays, no further touch</text>
+
+        <circle cx="868" cy="266" r="6" fill="#9aa6e8"/>
+        <text x="700" y="286" fill="#9aa6e8" font-size="10">FROZEN — serialized to R2, dropped from live index</text>
+
+        <text x="470" y="340" text-anchor="middle" fill="#8595a3" font-size="10" letter-spacing=".1em">slow blue slopes down · single orange jump up · the whole engine in one trace</text>
+      </svg>
+      <div class="dcap">FIG 06.10 — capture (day 0) → cool drift (day 31) → recall spike to HOT → undisturbed re-decay → FROZEN (day 90)</div>
+    </div>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">0</div>
+        <div>
+          <h4>Day 0 — captured HOT</h4>
+          <p>Encoder lands it as <code>episodic</code>, <code>salience 0.55</code>, effective half-life ~21d. Initial heat ~0.7 → placed in HOT, in the Redis working set, top of recall ranking. It's the freshest thing on your mind.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">1</div>
+        <div>
+          <h4>Days 1–31 — gradual cooling</h4>
+          <p>Untouched, <code>exp(−λΔt)</code> grinds heat down. Around day 10 it slips below 0.60 → WARM; around day 22 below 0.30 → COOL. Each step is one migration cycle, each respecting hysteresis and dwell. Still fully indexed; a search would find it in 1–3s.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--warm)">
+        <div class="no">2</div>
+        <div>
+          <h4>Day 31 — recalled, snaps HOT</h4>
+          <p>You ask <i>"what was the deal on the Mumbai lease?"</i> The read path returns it from COOL, then <b>instantly re-warms</b>: <code>last_access = now()</code>, <code>access_count++</code>, written to Redis. The recency term resets to 1.0; heat jumps back near the top. The next migration cycle reconciles its physical home to HOT.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--frozen)">
+        <div class="no">3</div>
+        <div>
+          <h4>Days 32–90 — re-decay to FROZEN</h4>
+          <p>The lease is signed; you never mention it again. Heat decays a second time, now from a single-spike baseline. Past ~day 75 it drops below 0.04 → the freeze activity serializes object + embeddings, zstd-compresses to R2, drops the Qdrant point, decays its graph edges, and leaves a stub. It still exists in full — but now it takes a strong cue and a slow thaw to bring it back.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 11: FAILURE / EDGE MODES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">06.11</span>
+      <h2>Failure &amp; edge modes</h2>
+      <span class="sec-tag">what bends when the loop is stressed</span>
+    </div>
+    <p class="sec-sub">The tiering engine degrades gracefully because tier is a <b>cache hint, not a correctness boundary</b> — a mis-tiered memory is still findable, just slower or via a fallback path. The worst case is always "slower recall," never "lost memory."</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Edge case</th><th>What happens</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Thaw on a cold cue</span><div class="alt">recall hits a FROZEN object</div></td>
+            <td>cue matches a decayed stub; blob must be fetched from R2, decompressed, re-embedded, re-indexed</td>
+            <td>Stream a <b>partial answer from the stub</b> first ("I have something about a Mumbai lease — one sec"), thaw in the background, then complete. Bump heat so it stays warm after.</td>
+            <td class="choice"><b>8–20s</b> deliberate pause — the "let me think" beat</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Cue too weak to thaw</span><div class="alt">vague query, frozen target</div></td>
+            <td>query doesn't clear the cold-recall bar; the frozen blob isn't surfaced</td>
+            <td>Metacognition offers a <b>narrowing prompt</b> ("around when? who was involved?"). A stronger cue clears the bar and triggers thaw. The memory was never lost — just not yet cued.</td>
+            <td class="choice"><b>Clarify</b> — one extra turn, then it surfaces</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Memory pressure on HOT</span><div class="alt">Redis working set exceeds budget</div></td>
+            <td>too many objects qualify as hot at once (e.g. an intense work session)</td>
+            <td>Evict the <b>coldest-of-the-hot</b> down to Postgres (still WARM-fast); HOT is a cache, so eviction is lossless. The heat column is unchanged — the object is still logically hot, just served from pg until pressure eases.</td>
+            <td class="choice"><b>Minor</b> — a few hits answer in &lt;1s instead of &lt;50ms</td>
+          </tr>
+          <tr>
+            <td><span class="nm">GC lag during a usage spike</span><div class="alt">migration loop falls behind</div></td>
+            <td>recompute backlog grows; some objects sit in a stale tier longer than ideal</td>
+            <td>Loop prioritizes by <code>tier_priority</code> + staleness so <b>hot/warm reconcile first</b>; cold/frozen lag is harmless. Recall reads <code>last_access</code>/<code>access_count</code> live, so ranking stays correct even when physical placement lags.</td>
+            <td class="choice"><b>None</b> — ranking is live; only physical placement is behind</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Thaw race</span><div class="alt">two recalls thaw the same frozen object</div></td>
+            <td>concurrent re-hydration of one <code>object_id</code></td>
+            <td>Thaw activity is <b>idempotent on <code>object_id</code></b> (upsert into Qdrant/pg, MERGE in graph). The second thaw is a no-op overwrite; both queries get the same re-hydrated answer.</td>
+            <td class="choice"><b>None</b> — one thaw, two happy readers</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Boundary thrash attempt</span><div class="alt">heat jitters at a tier edge</div></td>
+            <td>without protection an object would migrate every cycle</td>
+            <td>Hysteresis dead-band + <code>min_dwell_time</code> (§06.5) pin it until heat <b>durably</b> crosses. Migration count drops ~10×.</td>
+            <td class="choice"><b>None</b> — invisible; just less I/O</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Tier is a hint, not the truth</div>
+      <p>The reason this table is so calm is that <b>recall never depends on a memory being in the "right" tier</b>. Ranking reads the live heat inputs (<code>last_access</code>, <code>access_count</code>, <code>salience</code>) directly, and every store is reachable via a fallback path. The migration loop is an optimizer for <i>latency and cost</i>, not a gatekeeper for <i>correctness</i>. So when it lags, stalls, or thrashes, the worst outcome is a slower answer — and the durable source data underneath it all (§06.7) guarantees the answer still exists.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="05-read-path.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 05 · The read path</div>
+    </a>
+    <a class="next" href="07-scheduling-notification.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 07 · Scheduling &amp; notification</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">nothing deleted · memories <b>migrate</b> · slow to forget · instant to remember</div>
+    <div class="sig">MNEMO://OS · § 06 · THE TIERING ENGINE · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

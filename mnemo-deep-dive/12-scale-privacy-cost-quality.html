@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 12 · Scale · Privacy · Cost · Quality</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 12 · SCALE · PRIVACY · COST · QUALITY</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 12 · The Cross-Cutting Concerns</div>
+    <h1>Scale · Privacy<br><span class="l2">Cost · Quality</span></h1>
+    <div class="subline">// the four concerns that don't live in any one plane because they live in all of them — and the four that decide whether MNEMO is a project or a company.</div>
+    <p class="lede">Everything before this section described <b>how the machine thinks</b>. This section describes <b>how the machine survives contact with ten million users, a regulator, an invoice, and a skeptic asking "why did it say that?"</b> Scale, privacy, cost, and quality are not features you bolt on — they are properties of the whole architecture, and each one is load-bearing. A memory product that can't scale dies of its own success; one that leaks dies of a single headline; one whose unit economics invert dies quietly on a spreadsheet; one that can't prove its recall is right is never trusted enough to be used. Plane 11 (integrity &amp; identity) is the spine these four hang from: <b>never lose a memory, never lie about one, never expose one, never charge irrationally to keep one.</b></p>
+    <div class="planes-row">
+      <span class="plane-pill">P11 · Integrity &amp; identity</span>
+      <span class="plane-pill">cross-cutting · all planes</span>
+      <span class="plane-pill">§05 · Recall</span>
+      <span class="plane-pill">§07 · Feedback</span>
+      <span class="plane-pill">§09 · Observability</span>
+    </div>
+    <div class="law">
+      <div class="lab">The four cross-cutting invariants</div>
+      <code><span class="v">cost</span> <span class="o">∝</span> <span class="c">active_users × deltas</span> <span class="o">·</span> <span class="o">NOT</span> <span class="c">stored_memories</span></code>
+      <code><span class="o">∀ memory:</span> <span class="v">encrypted_at_rest</span> <span class="o">∧</span> <span class="v">never_hard_deleted</span> <span class="o">∧</span> <span class="v">deletable_on_request</span> <span class="o">∧</span> <span class="v">attributable</span></code>
+      <p>The first line is the economic miracle that makes the business possible: storage is cheap and grows forever, but you only pay to <i>think</i> about a user when they are active. The second is the trust contract: every memory is encrypted, soft-deleted internally but genuinely erasable on a real compliance request, and every recall can cite its source. Break either line and the company is gone — the first to bankruptcy, the second to a breach.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: SCALE ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">12.1</span>
+      <h2>Scale — the capacity model</h2>
+      <span class="sec-tag">stateless edge · per-user partitioning · embarrassingly parallel night</span>
+    </div>
+    <p class="sec-sub">MNEMO's scaling story is unusual because its three workloads have three completely different shapes. <b>Capture</b> is stateless at the edge — it scales horizontally to near-infinity. <b>Cognition</b> (recall + write) scales on <i>bus lag</i>, partitioned per user so no one user's storm touches another's. <b>Consolidation</b> (§08) is embarrassingly parallel — one tiny workflow per user, spread across 24 timezones. None of them scale with the total number of <i>stored</i> memories. That single fact is the whole ballgame.</p>
+
+    <p class="prose">Start from a concrete planning unit and work outward. Assume a mature deployment of <b>10M active users</b>, each averaging <b>~40 captures/day</b> (voice notes, app entries, integrations firing). That is the back-of-the-envelope that sizes every fleet below. The numbers are deliberately round — the point is the <i>shape</i> of the growth, not the third decimal.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--live)"><div class="v">10M</div><div class="l">active users (planning unit)</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">~40</div><div class="l">captures / active user / day</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">~4.6k/s</div><div class="l">steady-state bus writes (400M/day ÷ 86.4k)</div></div>
+      <div class="stat" style="--c:var(--hot)"><div class="v">~14k/s</div><div class="l">provisioned peak (3× steady, diurnal)</div></div>
+    </div>
+
+    <p class="codecap">Capacity model — worked numbers at 10M active users</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Quantity</th><th>Per active user</th><th>At 10M users</th><th>Scales with</th><th>Bottleneck / plane</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Captures ingested</span></td>
+            <td>~40 / day</td>
+            <td><b>400M / day</b> (~4.6k/s avg, ~14k/s peak)</td>
+            <td class="plane">active users</td>
+            <td class="why">stateless edge (§03) — add pods, scales flat</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Bus events on the wire</span></td>
+            <td>~3× captures (fan-out)</td>
+            <td><b>~1.2B / day</b></td>
+            <td class="plane">active users</td>
+            <td class="why">Kafka/Redpanda partitions by <code>user_id</code></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Cognition workers</span></td>
+            <td>—</td>
+            <td><b>scaled on bus lag</b>, not headcount</td>
+            <td class="plane">consumer lag</td>
+            <td class="why">HPA targets p95 lag &lt; 5s; autoscale on backlog</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Postgres rows (metadata)</span></td>
+            <td>~14.6k / year</td>
+            <td><b>~146B rows / year</b>, partitioned</td>
+            <td class="plane">cumulative</td>
+            <td class="why">monthly range partitions; cold partitions detached to R2</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Vectors indexed</span></td>
+            <td>~1 per durable memory</td>
+            <td><b>HOT slice only in RAM</b> (§06)</td>
+            <td class="plane">active corpus</td>
+            <td class="why">tiering keeps the live ANN index bounded; cold → object store</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Nightly consolidations</span></td>
+            <td>1 workflow / night</td>
+            <td><b>10M workflows / night</b></td>
+            <td class="plane">active users</td>
+            <td class="why">embarrassingly parallel; smeared over 24 tz (§08.9)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="prose">Read the <b>"scales with"</b> column carefully — it is the most important column in this entire document. Three rows scale with <b>active users</b> (a number you can forecast and provision against). Two scale <b>cumulatively</b> (Postgres rows, total vectors) — but both are handled by <i>tiering and partitioning</i>, never by holding everything hot. Only one row, cognition workers, scales on a <i>dynamic</i> signal (bus lag), which is exactly what lets the fleet breathe with the diurnal cycle instead of being sized for a peak it sees twice a day.</p>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">Partition strategy — one user, one shard, no neighbours</h3>
+    <p class="prose">Every stateful layer keys on <code>user_id</code>. The bus partitions by it, so all of one user's events land on one partition in order. Postgres uses <b>composite range+hash partitioning</b> (<code>user_id</code> hash × month range) so a single user's data is co-located and a single month's data is detachable. The vector index and graph are logically per-user namespaces. The payoff is <b>isolation</b>:</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">A</span>Noisy-neighbour immunity</h3>
+        <p class="tag">One user's burst can't starve another's recall.</p>
+        <ul>
+          <li>Per-<code>user_id</code> partition + per-tenant rate budget on the bus</li>
+          <li>A user who imports 50k notes saturates <i>their</i> partition, not the cluster</li>
+          <li>Cognition workers cap per-user concurrency; backlog drains fairly</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">B</span>Independent failure domains</h3>
+        <p class="tag">Blast radius is one user, or one shard, never the fleet.</p>
+        <ul>
+          <li>A corrupt corpus or a poison message is quarantined to its partition</li>
+          <li>Re-processing replays one user's log; no global stop-the-world</li>
+          <li>Shards rebalance without touching application logic</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">C</span>Linear, predictable cost</h3>
+        <p class="tag">Capacity planning is multiplication, not guesswork.</p>
+        <ul>
+          <li>Add 1M users → add a known slice of every fleet</li>
+          <li>No super-linear coordination overhead — users never interact</li>
+          <li>Regional sharding falls out for free (residency, §12.2)</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="diagram">
+      <svg viewBox="0 0 960 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three-shaped scaling">
+        <defs>
+          <marker id="s1" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+        </defs>
+
+        <!-- edge -->
+        <rect class="svg-box" x="24" y="110" width="160" height="80" rx="12" style="stroke:rgba(72,229,160,.55)"/>
+        <text class="svg-lbl" x="104" y="142" text-anchor="middle" font-size="12">EDGE · capture</text>
+        <text class="svg-sub" x="104" y="160" text-anchor="middle">stateless</text>
+        <text class="svg-sub" x="104" y="176" text-anchor="middle">scales horizontally → ∞</text>
+
+        <!-- bus -->
+        <rect class="svg-box" x="244" y="110" width="160" height="80" rx="12" style="stroke:rgba(55,196,245,.55)"/>
+        <text class="svg-lbl" x="324" y="142" text-anchor="middle" font-size="12">BUS</text>
+        <text class="svg-sub" x="324" y="160" text-anchor="middle">partition by user_id</text>
+        <text class="svg-sub" x="324" y="176" text-anchor="middle">~4.6k/s · ~14k/s peak</text>
+
+        <!-- cognition -->
+        <rect class="svg-box" x="464" y="80" width="170" height="140" rx="12" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="549" y="112" text-anchor="middle" font-size="12">COGNITION</text>
+        <text class="svg-sub" x="549" y="132" text-anchor="middle">workers autoscale</text>
+        <text class="svg-sub" x="549" y="148" text-anchor="middle">on bus LAG</text>
+        <text class="svg-sub" x="549" y="172" text-anchor="middle">per-user concurrency cap</text>
+        <text class="svg-sub" x="549" y="190" text-anchor="middle">→ noisy-neighbour proof</text>
+
+        <!-- night -->
+        <rect class="svg-box" x="700" y="80" width="236" height="60" rx="12" style="stroke:rgba(91,141,239,.55)"/>
+        <text class="svg-lbl" x="818" y="104" text-anchor="middle" font-size="12">NIGHT · consolidation</text>
+        <text class="svg-sub" x="818" y="124" text-anchor="middle">10M tiny workflows · 24 tz</text>
+
+        <rect class="svg-box" x="700" y="160" width="236" height="60" rx="12" style="stroke:rgba(95,110,123,.5)"/>
+        <text class="svg-lbl" x="818" y="184" text-anchor="middle" font-size="12">STORAGE · tiered</text>
+        <text class="svg-sub" x="818" y="204" text-anchor="middle">HOT in RAM · COLD → R2 · grows forever, cheaply</text>
+
+        <line x1="184" y1="150" x2="242" y2="150" stroke="#8595a3" stroke-width="1.5" marker-end="url(#s1)"/>
+        <line x1="404" y1="150" x2="462" y2="150" stroke="#8595a3" stroke-width="1.5" marker-end="url(#s1)"/>
+        <line x1="634" y1="120" x2="698" y2="110" stroke="#8595a3" stroke-width="1.5" marker-end="url(#s1)"/>
+        <line x1="634" y1="180" x2="698" y2="190" stroke="#8595a3" stroke-width="1.5" marker-end="url(#s1)"/>
+
+        <text x="104" y="44" fill="#48e5a0" font-size="10" text-anchor="middle">∝ active users</text>
+        <text x="324" y="44" fill="#37c4f5" font-size="10" text-anchor="middle">∝ active users</text>
+        <text x="549" y="44" fill="#ff9f1c" font-size="10" text-anchor="middle">∝ bus lag</text>
+        <text x="818" y="44" fill="#5b8def" font-size="10" text-anchor="middle">∝ active users / ∝ corpus (cheap)</text>
+      </svg>
+      <div class="dcap">FIG 12.1 — three workloads, three shapes: stateless edge (horizontal), lag-scaled cognition (elastic), parallel night + tiered storage (cheap-cumulative). None scales with hot-stored memory count.</div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">Cost grows with active users, not stored memories</div>
+      <p>This is the line worth tattooing on the wall. A user who has been with MNEMO for ten years and holds two million memories but happens to capture nothing this week costs <b>almost nothing</b> — their corpus sits cold in object storage at fractions of a cent per GB-month, their recall index pages out, their nightly job short-circuits on an empty delta. The expensive resources — model calls, hot RAM, worker CPU — are spent only on <i>active</i> attention. A SaaS where lifetime storage is a sunk near-zero cost and the marginal cost tracks marginal engagement is a SaaS that gets <b>cheaper per memory every year</b>. Most "store everything" products have the opposite curve, and it kills them.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: PRIVACY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">12.2</span>
+      <h2>Privacy &amp; security — the moat and the risk</h2>
+      <span class="sec-tag">envelope encryption · the vault tier · zero-retention · soft vs. real delete</span>
+    </div>
+    <p class="sec-sub">A memory product is the most intimate software a person can own — it holds the things they said when they thought no one was listening. That intimacy is the <b>moat</b> (no competitor can copy ten years of your private corpus) and the <b>existential risk</b> (one breach and the product is unsellable forever). Privacy is therefore not a compliance checkbox in MNEMO; it is the architecture's first constraint, designed in from the schema up.</p>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:26px 0 4px">Encryption design — per-user envelope keys under a KMS root</h3>
+    <p class="prose">Every user's data is encrypted at rest with a <b>per-user Data Encryption Key (DEK)</b>. That DEK never sits in plaintext on disk — it is itself encrypted ("wrapped") by a <b>KMS-held master key (KEK)</b> that the application never sees. To read a user's memory, a worker asks KMS to unwrap that one user's DEK, holds it in memory for the request, and discards it. This is standard envelope encryption, applied at <b>per-user granularity</b> so the blast radius of any single key compromise is exactly one user.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>KEK · master key</dt><dd>Lives only in the KMS/HSM, never exported. Rotatable on a schedule. Compromise requires breaking the KMS itself, not the database. The application has <i>permission to use</i> it, never <i>possession of</i> it.</dd></div>
+      <div class="drow"><dt>DEK · per-user key</dt><dd>One per user. Stored only in its <b>wrapped</b> form (<code>encrypt(KEK, DEK)</code>) alongside the user record. Unwrapped just-in-time, per request, held in process memory, never logged, never persisted in plaintext.</dd></div>
+      <div class="drow"><dt>ciphertext at rest</dt><dd>Every memory blob and embedding payload is <code>encrypt(DEK, plaintext)</code>. A raw database or object-store dump is useless without per-user KMS calls — a stolen disk yields nothing.</dd></div>
+      <div class="drow"><dt>crypto-shredding</dt><dd>Destroying a user's DEK renders <b>all</b> their ciphertext permanently unreadable in one operation — the mechanism behind real deletion (below) without scrubbing every replica.</dd></div>
+    </div>
+
+    <div class="diagram">
+      <svg viewBox="0 0 920 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Key hierarchy">
+        <defs><marker id="k1" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker></defs>
+
+        <rect class="svg-box" x="330" y="24" width="260" height="58" rx="12" style="stroke:rgba(255,86,48,.55)"/>
+        <text class="svg-lbl" x="460" y="48" text-anchor="middle" font-size="12">KEK — KMS / HSM master key</text>
+        <text class="svg-sub" x="460" y="66" text-anchor="middle">never exported · rotatable · app has use, not possession</text>
+
+        <rect class="svg-box" x="120" y="128" width="220" height="56" rx="12" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="230" y="151" text-anchor="middle" font-size="12">wrapped DEK · user A</text>
+        <text class="svg-sub" x="230" y="168" text-anchor="middle">encrypt(KEK, DEK_A) at rest</text>
+
+        <rect class="svg-box" x="580" y="128" width="220" height="56" rx="12" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="690" y="151" text-anchor="middle" font-size="12">wrapped DEK · user B</text>
+        <text class="svg-sub" x="690" y="168" text-anchor="middle">encrypt(KEK, DEK_B) at rest</text>
+
+        <rect class="svg-box" x="120" y="216" width="220" height="48" rx="12" style="stroke:rgba(55,196,245,.5)"/>
+        <text class="svg-lbl" x="230" y="238" text-anchor="middle" font-size="11">ciphertext A — memories + vectors</text>
+        <text class="svg-sub" x="230" y="254" text-anchor="middle">encrypt(DEK_A, …)</text>
+
+        <rect class="svg-box" x="580" y="216" width="220" height="48" rx="12" style="stroke:rgba(55,196,245,.5)"/>
+        <text class="svg-lbl" x="690" y="238" text-anchor="middle" font-size="11">ciphertext B — memories + vectors</text>
+        <text class="svg-sub" x="690" y="254" text-anchor="middle">encrypt(DEK_B, …)</text>
+
+        <line x1="400" y1="82" x2="260" y2="126" stroke="#8595a3" stroke-width="1.5" marker-end="url(#k1)"/>
+        <line x1="520" y1="82" x2="660" y2="126" stroke="#8595a3" stroke-width="1.5" marker-end="url(#k1)"/>
+        <line x1="230" y1="184" x2="230" y2="214" stroke="#8595a3" stroke-width="1.5" marker-end="url(#k1)"/>
+        <line x1="690" y1="184" x2="690" y2="214" stroke="#8595a3" stroke-width="1.5" marker-end="url(#k1)"/>
+
+        <text x="40" y="158" fill="#5f6e7b" font-size="9">unwrap</text>
+        <text x="40" y="170" fill="#5f6e7b" font-size="9">just-in-time</text>
+      </svg>
+      <div class="dcap">FIG 12.2 — envelope encryption at per-user granularity: one KMS root key wraps N per-user DEKs; each DEK encrypts that user's blobs and vectors. Blast radius of any single key = one user. Destroy a DEK → crypto-shred that user.</div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">The vault tier &amp; zero-retention model boundaries</h3>
+    <div class="grid two">
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">VAULT</span>The vault tier</h3>
+        <p class="tag">For the memories a user marks as sensitive — health, finances, relationships, secrets.</p>
+        <ul>
+          <li><b>Extra gate:</b> per-recall re-authentication (biometric / passphrase) before a vault memory can be surfaced</li>
+          <li><b>Never leaves the trust boundary:</b> vault content is processed only by <b>self-hosted open models</b> — never sent to any external provider, even a zero-retention one</li>
+          <li><b>Separate DEK</b> from the user's general corpus; can be shredded independently</li>
+          <li>Excluded from proactive nudges (§07) and from cross-memory summaries unless explicitly invoked</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">ZRA</span>Zero-retention agreements</h3>
+        <p class="tag">For everything that does call an external frontier model.</p>
+        <ul>
+          <li>Provider contracts mandate <b>zero data retention</b> and no-training-on-our-data clauses</li>
+          <li>Only the <i>minimum context</i> needed for the call is sent — never the whole corpus</li>
+          <li>A <b>private tier</b> on open self-hosted models is offered for users who refuse any external processing at all</li>
+          <li>Every external call is logged (without content) in the audit trail for §09 observability</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">The soft-delete vs. real-delete tension</h3>
+    <p class="prose">Plane 11's prime directive is <b>never hard-delete</b> — a wrong merge, a bad consolidation, a user's regret are all recoverable precisely because nothing is ever truly destroyed internally (§08.10). But the law (GDPR Art. 17, DPDP §12) grants a genuine <b>right to erasure</b>. These look contradictory; they are reconciled by <b>crypto-shredding</b> and a two-speed model:</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>soft delete (default)</dt><dd>A "deleted" memory is tombstoned — removed from recall, hidden from the user, retained on the log for recoverability and provenance. This is the everyday operation: undo, trash, "I didn't mean to save that".</dd></div>
+      <div class="drow"><dt>real delete (compliance)</dt><dd>A verified "erase my data" request triggers genuine erasure: tombstones are purged and, decisively, the user's <b>DEK is destroyed</b>, cryptographically shredding all remaining ciphertext across every replica and backup at once. Honoured within the statutory window, with a signed certificate of deletion.</dd></div>
+      <div class="drow"><dt>the dividing line</dt><dd>Internal operations are always soft (reversible). Only an explicit, authenticated, legally-scoped <i>user or regulator request</i> crosses into real deletion. The system never hard-deletes on its own initiative — but it always honours a real one.</dd></div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">Compliance — DPDP &amp; GDPR from day one</h3>
+    <p class="prose">Consent, export, residency, and erasure are not retrofits; they are columns in the schema and routes in the API from the first commit. Building them late means rebuilding the data model — so MNEMO builds them first.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Right / obligation</th><th>DPDP (India)</th><th>GDPR (EU)</th><th>MNEMO mechanism</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Consent</span><div class="alt">lawful basis to process</div></td>
+            <td class="plane">§6 · notice + consent</td>
+            <td class="plane">Art. 6/7 · explicit</td>
+            <td class="why">Granular, revocable consent ledger per data category; revocation halts processing &amp; nudges</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Data portability / export</span></td>
+            <td class="plane">§11 · access</td>
+            <td class="why">Art. 20</td>
+            <td class="why">One-click full export — memories, graph, embeddings — in open JSON, signed &amp; timestamped</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Right to erasure</span></td>
+            <td class="plane">§12 · erase</td>
+            <td class="why">Art. 17</td>
+            <td class="why">Crypto-shred via DEK destruction; certificate of deletion; honoured within statutory window</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Data residency</span></td>
+            <td class="plane">cross-border rules</td>
+            <td class="why">Ch. V transfers</td>
+            <td class="why">Regional sharding falls out of per-user partitioning (§12.1) — user pinned to a region, never replicated out</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Purpose limitation</span></td>
+            <td class="plane">§7 · limited use</td>
+            <td class="why">Art. 5(1)(b)</td>
+            <td class="why">Data used only for the user's own recall; never sold, never cross-user, never trained on (ZRA)</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Breach notification</span></td>
+            <td class="plane">§8 · to Board</td>
+            <td class="why">Art. 33/34 · 72h</td>
+            <td class="why">Audit trail + per-user key scoping makes breach impact precisely bounded &amp; reportable</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">Trust is the moat AND the risk — there is no second chance</div>
+      <p>Every other failure in this spec is recoverable. A scaling miss costs money; a cost overrun costs margin; a quality regression costs a few bad answers you can fix. <b>A privacy breach costs the company.</b> A person who learns that their most private thoughts leaked does not file a support ticket — they delete the app, tell everyone they know, and never trust a memory product again, yours or anyone's. The asymmetry is total: the upside of intimacy is a moat no competitor can cross, and the downside of one breach is extinction. So privacy in MNEMO is paranoid by design — per-user keys, vault isolation, zero-retention boundaries, crypto-shredding, day-one compliance — not because regulators demand it, but because <b>the product cannot exist without it.</b></p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: COST ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">12.3</span>
+      <h2>Cost control — the unit economics</h2>
+      <span class="sec-tag">cheap model on ingest · strong model only on recall · cache everything</span>
+    </div>
+    <p class="sec-sub">The architecture's scaling shape (§12.1) makes the business <i>possible</i>; the cost discipline makes it <i>profitable</i>. The central rule is a model-tier split: a <b>cheap, fast model on the high-volume ingest path</b> (40 calls/user/day) and the <b>strong, expensive model only on recall and the nightly batch</b> (a few calls/user/day, where quality is felt). Get that split right and the per-user cost lands in the low dollars per month; get it wrong and a single misplaced strong-model call on the ingest path multiplies your bill 40×.</p>
+
+    <p class="prose">Below is a per-active-user-per-month cost model at the §12.1 planning unit. Numbers are illustrative but proportionate — the goal is to show <b>which line items matter and what lever moves each one.</b> The headline target is a <b>fully-loaded COGS under ~$2.50 / active user / month</b>, against a subscription priced well above it.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Cost line</th><th>What drives it</th><th>~$/active user/mo</th><th>The lever</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Ingest STT (voice → text)</span></td>
+            <td>~40 captures/day, many voice</td>
+            <td class="pc">~$0.55</td>
+            <td class="why">on-device / open STT where possible; batch &amp; cache</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Ingest encode (cheap model)</span></td>
+            <td>1 cheap-model call / capture</td>
+            <td class="pc">~$0.35</td>
+            <td class="why"><b>cheap model on the hot path</b> — never the frontier model here</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Embeddings</span></td>
+            <td>1 embedding / durable memory</td>
+            <td class="pc">~$0.10</td>
+            <td class="why"><b>cache embeddings · never re-embed unchanged text</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Storage (tiered)</span></td>
+            <td>cumulative corpus, mostly cold</td>
+            <td class="pc">~$0.08</td>
+            <td class="why">HOT in RAM tiny; COLD → R2 cheap egress; grows slowly</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Recall (strong model)</span></td>
+            <td>~a few recall queries/day</td>
+            <td class="pc">~$0.70</td>
+            <td class="why"><b>strong model only here</b>, where quality is felt; cache hot answers</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Nightly consolidation (batch)</span></td>
+            <td>1 workflow/night, batch tier</td>
+            <td class="pc">~$0.45</td>
+            <td class="why"><b>batch tier −50%</b>; cost ∝ deltas, off-peak GPU spot</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Infra / overhead</span></td>
+            <td>bus, DB, workers, observability</td>
+            <td class="pc">~$0.25</td>
+            <td class="why">autoscale on lag; reserved capacity for steady-state floor</td>
+          </tr>
+          <tr>
+            <td style="font-weight:700">Fully-loaded COGS</td>
+            <td>—</td>
+            <td class="pc" style="font-weight:700">~$2.48</td>
+            <td class="why">target under $2.50 → healthy margin at a normal subscription</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--live)"><div class="v">&lt; $2.50</div><div class="l">target COGS / active user / month</div></div>
+      <div class="stat" style="--c:var(--hot)"><div class="v">40×</div><div class="l">ingest call volume vs. recall — why cheap-model split matters</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">−50%</div><div class="l">batch tier discount on nightly consolidation</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">0</div><div class="l">re-embeds of unchanged text — caching is absolute</div></div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">The five levers, and the telemetry that proves them</h3>
+    <div class="grid three">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">L1</span>Tier the models</h3>
+        <p class="tag">Cheap on ingest, strong on recall.</p>
+        <ul>
+          <li>The single biggest lever — ingest is 40× the volume of recall</li>
+          <li>Frontier quality is spent only where the user actually feels it</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">L2</span>Cache &amp; never recompute</h3>
+        <p class="tag">Embeddings and hot answers are cached hard.</p>
+        <ul>
+          <li>Re-embed only when the underlying text actually changes (§08 J3)</li>
+          <li>Repeated recalls hit a cache, not the strong model</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">L3</span>Batch the night</h3>
+        <p class="tag">Consolidation on the −50% batch tier, off-peak.</p>
+        <ul>
+          <li>Spot GPU at the cheapest hours; latency-tolerant by design</li>
+          <li>Cost scales with deltas, not corpus (§08.9)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">L4</span>Cheap storage egress</h3>
+        <p class="tag">Cold corpus → R2-class object store.</p>
+        <ul>
+          <li>Zero / near-zero egress fees vs. classic cloud blob</li>
+          <li>Lifetime storage becomes a rounding error</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">L5</span>Budget caps + per-user telemetry</h3>
+        <p class="tag">LiteLLM budget caps and cost-per-user dashboards.</p>
+        <ul>
+          <li>Hard per-user / per-route spend ceilings — runaway loops can't bankrupt you</li>
+          <li>Per-user cost telemetry → <b>unit economics you can actually see</b>, per cohort</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">→</span>The discipline</h3>
+        <p class="tag">Every model call routes through LiteLLM.</p>
+        <ul>
+          <li>One choke point logs cost, enforces caps, picks the tier</li>
+          <li>A new model is a config change, not a code change</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">The cardinal sin: a strong-model call on the ingest path</div>
+      <p>The whole unit-economics model rests on one discipline. Ingest fires ~40× a day per user; recall fires a handful. Put the frontier model on ingest "just to get better structure" and you have multiplied your single largest line item by an order of magnitude — turning a $2.50 user into a $25 user and inverting the margin. The cheap model on ingest is <i>good enough</i> precisely because the night (§08) cleans up after it on the batch tier, and recall (§05) applies the strong model where quality is felt. <b>Spend frontier dollars only where the user is waiting and watching.</b></p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: QUALITY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">12.4</span>
+      <h2>Quality &amp; evals — the harness</h2>
+      <span class="sec-tag">golden sets · LLM-as-judge · confidence calibration · trace every hop</span>
+    </div>
+    <p class="sec-sub">A memory system is only as valuable as its recall is <b>trustworthy</b>. The failure mode that kills trust isn't being slow or being silent — it is being <i>confidently wrong</i>: surfacing a hallucinated memory, or pushing a nudge that lands as noise. Quality at MNEMO is therefore an engineered, measured property, gated on every change, not a vibe. The harness has four parts: golden sets, an LLM judge, confidence calibration, and end-to-end tracing.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">G</span>Golden recall sets, per user-type</h3>
+        <p class="tag">Frozen query→expected-memory pairs that must always pass.</p>
+        <ul>
+          <li>One golden set per <b>user archetype</b> (founder, student, clinician, journaler…)</li>
+          <li>Every change to encode, index, or recall <b>regression-tests against all sets in CI</b></li>
+          <li>A drop in recall@k on any set <b>blocks the merge</b> — quality can't silently rot</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">J</span>LLM-as-judge for faithfulness</h3>
+        <p class="tag">A strong model scores whether the answer is grounded in retrieved memory.</p>
+        <ul>
+          <li>For each recall: was the answer <b>supported by the cited memories</b>, or invented?</li>
+          <li>Catches the worst failure — a fluent, confident hallucination</li>
+          <li>Judge prompts are versioned &amp; themselves spot-checked against human labels</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">C</span>Confidence calibration</h3>
+        <p class="tag">The §05 confidence score must mean what it says.</p>
+        <ul>
+          <li>Plot a <b>reliability curve</b>: of answers stated at 0.8 confidence, are ~80% correct?</li>
+          <li>Measure <b>Expected Calibration Error</b>; recalibrate when it drifts</li>
+          <li>An honest "I'm not sure" depends entirely on a calibrated score (ties to §05)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">T</span>Langfuse traces every hop</h3>
+        <p class="tag">Every agent step, retrieval, and model call is traced end-to-end.</p>
+        <ul>
+          <li>Answers the only question that matters in debugging: <b>"why did it say that?"</b></li>
+          <li>One trace shows the query, the retrieved set, the rerank, the judge, the answer</li>
+          <li>Feeds §09 observability; turns a vague complaint into a reproducible bug</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 style="font-family:var(--disp);font-weight:700;font-size:1.2rem;margin:30px 0 4px">The metrics, with targets</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Metric</th><th>What it measures</th><th>Target</th><th>Gate / source</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Recall@k</span><div class="alt">k = 5</div></td>
+            <td>Did the right memory appear in the top-k for a golden query?</td>
+            <td class="pc">&ge; 0.92</td>
+            <td class="why">golden sets · blocks merge on regression</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Answer faithfulness</span></td>
+            <td>Was the answer grounded in cited memories (not invented)?</td>
+            <td class="pc">&ge; 0.97</td>
+            <td class="why">LLM-as-judge · nightly eval run</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Confidence calibration error</span><div class="alt">ECE</div></td>
+            <td>Gap between stated confidence and actual correctness</td>
+            <td class="pc">&le; 0.05</td>
+            <td class="why">reliability curve · recalibrate on drift (§05)</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Hallucination rate</span></td>
+            <td>Answers asserting a memory that does not exist</td>
+            <td class="pc">&le; 0.5%</td>
+            <td class="why">LLM-judge + abstain-on-low-confidence</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Notification usefulness rate</span></td>
+            <td>Did a proactive nudge land as helpful (acted/kept) vs. dismissed?</td>
+            <td class="pc">&ge; 70%</td>
+            <td class="why">§07 feedback loop · the real metric</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Abstention precision</span></td>
+            <td>When it says "I'm not sure", is it genuinely the uncertain case?</td>
+            <td class="pc">&ge; 0.90</td>
+            <td class="why">calibration + judge · honesty over coverage</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The real metric: did the proactive notification land usefully?</div>
+      <p>Recall@k and faithfulness are necessary, but they are <i>proxy</i> metrics — they measure the machine, not the experience. The metric that actually decides whether MNEMO is a beloved product or an uninstalled one is brutally simple: <b>when the system spoke unprompted, was the user glad it did?</b> A 0.97 faithfulness score is worthless if the nudges are well-grounded but unwanted. So every proactive notification (§07) closes a feedback loop — acted-on, kept, or dismissed — and that <b>usefulness rate</b> is the north-star quality signal. It feeds directly back into the §07 scheduling thresholds and the §08 J6 insight-mining scores: nudges that land raise the bar's reward, nudges that miss raise the bar's cost. The system literally learns, per user, what "useful" means to <i>them</i>. Tie it together: §05 gives an honest confidence, §07 closes the usefulness loop, §09 makes every hop traceable — quality is the emergent property of all three working.</p>
+    </div>
+
+    <p class="prose">One discipline binds the harness together: <b>nothing ships without passing the golden sets.</b> A change to the encoder, a new embedding model, a reranker tweak, a prompt edit — each runs the full regression suite in CI, scored by the judge, checked for calibration drift, and diffed against the previous baseline. A regression on any archetype's recall is a red build. This is what lets MNEMO iterate fast on a system whose failures are subtle and whose corpus is irreplaceable: the harness catches the silent rot that a human reviewer never would.</p>
+  </section>
+
+  <!-- ===================== CLOSING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">12.5</span>
+      <h2>Why these four make it a company</h2>
+      <span class="sec-tag">scale survives success · privacy is the moat · cost is the margin · quality is the trust</span>
+    </div>
+    <p class="sec-sub">A clever memory architecture is a <i>project</i>. A clever memory architecture that scales to ten million users, never leaks, costs less than it charges, and can prove its recall is right is a <i>company</i>. These four concerns are exactly the gap between the two.</p>
+
+    <div class="callout">
+      <div class="lab">The moat is trust + the accumulated corpus + recall quality</div>
+      <p>Pull the four threads together. <b>Scale</b> means success doesn't kill you — cost grows with active users, not with the forever-growing pile of memories, so the curve bends the right way. <b>Privacy</b> is the deepest moat in software: a competitor can copy the architecture in a quarter, but they can never copy ten years of a user's private corpus, and one breach forfeits the right to hold it — so paranoia is the strategy. <b>Cost</b> is the margin: the cheap-model split and relentless caching turn a model-heavy product into a profitable one. <b>Quality</b> is the trust that lets the user pour their life in: a calibrated confidence, a grounded answer, a nudge that lands. The defensibility is the compound of all four — <b>accumulated private corpus you can't take elsewhere, plus recall quality that earns the right to hold it, plus the trust that one breach would end.</b> Each year a user stays, the moat gets a year deeper and the marginal cost gets a little cheaper. That is the flywheel, and it is why these four cross-cutting concerns — not any single plane — are what turn MNEMO from an elegant idea into a company worth building.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="11-memory-object.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 11 · The memory object</div>
+    </a>
+    <a class="next" href="13-build-sequence.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 13 · Build sequence</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">scale survives success · privacy is the moat · cost is the margin · <b>quality is the trust</b></div>
+    <div class="sig">MNEMO://OS · § 12 · SCALE · PRIVACY · COST · QUALITY · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

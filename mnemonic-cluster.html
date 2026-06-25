@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>The Mnemonic Cluster — Brain as a Database Cluster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --void:#080b0f;
+    --void2:#0b1016;
+    --panel:#10171f;
+    --panel2:#141d27;
+    --line:rgba(180,210,235,.09);
+    --line2:rgba(180,210,235,.16);
+    --ink:#e9f0f6;
+    --muted:#8595a3;
+    --muted2:#5f6e7b;
+
+    --hot:#ff5630;     /* L1 / interrupts */
+    --warm:#ff9f1c;    /* hot store */
+    --amber:#ffc94d;
+    --live:#48e5a0;    /* active / working */
+    --cool:#37c4f5;    /* indexes / read */
+    --cold:#5b8def;    /* cold store */
+    --frozen:#9aa6e8;  /* deep archive */
+    --accent:#ff6a3d;
+
+    --mono:'JetBrains Mono',ui-monospace,monospace;
+    --disp:'Bricolage Grotesque',sans-serif;
+    --body:'Hanken Grotesk',sans-serif;
+  }
+
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--void);
+    color:var(--ink);
+    font-family:var(--body);
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+    position:relative;
+  }
+  /* blueprint grid + atmosphere */
+  body::before{
+    content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background-image:
+      linear-gradient(var(--line) 1px,transparent 1px),
+      linear-gradient(90deg,var(--line) 1px,transparent 1px);
+    background-size:46px 46px;
+    mask-image:radial-gradient(ellipse 120% 90% at 50% 0%,#000 30%,transparent 78%);
+    opacity:.55;
+  }
+  body::after{
+    content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:
+      radial-gradient(900px 520px at 78% -8%,rgba(255,106,61,.16),transparent 60%),
+      radial-gradient(760px 600px at 8% 12%,rgba(55,196,245,.10),transparent 60%),
+      radial-gradient(1000px 700px at 50% 120%,rgba(91,141,239,.10),transparent 60%);
+  }
+  .wrap{position:relative;z-index:1;max-width:1180px;margin:0 auto;padding:0 26px}
+
+  /* ---------- HERO ---------- */
+  header{padding:84px 0 30px}
+  .eyebrow{
+    font-family:var(--mono);font-size:12px;letter-spacing:.32em;text-transform:uppercase;
+    color:var(--accent);display:flex;align-items:center;gap:12px;margin-bottom:26px;
+  }
+  .eyebrow::before{content:"";width:34px;height:1px;background:var(--accent)}
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--live);box-shadow:0 0 12px var(--live);animation:pulse 2.4s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.28}}
+
+  h1{
+    font-family:var(--disp);font-weight:800;font-size:clamp(2.8rem,8vw,6.2rem);
+    line-height:.94;letter-spacing:-.03em;margin-bottom:8px;
+  }
+  h1 .l2{display:block;color:transparent;-webkit-text-stroke:1.4px var(--muted);}
+  .subline{font-family:var(--mono);font-size:13px;color:var(--muted);letter-spacing:.06em;margin-bottom:30px}
+  .lede{max-width:660px;font-size:1.12rem;color:#c4d0db;margin-bottom:34px}
+  .lede b{color:var(--ink);font-weight:600}
+
+  .law{
+    border:1px solid var(--line2);border-left:3px solid var(--accent);
+    background:linear-gradient(100deg,rgba(255,106,61,.07),rgba(255,106,61,0) 70%);
+    border-radius:12px;padding:20px 22px;max-width:720px;
+  }
+  .law .lab{font-family:var(--mono);font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:var(--accent);margin-bottom:12px}
+  .law code{
+    font-family:var(--mono);font-size:clamp(.95rem,2.4vw,1.35rem);color:var(--ink);
+    display:block;letter-spacing:.01em;
+  }
+  .law code .v{color:var(--live)} .law code .o{color:var(--muted)} .law code .h{color:var(--warm)}
+  .law p{font-size:.92rem;color:var(--muted);margin-top:12px}
+
+  /* ---------- SPECTRUM ---------- */
+  .spectrum{margin:56px 0 30px}
+  .spectrum .bar{
+    height:54px;border-radius:10px;overflow:hidden;display:flex;border:1px solid var(--line2);
+  }
+  .spectrum .seg{flex:1;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:#0a0d11;font-weight:700;position:relative}
+  .s1{background:linear-gradient(180deg,#ff7a52,var(--hot))}
+  .s2{background:linear-gradient(180deg,#ffb24d,var(--warm))}
+  .s3{background:linear-gradient(180deg,#7fdcff,var(--cool))}
+  .s4{background:linear-gradient(180deg,#7ba3f5,var(--cold))}
+  .s5{background:linear-gradient(180deg,#c2cbf2,var(--frozen))}
+  .spectrum .ticks{display:flex;margin-top:10px}
+  .spectrum .ticks span{flex:1;text-align:center;font-family:var(--mono);font-size:10.5px;color:var(--muted2);letter-spacing:.04em}
+  .spectrum .cap{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:10px;letter-spacing:.1em}
+
+  /* ---------- PLANE ---------- */
+  .plane{padding:46px 0 8px;border-top:1px solid var(--line);margin-top:34px}
+  .plane-head{display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;margin-bottom:8px}
+  .plane-code{font-family:var(--mono);font-size:13px;color:var(--accent);font-weight:700;letter-spacing:.1em}
+  .plane-head h2{font-family:var(--disp);font-weight:700;font-size:clamp(1.5rem,3.6vw,2.2rem);letter-spacing:-.02em}
+  .plane-db{font-family:var(--mono);font-size:11.5px;color:var(--muted2);letter-spacing:.06em}
+  .plane-sub{color:var(--muted);max-width:680px;font-size:.96rem;margin-bottom:26px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:16px}
+
+  /* ---------- CARD ---------- */
+  .card{
+    background:linear-gradient(180deg,var(--panel),var(--void2));
+    border:1px solid var(--line);border-radius:14px;padding:20px 20px 18px;
+    position:relative;overflow:hidden;
+    opacity:0;transform:translateY(18px);
+    transition:transform .6s cubic-bezier(.2,.7,.2,1),opacity .6s,border-color .35s;
+  }
+  .card.in{opacity:1;transform:none}
+  .card:hover{border-color:var(--line2)}
+  .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c,var(--muted));opacity:.9}
+  .card::after{content:"";position:absolute;right:-40px;top:-40px;width:120px;height:120px;border-radius:50%;background:var(--c,var(--muted));opacity:.06;filter:blur(8px)}
+
+  .card .top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:4px}
+  .card h3{font-family:var(--disp);font-weight:600;font-size:1.12rem;letter-spacing:-.01em;line-height:1.15}
+  .chip-temp{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--c,var(--muted));border:1px solid color-mix(in srgb,var(--c,#888) 40%,transparent);padding:3px 7px;border-radius:20px;white-space:nowrap;flex:none}
+  .tagline{color:var(--muted);font-size:.9rem;margin:6px 0 14px;min-height:34px}
+
+  .meta{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-family:var(--mono);font-size:11px;border-top:1px solid var(--line);padding-top:12px}
+  .meta dt{color:var(--muted2);letter-spacing:.06em}
+  .meta dd{color:#bcc8d3;text-align:right}
+  .meta dd.lat{color:var(--c,var(--ink))}
+
+  .examples{margin-top:13px;display:flex;flex-wrap:wrap;gap:6px}
+  .ex{font-size:11px;background:rgba(255,255,255,.035);border:1px solid var(--line);color:var(--muted);padding:3px 9px;border-radius:6px;font-family:var(--mono)}
+
+  .spec-tag{
+    position:absolute;top:14px;right:14px;display:none;
+  }
+  .card[data-spec="1"] .chip-temp{display:none}
+  .card[data-spec="1"] .spec-flag{
+    display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+    color:#0a0d11;background:var(--live);padding:3px 8px;border-radius:20px;font-weight:700;flex:none;
+  }
+  .spec-flag{display:none}
+
+  /* ---------- LEGEND / CLOSER ---------- */
+  .closer{margin:70px 0 30px;border:1px solid var(--line2);border-radius:16px;padding:34px;background:linear-gradient(160deg,var(--panel2),var(--void2))}
+  .closer h2{font-family:var(--disp);font-weight:700;font-size:1.6rem;margin-bottom:8px}
+  .closer p{color:var(--muted);max-width:760px;margin-bottom:22px}
+  .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+  .rule{border:1px solid var(--line);border-radius:10px;padding:16px;background:rgba(255,255,255,.02)}
+  .rule .k{font-family:var(--mono);font-size:11px;color:var(--accent);letter-spacing:.1em;margin-bottom:6px}
+  .rule .t{font-size:.92rem;color:#c4d0db}
+
+  footer{padding:50px 0 70px;text-align:center;border-top:1px solid var(--line);margin-top:50px}
+  footer .law-mini{font-family:var(--mono);font-size:13px;color:var(--muted)}
+  footer .law-mini b{color:var(--accent)}
+  footer .sig{font-family:var(--mono);font-size:11px;color:var(--muted2);margin-top:14px;letter-spacing:.14em}
+
+  @media(max-width:560px){
+    header{padding:56px 0 20px}
+    .spectrum .seg{font-size:9px;letter-spacing:.06em}
+    .closer{padding:24px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HERO -->
+  <header>
+    <div class="eyebrow"><span class="dot"></span> System Architecture · spec v1.0 · cerebrum.cluster</div>
+    <h1>The Mnemonic<br><span class="l2">Cluster</span></h1>
+    <div class="subline">// brain modeled as a distributed, tiered, self-managing database cluster</div>
+    <p class="lede">A brain that <b>knows everything</b> can't keep everything equally close. The trick isn't infinite storage — it's <b>intelligent tiering</b>: hot facts answer instantly, ancient ones take a moment to thaw, and time-bound events fire exactly when they're due. Below is the full cluster — every plane, store, index, scheduler and background job.</p>
+    <div class="law">
+      <div class="lab">The Recall Latency Law</div>
+      <code>recall_latency <span class="o">∝</span> <span class="o">1 /</span> ( <span class="v">recency</span> <span class="o">×</span> <span class="v">frequency</span> <span class="o">×</span> <span class="h">salience</span> )</code>
+      <p>The more recently and often a memory is touched — and the more emotionally or temporally <em>salient</em> it is — the faster it returns. Neglect a memory and it sinks tier by tier toward the cold archive.</p>
+    </div>
+  </header>
+
+  <!-- SPECTRUM -->
+  <section class="spectrum">
+    <div class="cap"><span>◀ INSTANT RECALL</span><span>SLOW THAW ▶</span></div>
+    <div class="bar">
+      <div class="seg s1">HOT</div>
+      <div class="seg s2">WARM</div>
+      <div class="seg s3">COOL</div>
+      <div class="seg s4">COLD</div>
+      <div class="seg s5">FROZEN</div>
+    </div>
+    <div class="ticks">
+      <span>~10–50ms<br>in use now</span>
+      <span>&lt;1s<br>daily facts</span>
+      <span>1–3s<br>occasional</span>
+      <span>seconds+<br>rare, needs cue</span>
+      <span>min → never<br>reindex required</span>
+    </div>
+  </section>
+
+  <main id="cluster"></main>
+
+  <!-- CLOSER -->
+  <section class="closer">
+    <h2>Operating principles</h2>
+    <p>Six invariants keep the cluster fast without losing anything. Together they answer your spec: instant recall for the active, slow thaw for the forgotten, and a clock that never misses a birthday or a meeting.</p>
+    <div class="rules">
+      <div class="rule"><div class="k">TIER BY HEAT</div><div class="t">Every memory carries an access counter. Hits promote it toward hot tiers; silence demotes it toward frozen.</div></div>
+      <div class="rule"><div class="k">NEVER DELETE</div><div class="t">Forgetting is demotion + decayed indexes, not erasure. With the right cue, frozen data can still thaw.</div></div>
+      <div class="rule"><div class="k">TIME IS A TRIGGER</div><div class="t">The scheduler turns dates into events: recurring crons for birthdays, decaying timers for deadlines.</div></div>
+      <div class="rule"><div class="k">URGENCY PREEMPTS</div><div class="t">The interrupt handler can pause everything. Salience routes attention before logic even runs.</div></div>
+      <div class="rule"><div class="k">CONSOLIDATE OFFLINE</div><div class="t">Sleep runs the batch jobs — compaction, replication, defrag — that the waking cluster can't afford.</div></div>
+      <div class="rule"><div class="k">RECALL IS A REWRITE</div><div class="t">Every read reconstructs and re-saves the memory, slightly altered. Reads are lossy writes.</div></div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="law-mini">remembered fast · forgotten slow · <b>nothing truly lost</b></div>
+    <div class="sig">CEREBRUM://CLUSTER · 12 PLANES · 58 NODES · STATUS: ONLINE</div>
+  </footer>
+
+</div>
+
+<script>
+/* ---------- DATA: the full cluster ---------- */
+const T = { hot:'--hot', warm:'--warm', amber:'--amber', live:'--live', cool:'--cool', cold:'--cold', frozen:'--frozen', neutral:'--muted' };
+
+const planes = [
+  {
+    code:'PLANE 00', title:'Ingestion', db:'write path · WAL · ETL · admission control',
+    sub:'Raw experience streams in faster than it can be stored. This plane buffers, filters and encodes it before anything is committed.',
+    cards:[
+      {n:'Sensory Register', t:'Sub-second buffer holding raw sights & sounds before they fade.', db:'ring buffer / WAL', lat:'~200ms', pol:'volatile', temp:'hot', ex:['iconic memory','echoic memory']},
+      {n:'Attention Gate', t:'Admission control — decides which signals are worth writing at all.', db:'rate limiter / filter', lat:'realtime', pol:'drop-on-overflow', temp:'hot', ex:['the cocktail-party effect','filtering noise']},
+      {n:'Perception Encoder', t:'Turns raw signal into structured, storable memory objects.', db:'ETL pipeline', lat:'realtime', pol:'transform', temp:'warm', ex:['meaning extraction','chunking']},
+      {n:'Rehearsal Buffer', t:'Loops an item to keep it alive long enough to persist.', db:'keep-alive loop', lat:'seconds', pol:'refresh-TTL', temp:'live', ex:['repeating a phone number','cramming']},
+    ]
+  },
+  {
+    code:'PLANE 01', title:'Working Set', db:'L1/L2 cache · in-memory · session store',
+    sub:'The tiny, blazing-fast tier holding whatever you are thinking about right now. Minuscule capacity, brutal eviction.',
+    cards:[
+      {n:'L1 · Working Memory', t:'The 4–7 things active in your mind this instant.', db:'CPU registers / L1', lat:'~10ms', pol:'volatile · ~7 slots', temp:'hot', ex:['holding a thought','mental juggling']},
+      {n:'L2 · Short-Term Buffer', t:'Recent context from the last few minutes.', db:'L2 cache / Redis', lat:'~50ms', pol:'LRU · minutes', temp:'warm', ex:['what was just said','where you set keys']},
+      {n:'Context Cache', t:'The current situation, priming everything related to it.', db:'session cache', lat:'<100ms', pol:'context-scoped', temp:'live', ex:['being "in the zone"','room-based recall']},
+      {n:'Scratchpad', t:'Workspace for actively manipulating data in the head.', db:'scratch register', lat:'~20ms', pol:'volatile', temp:'live', ex:['mental arithmetic','planning a sentence']},
+    ]
+  },
+  {
+    code:'PLANE 02', title:'Storage Tiers', db:'hot SSD → object store → cold archive → tape',
+    sub:'Long-term memory split by temperature. Items migrate down as they go untouched and back up when re-accessed — this is the heart of your spec.',
+    cards:[
+      {n:'Hot Store', t:'Daily-use facts that must answer instantly.', db:'in-memory / NVMe', lat:'<1s', pol:'pinned · high-freq', temp:'warm', ex:['your name','home address','your job']},
+      {n:'Warm Store', t:'Known but not daily — a beat of delay to surface.', db:'SSD', lat:'1–3s', pol:'LRU promote/demote', temp:'amber', ex:['a coworker’s spouse','last year’s trip']},
+      {n:'Cold Store', t:'Rarely touched; needs a cue and a moment to load.', db:'object store / Glacier', lat:'seconds+', pol:'demoted · cue-gated', temp:'cold', ex:['a childhood teacher','an old PIN'], spec:true},
+      {n:'Frozen / Deep Archive', t:'Near-forgotten. Recall needs strong cues or reindexing.', db:'cold tape backup', lat:'minutes → never', pol:'index-decayed', temp:'frozen', ex:['a language you stopped using','toddler memories'], spec:true},
+      {n:'Tombstone Yard', t:'“Forgotten” items — gone from the index but residue remains.', db:'soft deletes', lat:'cue-only', pol:'tombstoned', temp:'frozen', ex:['tip-of-the-tongue','déjà vu']},
+    ]
+  },
+  {
+    code:'PLANE 03', title:'Memory-Type Stores', db:'specialized schemas / typed tables',
+    sub:'Different kinds of memory live in different stores with different shapes, durability and recall behavior.',
+    cards:[
+      {n:'Episodic Store', t:'Time-stamped events — your autobiography.', db:'time-series / event log', lat:'varies', pol:'append-only', temp:'cool', ex:['your wedding','first day at work']},
+      {n:'Semantic Store', t:'Facts & concepts detached from when you learned them.', db:'knowledge base', lat:'fast', pol:'durable', temp:'cool', ex:['Paris is in France','water is H₂O']},
+      {n:'Procedural Store', t:'Skills compiled into fast, wordless routines.', db:'stored procedures / binaries', lat:'instant', pol:'immutable-ish', temp:'live', ex:['riding a bike','touch typing']},
+      {n:'Emotional Store', t:'Affective tags bolted onto other memories.', db:'sidecar metadata', lat:'instant', pol:'sticky', temp:'hot', ex:['a song that hurts','comfort smells']},
+      {n:'Prospective Store', t:'Intentions and future to-dos waiting to fire.', db:'scheduled jobs', lat:'trigger-based', pol:'fire-on-context', temp:'amber', ex:['“buy milk later”','“call mom tonight”']},
+      {n:'Sensory Libraries', t:'Specialized stores for faces, voices, smells, tastes.', db:'BLOB / perceptual store', lat:'instant', pol:'pattern-indexed', temp:'cool', ex:['recognizing a face','a familiar voice']},
+      {n:'Language Store', t:'Lexicon & grammar — one schema per language.', db:'multi-schema dictionary', lat:'fast', pol:'durable', temp:'cool', ex:['vocabulary','grammar rules']},
+      {n:'Motor / Muscle Store', t:'Body-level routines below conscious access.', db:'firmware', lat:'reflex', pol:'baked-in', temp:'live', ex:['catching a ball','balance']},
+    ]
+  },
+  {
+    code:'PLANE 04', title:'Index Layer', db:'B-tree · R-tree · vector · graph · fuzzy',
+    sub:'You never scan all of memory — you query it. Many indexes give many doorways into the same data, which is why a smell can summon a decade.',
+    cards:[
+      {n:'Associative Index', t:'Cue → memory. One thing pulls the next.', db:'inverted index', lat:'fast', pol:'co-activation', temp:'cool', ex:['smell → childhood','song → person']},
+      {n:'Temporal Index', t:'Lookup by date & time — powers anniversaries.', db:'B-tree on timestamp', lat:'fast', pol:'date-keyed', temp:'amber', ex:['birthdays','“5 years ago today”'], spec:true},
+      {n:'Spatial Index', t:'Where things are; navigation & layout.', db:'R-tree / geospatial', lat:'fast', pol:'map-keyed', temp:'cool', ex:['route home','where you parked']},
+      {n:'Semantic Index', t:'Lookup by meaning & similarity, not exact words.', db:'vector / embedding index', lat:'fast', pol:'nearest-neighbor', temp:'cool', ex:['“that thing like X”','synonyms']},
+      {n:'Phonetic / Tip-of-Tongue', t:'Partial, fuzzy recall by sound or shape.', db:'trigram / fuzzy index', lat:'slow-retry', pol:'approximate', temp:'frozen', ex:['“starts with a B…”','almost-remembering']},
+      {n:'Knowledge Graph', t:'Entities and the relationships between them.', db:'graph DB', lat:'traversal', pol:'edge-weighted', temp:'cool', ex:['how concepts connect','six degrees']},
+      {n:'Social Graph', t:'People, bonds, and who-knows-whom.', db:'graph DB', lat:'fast', pol:'edge-weighted', temp:'warm', ex:['family tree','your network']},
+      {n:'Provenance Index', t:'Where & from whom you learned something.', db:'source/lineage table', lat:'often-lossy', pol:'metadata', temp:'frozen', ex:['“who told me this?”','source amnesia']},
+    ]
+  },
+  {
+    code:'PLANE 05', title:'Temporal & Scheduling Engine', db:'cron · delay queue · TTL timers · system clock',
+    sub:'The part of the brain that lives on a clock — turning dates into reminders and deadlines into rising urgency. This is the other half of your spec.',
+    cards:[
+      {n:'Circadian Clock', t:'Master rhythm: time-of-day, energy, sleep pressure.', db:'system clock', lat:'ambient', pol:'oscillator', temp:'amber', ex:['waking before the alarm','afternoon dip']},
+      {n:'Recurrence Scheduler', t:'Fires repeating events on a calendar rule.', db:'cron jobs', lat:'date-trigger', pol:'recurring', temp:'amber', ex:['birthdays','anniversaries','rent day'], spec:true},
+      {n:'Reminder Priority Queue', t:'Time-bound tasks that surface as their moment nears.', db:'delay queue', lat:'escalating', pol:'priority + ETA', temp:'hot', ex:['“meeting in 30 min”','pizza in the oven'], spec:true},
+      {n:'Deadline Decay Timers', t:'Urgency rises and recall sharpens as a deadline approaches.', db:'TTL countdown', lat:'ramps up', pol:'time-weighted', temp:'hot', ex:['T-minus countdown','last-minute focus'], spec:true},
+      {n:'Prospective Trigger Daemon', t:'Watches for the right time OR place to fire an intention.', db:'event listener', lat:'context-fire', pol:'arm-until-done', temp:'amber', ex:['remember at the store','tell them when you see them']},
+    ]
+  },
+  {
+    code:'PLANE 06', title:'Priority & Urgency Engine', db:'scheduler · IRQ · QoS · backpressure',
+    sub:'Knowing what matters right now. This plane triages, interrupts, and allocates the scarce resource of attention.',
+    cards:[
+      {n:'Triage Classifier', t:'Sorts the urgent from the important from the noise.', db:'QoS classifier', lat:'fast', pol:'Eisenhower-style', temp:'warm', ex:['urgent vs important','what to ignore'], spec:true},
+      {n:'Interrupt Handler', t:'Danger & pain preempt everything else, instantly.', db:'hardware IRQ / NMI', lat:'<1ms', pol:'top-priority', temp:'hot', ex:['flinch from heat','a baby’s cry'], spec:true},
+      {n:'Attention Scheduler', t:'The CPU scheduler for focus — one foreground task.', db:'process scheduler', lat:'realtime', pol:'time-slicing', temp:'live', ex:['single-tasking','context switching']},
+      {n:'Salience Tagger', t:'Marks what is worth caring about and how much.', db:'priority tags', lat:'realtime', pol:'weight-on-write', temp:'warm', ex:['this matters','novelty bonus']},
+      {n:'Backpressure Guard', t:'Sheds load under overload so the cluster stays up.', db:'circuit breaker', lat:'protective', pol:'drop / defer', temp:'hot', ex:['overwhelm','freezing up']},
+    ]
+  },
+  {
+    code:'PLANE 07', title:'Query & Recall Engine', db:'read path · planner · prefetch · reconstruction',
+    sub:'How a thought is actually retrieved — planned, fetched, reassembled from fragments, and scored for confidence.',
+    cards:[
+      {n:'Query Planner', t:'Picks the cheapest index & path to find a memory.', db:'query optimizer', lat:'fast', pol:'cost-based', temp:'cool', ex:['“how do I know this?”','choosing a cue']},
+      {n:'Reconstruction Engine', t:'Rebuilds a memory from fragments — and fills the gaps.', db:'lossy decompression', lat:'varies', pol:'best-effort', temp:'cool', ex:['false memories','filled-in details']},
+      {n:'Predictive Prefetch', t:'Anticipates what you’ll need next and pre-loads it.', db:'cache prefetcher', lat:'preemptive', pol:'speculative', temp:'live', ex:['recipe on entering kitchen','priming']},
+      {n:'Confidence Scorer', t:'Attaches certainty — “am I sure, or guessing?”', db:'result confidence', lat:'instant', pol:'metadata', temp:'amber', ex:['“I think so”','vivid certainty']},
+      {n:'Recency/Frequency Ranker', t:'Orders candidate memories by heat.', db:'LRU/LFU ranking', lat:'fast', pol:'heat-sorted', temp:'warm', ex:['most-likely answer first','recency bias']},
+      {n:'Spreading Activation', t:'On a miss, widens the search through linked nodes.', db:'graph walk / retry', lat:'slow', pol:'fan-out', temp:'frozen', ex:['“it’ll come to me”','chasing a thread']},
+    ]
+  },
+  {
+    code:'PLANE 08', title:'Background Jobs', db:'batch workers · compaction · GC · replication',
+    sub:'Maintenance the waking mind can’t afford. Most of it runs during sleep — the cluster’s nightly maintenance window.',
+    cards:[
+      {n:'Sleep Consolidation', t:'Migrates short-term memories into durable long-term tiers.', db:'LSM compaction (nightly)', lat:'offline', pol:'batch ETL', temp:'cold', ex:['sleeping on it','learning sticks overnight']},
+      {n:'Dream Replay / Defrag', t:'Replays & recombines memories; reorganizes storage.', db:'replay + defragment', lat:'offline', pol:'augment', temp:'frozen', ex:['dreaming','creative recombination']},
+      {n:'Forgetting GC', t:'Decays weak, untouched memories down the tiers.', db:'garbage collector', lat:'continuous', pol:'LRU/LFU decay', temp:'frozen', ex:['Ebbinghaus curve','fading details'], spec:true},
+      {n:'Reinforcement Replicator', t:'Repetition copies memories wider for durability.', db:'replication factor', lat:'on-repeat', pol:'redundancy↑', temp:'warm', ex:['practice','spaced repetition']},
+      {n:'Default Mode Network', t:'Idle background mind-wandering & async insight.', db:'background workers', lat:'idle', pol:'opportunistic', temp:'cool', ex:['shower thoughts','aha moments']},
+      {n:'Belief Migration', t:'Rewrites the schema when new learning contradicts old.', db:'schema migration', lat:'slow', pol:'reconcile', temp:'amber', ex:['changing your mind','updating priors']},
+    ]
+  },
+  {
+    code:'PLANE 09', title:'Metadata Layer', db:'per-record headers / column families',
+    sub:'Every memory carries headers that drive tiering, ranking, expiry and trust. Small fields, huge influence.',
+    cards:[
+      {n:'Timestamps', t:'When encoded and when last accessed — drives tiering.', db:'created_at / accessed_at', lat:'—', pol:'auto', temp:'neutral', ex:['recency','“when was that?”']},
+      {n:'Access Counter', t:'Hit count that promotes hot data and demotes cold.', db:'hit counter', lat:'—', pol:'LFU input', temp:'neutral', ex:['well-worn facts','one-time trivia']},
+      {n:'Salience / Emotion Tag', t:'How much this matters — a recall multiplier.', db:'weight column', lat:'—', pol:'boosts ranking', temp:'hot', ex:['flashbulb memories','trauma weight']},
+      {n:'TTL / Expiry', t:'Soft lifespan after which decay accelerates.', db:'TTL field', lat:'—', pol:'time-to-live', temp:'amber', ex:['where you parked today','a one-off code']},
+      {n:'Confidence / Reliability', t:'How trustworthy this memory is judged to be.', db:'quality score', lat:'—', pol:'trust metric', temp:'neutral', ex:['vivid vs vague','“pretty sure”']},
+      {n:'Version / Revision', t:'Memories get rewritten on each recall — versioned.', db:'revision history', lat:'—', pol:'last-write-wins', temp:'neutral', ex:['memory drift','retold stories']},
+    ]
+  },
+  {
+    code:'PLANE 10', title:'Control Plane', db:'coordinator · orchestrator · executive function',
+    sub:'The conductor — coordinating every other plane, monitoring itself, and resolving conflicts.',
+    cards:[
+      {n:'Executive Orchestrator', t:'Plans, sequences and dispatches across the cluster.', db:'query coordinator', lat:'realtime', pol:'top-level', temp:'live', ex:['planning a day','goal pursuit']},
+      {n:'Metacognition Monitor', t:'Knows what it knows — and what it doesn’t.', db:'EXPLAIN / query stats', lat:'reflective', pol:'self-audit', temp:'cool', ex:['“I don’t know this”','feeling of knowing']},
+      {n:'Conflict Resolver', t:'Reconciles contradictory memories or beliefs.', db:'consensus / merge', lat:'slow', pol:'resolve', temp:'amber', ex:['cognitive dissonance','reconciling accounts']},
+      {n:'Goal Stack', t:'The push/pop stack of current objectives.', db:'call stack', lat:'fast', pol:'LIFO', temp:'live', ex:['“where was I?”','nested tasks']},
+      {n:'Inhibition Controller', t:'Suppresses irrelevant, intrusive or off-task signals.', db:'mute / suppress', lat:'realtime', pol:'gate', temp:'warm', ex:['ignoring distractions','impulse control']},
+    ]
+  },
+  {
+    code:'PLANE 11', title:'Integrity, Safety & Identity', db:'root store · replication · ACL · checksums',
+    sub:'The protected core. Slow to change, heavily guarded, redundantly stored — the data the whole system is built around.',
+    cards:[
+      {n:'Identity Core', t:'The self-model — the cluster’s root configuration.', db:'root / system store', lat:'instant', pol:'highly-protected', temp:'hot', ex:['who you are','core self']},
+      {n:'Values & Beliefs', t:'Slow-write, strong-consistency convictions.', db:'config w/ consensus', lat:'fast-read', pol:'slow-write', temp:'warm', ex:['morals','deep preferences']},
+      {n:'Consistency Checker', t:'Reality-testing — validates memory against the world.', db:'integrity check', lat:'background', pol:'validate', temp:'cool', ex:['“did that happen?”','sanity check']},
+      {n:'Backup & Redundancy', t:'Critical memories stored in multiple places.', db:'replication / RAID', lat:'—', pol:'N-copies', temp:'cool', ex:['core facts survive','overlearned skills']},
+      {n:'Access Control / Vault', t:'Gated, guarded memories with restricted recall.', db:'ACL / encrypted vault', lat:'gated', pol:'protected', temp:'frozen', ex:['repressed memories','guarded recall']},
+      {n:'Error Correction', t:'Repairs corrupted or partial recall on the fly.', db:'checksums / ECC', lat:'inline', pol:'self-heal', temp:'cool', ex:['auto-correcting a name','gap-filling']},
+    ]
+  },
+];
+
+/* ---------- RENDER ---------- */
+const root = document.getElementById('cluster');
+let nodeCount = 0;
+planes.forEach(p=>{
+  const sec = document.createElement('section');
+  sec.className='plane';
+  sec.innerHTML = `
+    <div class="plane-head">
+      <span class="plane-code">${p.code}</span>
+      <h2>${p.title}</h2>
+      <span class="plane-db">${p.db}</span>
+    </div>
+    <p class="plane-sub">${p.sub}</p>
+    <div class="grid"></div>`;
+  const grid = sec.querySelector('.grid');
+  p.cards.forEach(c=>{
+    nodeCount++;
+    const col = `var(${T[c.temp]||'--muted'})`;
+    const card = document.createElement('article');
+    card.className='card';
+    card.style.setProperty('--c', col);
+    if(c.spec) card.dataset.spec='1';
+    const exs = c.ex.map(e=>`<span class="ex">${e}</span>`).join('');
+    card.innerHTML = `
+      <div class="top">
+        <h3>${c.n}</h3>
+        <span class="chip-temp">${c.temp}</span>
+        <span class="spec-flag">★ YOUR SPEC</span>
+      </div>
+      <div class="tagline">${c.t}</div>
+      <dl class="meta">
+        <dt>store</dt><dd>${c.db}</dd>
+        <dt>recall</dt><dd class="lat">${c.lat}</dd>
+        <dt>policy</dt><dd>${c.pol}</dd>
+      </dl>
+      <div class="examples">${exs}</div>`;
+    grid.appendChild(card);
+  });
+  root.appendChild(sec);
+});
+
+/* ---------- SCROLL REVEAL (staggered) ---------- */
+const io = new IntersectionObserver((entries)=>{
+  entries.forEach(e=>{
+    if(e.isIntersecting){
+      const cards=[...e.target.querySelectorAll('.card:not(.in)')];
+      cards.forEach((c,i)=>setTimeout(()=>c.classList.add('in'), i*55));
+      io.unobserve(e.target);
+    }
+  });
+},{threshold:.12, rootMargin:'0px 0px -8% 0px'});
+document.querySelectorAll('.plane').forEach(p=>io.observe(p));
+</script>
+</body>
+</html>

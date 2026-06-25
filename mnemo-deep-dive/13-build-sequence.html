@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 13 · Build Sequence</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 13 · BUILD SEQUENCE</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 13 · The Roadmap</div>
+    <h1>Build<br><span class="l2">Sequence</span></h1>
+    <div class="subline">// twelve planes, one quarter, one engineer — don't light up the whole cluster on day one. Ship the loop, then layer the intelligence that makes it feel alive.</div>
+    <p class="lede">The model has <b>12 planes</b>; the MVP needs about <b>four</b>. The instinct of an architect who has read §§01–12 is to build the cluster — all of it, correctly, in order. That instinct is wrong, and it is the most common way a project this ambitious dies. The discipline of §13 is the opposite: ship the smallest thing that is <b>already useful to you, daily</b> — <i>capture → store → ask → one reminder</i> — and only then start layering in tiering, consolidation, the graph, and the rest of the cluster. Build the loop first so you dogfood it; build the brain second so it has something to think about; build the company third so others can trust it. Reverse that order and you ship something impressive that nobody uses.</p>
+    <div class="planes-row">
+      <span class="plane-pill">Phase 0 · prove the loop</span>
+      <span class="plane-pill">Phase 1 · make it a brain</span>
+      <span class="plane-pill">Phase 2 · make it a company</span>
+      <span class="plane-pill">~4 planes → 12</span>
+    </div>
+    <div class="law">
+      <div class="lab">The sequencing law</div>
+      <code><span class="h">ship</span><span class="o">(</span><span class="c">loop</span><span class="o">)</span> <span class="o">≺</span> <span class="h">ship</span><span class="o">(</span><span class="c">intelligence</span><span class="o">)</span> <span class="o">≺</span> <span class="h">ship</span><span class="o">(</span><span class="c">scale + trust-at-scale</span><span class="o">)</span></code>
+      <code><span class="o">∀ phase:</span> <span class="v">useful_today(phase)</span> <span class="o">∧</span> <span class="v">fake(hard_parts)</span> <span class="o">until</span> <span class="c">the loop earns the right to build them</span></code>
+      <p>The first line is the only ordering that lets you dogfood at every step — each phase is independently shippable and independently useful. The second is the permission structure: you are <i>allowed</i> to stub tiering, triage, and the graph in Phase 0, because a single store + a single rule + no graph is enough to prove the loop. Faking the hard parts early is not debt — it is the plan.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE THESIS ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">13.1</span>
+      <h2>Don't build the whole cluster on day one</h2>
+      <span class="sec-tag">12 planes · MVP ≈ 4 · the loop before the brain</span>
+    </div>
+    <p class="sec-sub">The cluster (§02) is the destination, not the starting line. Twelve planes is what MNEMO <i>becomes</i>; it is not what you build first. The fastest path to a real product — and to the only feedback that matters, you using it every day — is to build the four planes that close the loop and deliberately stub everything else.</p>
+
+    <p class="prose"><b>The loop is four verbs (§01): capture, store, ask, remind.</b> Strip every plane that isn't on that critical path and you are left with: a way in (<code>P00</code> capture), a place to keep it (<code>P04</code> storage + a vector index), a way to get it back (<code>P05</code> a single recall agent), and a way for it to come back to you unbidden (<code>P07</code> one reminder). That is the entire MVP. No supervisor, no agent roster, no heat engine, no nightly consolidation, no knowledge graph, no vault. Those are Phase 1 and Phase 2 — and they are only worth building <i>once the loop has proven it's worth using</i>.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">1</div><div class="l">strong engineer can build the MVP</div></div>
+      <div class="stat" style="--c:var(--warm)"><div class="v">1 quarter</div><div class="l">to a daily-usable memory product</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">3 phases</div><div class="l">loop → brain → company</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~4 / 12</div><div class="l">planes needed for the MVP loop</div></div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The dogfood test gates everything</div>
+      <p>The single criterion that decides whether Phase 0 is done is not a metric on a dashboard — it is whether <b>you reach for it without being told to.</b> If the founder isn't capturing thoughts into it and getting them back days later, no amount of multi-agent sophistication will save it. So Phase 0 optimizes ruthlessly for "useful to one person, today", and treats every other plane as a distraction until that bar is cleared.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: THE THREE PHASES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.2</span>
+      <h2>The three phases</h2>
+      <span class="sec-tag">each ships · each de-risks one question · each fakes the next phase's hard part</span>
+    </div>
+    <p class="sec-sub">Each phase answers <b>one de-risking question</b>, exits on <b>concrete measurable criteria</b>, and deliberately <b>fakes</b> what the next phase will build for real. The colours track heat: Phase 0 is hot (the urgent, prove-it work), Phase 1 is warm (the intelligence), Phase 2 cools toward the durable, scaled, defensible company.</p>
+
+    <div class="phase" style="--c:var(--hot)">
+      <div class="ph">Phase 0 · weeks 1–6 · prove the loop</div>
+      <h4>Capture → store → ask → one reminder</h4>
+      <p><b>The de-risking question:</b> <i>will a person — me — actually capture into this thing and get value back?</i> Everything else is downstream of that yes.</p>
+      <p>Expo capture (voice + text) with an <b>instant ACK</b>, a <code>FastAPI</code> monolith, <code>Postgres + pgvector</code> as the one and only store, a <b>single Recall agent</b> (embed the query, ANN search, answer with citations), basic <code>Temporal</code> reminders, and push notifications. One service is not a compromise here — it is correct. The goal is that <b>you use it daily and it is already useful.</b></p>
+      <p><b>Exit criteria — Phase 0 is done when:</b></p>
+      <p>• Founder uses it daily, unprompted, for <b>14 consecutive days</b>.<br>
+         • <b>capture → recallable in &lt; 10s</b> (spoken thought is findable before you've put the phone down).<br>
+         • At least <b>one reminder fires reliably</b> and on time, end-to-end, for a week with zero misses.<br>
+         • ACK latency p95 <b>&lt; 400ms</b> — capture never feels like it's "thinking".<br>
+         • You have asked it something you'd forgotten and it answered correctly at least once. (The "oh, it actually works" moment.)</p>
+      <p><b>Deliberately faked / stubbed:</b> no tiering — everything lives in one undifferentiated store at one heat. No triage — reminders fire on a single dumb rule (the time you set). No graph — recall is pure vector similarity, no associations. No consolidation — nothing runs at night. No multi-agent — one agent, no supervisor, no roster. No encryption tier — Postgres at rest is "good enough for one trusted user (you)".</p>
+      <div class="meta">planes lit: P00 capture · P02 (lite) · P04 (vector store) · P05 (basic recall) · P07 reminders</div>
+    </div>
+
+    <div class="phase" style="--c:var(--warm)">
+      <div class="ph">Phase 1 · weeks 7–14 · make it a brain</div>
+      <h4>Multi-agent + tiering + proactive</h4>
+      <p><b>The de-risking question:</b> <i>does the intelligence layer make it qualitatively better — does it stop feeling like a notes app and start feeling like it knows you?</i></p>
+      <p>This is where the cluster lights up. A <code>LangGraph</code> supervisor and the full agent roster (§09), the <b>heat / tiering engine</b> (§06), <b>nightly consolidation</b> (§08), the <b>knowledge graph</b> (§10), and the <b>full notification policy</b> (§07) — triage, budget, backpressure. The recall stops being one ANN call and becomes the read path of §05. The system starts surfacing things you didn't ask for, at the right moment, without being annoying.</p>
+      <p><b>Exit criteria — Phase 1 is done when:</b></p>
+      <p>• <b>Proactive recall fires usefully</b>: at least one unprompted surfacing per week that the founder rates "glad it told me".<br>
+         • Tiering measurably cuts cost: <b>&gt; 70% of the corpus has demoted to WARM/COOL</b> and recall latency on HOT is sub-200ms.<br>
+         • Nightly consolidation runs unattended for <b>14 nights with zero data-loss incidents</b> (idempotent, resumable — §08).<br>
+         • Graph-walk recall beats pure-vector recall on a held-out question set (a real eval, even a tiny one).<br>
+         • Notification <b>dismissal rate &lt; 20%</b> — the proactive layer is earning its interruptions, not spending trust.</p>
+      <p><b>Deliberately faked / stubbed:</b> single Postgres still backs everything (pgvector + a graph extension or a single Neo4j instance) — no dedicated Qdrant/Neo4j fleet yet. Model routing is a hard-coded "strong for consolidation, fast for recall" — no cost guard, no dynamic router. Still single-tenant-ish (you + a handful of trusted alpha users). No on-device private mode. No eval harness beyond a hand-curated question set.</p>
+      <div class="meta">planes lit: P03 orchestration · P04 (full) · P06 tiering · P08 consolidation · P09 agents · P10 graph</div>
+    </div>
+
+    <div class="phase" style="--c:var(--cool)">
+      <div class="ph">Phase 2 · months 4–6 · make it a company</div>
+      <h4>Scale-out, privacy, evals, polish</h4>
+      <p><b>The de-risking question:</b> <i>can this hold real users' trust, at scale, run by a team — is it a company and not a clever demo?</i></p>
+      <p>Split the monolith into services (§03 topology). Stand up <b>dedicated Qdrant and Neo4j</b>. Add <b>model routing + cost guards</b> (§12). Build the <b>vault / encryption tier</b> for sensitive memories (§11). Ship the <b>eval harness</b> so recall quality is a regression-tested number, not a vibe. Add <b>on-device private mode</b> for the most sensitive captures. Ship <b>multi-platform clients</b>. And — the real milestone — <b>onboard people who are not you.</b></p>
+      <p><b>Exit criteria — Phase 2 is done when:</b></p>
+      <p>• <b>20+ non-founder users</b> retained past 30 days, each with a corpus they'd hate to lose.<br>
+         • Recall quality is a <b>tracked number</b> with an eval gate in CI — no deploy that regresses it.<br>
+         • Per-user infra cost is <b>understood and bounded</b> (cost guards stop a runaway, §12).<br>
+         • A sensitive memory can be marked private and is <b>provably never sent to a third-party model</b> (vault + on-device path).<br>
+         • Zero privacy incidents — and a written, rehearsed plan for what happens if there ever is one.</p>
+      <p><b>Deliberately faked / stubbed:</b> almost nothing, by design — Phase 2 is where the fakes get paid down. The remaining honest cut: enterprise/team features, SSO, admin consoles, and anything that isn't on the path to "an individual trusts this with their whole memory" is still out of scope. You are building the personal product's foundation, not the B2B suite.</p>
+      <div class="meta">planes lit: P11 vault/privacy + hardening of all 12 planes</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: PHASE → PLANE COVERAGE MATRIX ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.3</span>
+      <h2>The cluster, lighting up over time</h2>
+      <span class="sec-tag">phase × plane coverage · lite → full · — = not yet</span>
+    </div>
+    <p class="sec-sub">Read this matrix left to right and you watch the cluster come online one phase at a time. A <code>—</code> is not missing work; it is <b>deliberately deferred</b> work, faked by something simpler upstream. <span class="inl">lite</span> means a stubbed or single-instance version; <span class="inl">full</span> means the plane as specified in §§01–12.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Phase</th>
+            <th>P00<div class="alt">capture</div></th>
+            <th>P02<div class="alt">ingest</div></th>
+            <th>P03<div class="alt">orch</div></th>
+            <th>P04<div class="alt">store</div></th>
+            <th>P05<div class="alt">recall</div></th>
+            <th>P06<div class="alt">tiering</div></th>
+            <th>P07<div class="alt">notify</div></th>
+            <th>P08<div class="alt">consol</div></th>
+            <th>P09<div class="alt">agents</div></th>
+            <th>P10<div class="alt">graph</div></th>
+            <th>P11<div class="alt">vault</div></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Phase 0</span><div class="alt">prove the loop</div></td>
+            <td class="choice"><b>full</b></td>
+            <td class="pc">lite</td>
+            <td class="why">—</td>
+            <td class="pc">lite</td>
+            <td class="pc">lite</td>
+            <td class="why">—</td>
+            <td class="pc">lite</td>
+            <td class="why">—</td>
+            <td class="why">—</td>
+            <td class="why">—</td>
+            <td class="why">—</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Phase 1</span><div class="alt">make it a brain</div></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="choice"><b>full</b></td>
+            <td class="why">—</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Phase 2</span><div class="alt">make it a company</div></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>scale</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>hard'n</b></td>
+            <td class="choice"><b>scale</b></td>
+            <td class="choice"><b>full</b></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">How to read the gaps</div>
+      <p>Phase 0 lights <b>five cells</b>, only one at <code>full</code> (capture — because a bad capture experience kills the loop before it starts). <code>P02</code> is lite (just transcription + a write, no encoder pipeline), <code>P04</code> is lite (one store, no tiering), <code>P05</code> is lite (one agent, one ANN call), <code>P07</code> is lite (one dumb rule). Phase 1 fills the whole middle of the cluster at <code>full</code>. Phase 2 doesn't add many new planes — it adds <code>P11</code> and turns "works for me" into "works, at scale, for strangers". The honest read: <b>most of the engineering value is in Phase 1; most of the company value is in Phase 2.</b></p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: PHASE 0 WEEK-BY-WEEK ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.4</span>
+      <h2>Phase 0, week by week</h2>
+      <span class="sec-tag">the most concrete six weeks — each ends with something usable</span>
+    </div>
+    <p class="sec-sub">Phase 0 is the only phase concrete enough to plan to the week, and the only one where every milestone must end in something the founder can <b>actually use</b>. No week ships internal plumbing alone; each week makes the loop a little more closed. By the end of week 6 the thing is a habit.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">1</div>
+        <div>
+          <h4>Week 1 — capture + ACK</h4>
+          <p>Expo app: a big button and a text field. Voice and text go to <code>POST /capture</code>, land a row in Postgres, return an instant ACK. No transcription yet — store the audio blob + any text. <b>Usable signal:</b> you can dump a thought in under two seconds and it feels caught.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">2</div>
+        <div>
+          <h4>Week 2 — transcription + store</h4>
+          <p>Wire a Whisper-class transcription call behind the capture write (async; the ACK already fired). Normalize into a <code>memory</code> row: text, timestamp, source. <b>Usable signal:</b> spoken thoughts become searchable text without you typing.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--warm)">
+        <div class="no">3</div>
+        <div>
+          <h4>Week 3 — embed + single recall</h4>
+          <p>On write, embed the text into <code>pgvector</code>. Build the one Recall agent: embed the query, ANN top-k, hand the hits to a fast model, answer with citations back to the source memories. <b>Usable signal:</b> you can ask "what did I think about X?" and get a grounded answer.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--warm)">
+        <div class="no">4</div>
+        <div>
+          <h4>Week 4 — ask UI</h4>
+          <p>A clean ask surface in the app: type a question, see the answer + the memories it cited, tap through to the originals. This is the recall half of the loop made real and trustworthy (citations matter from day one). <b>Usable signal:</b> recall is a place you go, not an API you curl.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">5</div>
+        <div>
+          <h4>Week 5 — basic reminders + push</h4>
+          <p>A capture like "remind me to call Sam Friday" parses a time and schedules a <code>Temporal</code> timer that fires a push notification. One dumb rule, no triage, no budget. <b>Usable signal:</b> the system reaches back out to you — the loop is closed.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--live)">
+        <div class="no">6</div>
+        <div>
+          <h4>Week 6 — polish + daily use</h4>
+          <p>Fix the rough edges that stop daily use: ACK latency, transcription errors, notification reliability, an empty-state that invites the first capture. Then <b>just use it</b> for two weeks and measure against the exit criteria (§13.2). <b>Usable signal:</b> it's a habit, not a demo.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Notice what's missing from these six weeks</div>
+      <p>No week mentions a supervisor, a heat score, a graph node, a nightly job, or an encryption key. That is the entire point. Six weeks buys a <b>closed loop</b> — capture in, recall out, reminder back — and nothing else. Every hour spent on Phase 1 machinery before the loop is closed is an hour the loop isn't getting dogfooded, which is the only thing that tells you whether to build Phase 1 at all.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: BUILD vs FAKE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.5</span>
+      <h2>Build vs. fake — the stub discipline</h2>
+      <span class="sec-tag">when each hard capability is real vs. a one-line cheat</span>
+    </div>
+    <p class="sec-sub">Every capability that makes MNEMO sophisticated has a <b>fake</b> — a one-line cheat that delivers 80% of the felt value for 1% of the work — and a <b>build</b>, the version specified in §§06–12. The skill is knowing which to ship when. Build a capability the moment its fake starts <i>lying to you</i> about whether the product works; not before.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Capability</th><th>Phase 0 — fake it</th><th>When to build it for real</th><th>Built in</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Tiering / heat</span><div class="alt">P06</div></td>
+            <td class="why">One store, one heat. Everything is "hot". A single pgvector table, no demotion, no decay.</td>
+            <td class="why">When recall latency or storage cost starts to hurt — i.e. when the corpus is big enough that searching all of it is slow. Not before.</td>
+            <td class="choice">Phase 1</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Triage / backpressure</span><div class="alt">P07</div></td>
+            <td class="why">One rule: a reminder fires at exactly the time you set. No scoring, no budget, no creepiness check.</td>
+            <td class="why">The moment the system wants to send a <b>proactive</b> ping (one you didn't explicitly schedule). Proactivity without triage is how you get muted (§13.7).</td>
+            <td class="choice">Phase 1 — P0</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Knowledge graph</span><div class="alt">P10</div></td>
+            <td class="why">None. Recall is pure vector similarity. Associations don't exist; "what connects to X" returns nearest neighbours only.</td>
+            <td class="why">When pure-vector recall demonstrably misses obvious associations and a held-out eval shows graph-walk would beat it. Earn it with evidence.</td>
+            <td class="choice">Phase 1</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Consolidation</span><div class="alt">P08</div></td>
+            <td class="why">Nothing runs at night. Captures sit as-is — near-duplicates, fragments, all of it. The corpus is messy but small.</td>
+            <td class="why">When the daily sediment of duplicates/fragments measurably degrades recall, or when you need summaries/insights to power proactivity.</td>
+            <td class="choice">Phase 1</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Multi-agent</span><div class="alt">P03 · P09</div></td>
+            <td class="why">One Recall agent, no supervisor. A single function: embed → search → answer.</td>
+            <td class="why">When one agent can't do the job well — when you need an encoder, a scheduler, an insight-miner, a conflict-resolver acting in concert. Complexity follows need.</td>
+            <td class="choice">Phase 1</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Encryption / vault</span><div class="alt">P11</div></td>
+            <td class="why">Postgres encryption-at-rest, one trusted user (you). No per-memory vault, no on-device path, no third-party-model firewall.</td>
+            <td class="why">Before the <b>first non-founder user</b> trusts it with a sensitive memory. Trust is the whole product (§13.7), so this is the gate into Phase 2, not optional polish.</td>
+            <td class="choice">Phase 2</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Dedicated stores</span><div class="alt">Qdrant · Neo4j</div></td>
+            <td class="why">pgvector + a graph extension (or one small Neo4j) inside the monolith. One database to operate.</td>
+            <td class="why">When a single Postgres can't hold the vector index and graph at the latency you need — a scale problem, which by definition is a good problem to have.</td>
+            <td class="choice">Phase 2</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Model routing / cost guard</span><div class="alt">P12</div></td>
+            <td class="why">Hard-coded: fast model for recall, strong model for the (not-yet-existing) night job. No router, no budget cap.</td>
+            <td class="why">When more than one user means per-user cost can run away unbounded — multi-tenant economics force the guard.</td>
+            <td class="choice">Phase 2</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Eval harness</span><div class="alt">P12</div></td>
+            <td class="why">A handful of questions you check by hand after a change. Recall quality is a vibe.</td>
+            <td class="why">When "did this deploy make recall worse?" can no longer be answered by eyeballing — i.e. once there are users whose corpus you can't manually inspect.</td>
+            <td class="choice">Phase 2</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The one fake you must never ship</div>
+      <p>Citations are not fakeable, ever — not even in week 3. A recall answer that can't point at the memories it came from is a hallucination with good posture (§08.6), and the first time it confidently makes something up, you stop trusting it, and a memory product you don't trust is dead. Everything else on this table can be stubbed. <b>Grounded, cited recall is load-bearing from the first line of Phase 0.</b></p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: COLD-START STRATEGY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.6</span>
+      <h2>The cold-start strategy</h2>
+      <span class="sec-tag">useful on day one — with an empty brain</span>
+    </div>
+    <p class="sec-sub">A memory product has a brutal chicken-and-egg problem: <b>recall is only good when the corpus is rich, but the corpus is empty on day one.</b> If the product's value lives entirely in recall, every new user's first week is a disappointment — they ask, it knows nothing, they leave. The fix is structural, and it shapes the entire build order.</p>
+
+    <p class="prose">The insight: <b>capture and reminders need no corpus.</b> They are useful with an empty brain. The moment you speak a thought and it's caught, you got value — before any recall ever happens. The moment "remind me Friday" fires on Friday, you got value — from a corpus of exactly one memory. So MNEMO front-loads the value that doesn't depend on accumulation, and lets recall quality <b>compound silently in the background</b> until it's rich enough to delight.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">D1</span>Capture pays immediately</h3>
+        <p class="tag">Value at corpus size = 0.</p>
+        <ul>
+          <li>"Caught it before I forgot" is the day-one hook — no recall needed</li>
+          <li>The ACK <i>is</i> the value: offload the thought, trust it's kept</li>
+          <li>Every capture is a deposit that compounds — but it paid out the instant it was made</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">D2</span>Reminders pay early</h3>
+        <p class="tag">Value at corpus size = 1.</p>
+        <ul>
+          <li>A single scheduled nudge is useful with one memory in the store</li>
+          <li>No accumulation required — the loop closes on the first day</li>
+          <li>This is why P07 is in the MVP and P08/P10 are not</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">D30</span>Recall pays later</h3>
+        <p class="tag">Value rises with the corpus.</p>
+        <ul>
+          <li>Recall is thin on day one — and that's fine, it isn't the day-one promise</li>
+          <li>By week 4 the corpus is rich enough that recall starts surprising you</li>
+          <li>By month 3 it's the reason you'd never leave (§13.8)</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">Lean on capture-and-remind before recall gets rich</div>
+      <p>The cold-start strategy <i>is</i> the phasing rationale. Phase 0 ships exactly the two capabilities that are useful with an empty brain — <b>capture and reminders</b> — and a thin recall that will only get better. You never have to ask a new user to "wait until it learns you" before it does anything for them. The product is a notebook that catches and reminds on day one, and quietly becomes a memory that recalls and connects by month three. The order is not an accident; it is the only order in which the product is useful at every point along the curve. Seed value immediately; let intelligence accrue.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: THE THREE RISKS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.7</span>
+      <h2>Three honest risks — and the day-one mitigation</h2>
+      <span class="sec-tag">trust · cold-start · notification-trust</span>
+    </div>
+    <p class="sec-sub">A memory OS has three risks that don't politely wait for Phase 2. Each is existential, each must be mitigated by a decision baked into the architecture from <b>day one</b>, and none can be retrofitted after the trust is gone. The mitigations are not features on a backlog — they are constraints on every phase.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">R1</span>Trust</h3>
+        <p class="tag">One privacy breach and a memory product is dead.</p>
+        <ul>
+          <li><b>The risk:</b> you are asking people to hand over their inner life. A single leak isn't a bug — it's the end. There is no "we've improved our security" recovery for "it read my therapy notes to an advertiser".</li>
+          <li><b>Day-one mitigation:</b> privacy is an architectural constraint, not a Phase 2 feature. Encryption-at-rest from the first commit; no third-party model ever sees a memory flagged private; the vault + on-device path (§11) is the <b>gate</b> into onboarding strangers, not an afterthought.</li>
+          <li><b>Posture:</b> design as if a breach is unsurvivable, because it is.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">R2</span>Cold-start</h3>
+        <p class="tag">Must be useful on day one with an empty brain.</p>
+        <ul>
+          <li><b>The risk:</b> if value lives only in recall, every new user's first week is empty and disappointing, and they churn before the corpus ever gets rich.</li>
+          <li><b>Day-one mitigation:</b> lean on <b>capture + remind</b> (§13.6) — the two capabilities that pay out with zero or one memory. Recall is a bonus that compounds, never the day-one promise.</li>
+          <li><b>Posture:</b> the build order itself is the mitigation — Phase 0 ships exactly the corpus-independent value.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">R3</span>Notification trust</h3>
+        <p class="tag">One useless ping too many and you're muted forever.</p>
+        <ul>
+          <li><b>The risk:</b> proactivity is the magic — and the loaded gun. Surface one irrelevant or creepy ping too many and the user mutes you, and a muted memory OS is a dead one. Notifications are a one-way trust budget.</li>
+          <li><b>Day-one mitigation:</b> triage / backpressure is a <b>P0</b> the moment proactivity ships (Phase 1). Strict per-day budget, usefulness−cost scoring (§08.8), creepiness check, dismissals lower future thresholds. The system would rather stay silent and seem dumb than ping and seem like it's watching.</li>
+          <li><b>Posture:</b> never spend trust you can't earn back.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why these three, specifically</div>
+      <p>All three share a property that makes them deadly: <b>they are irreversible.</b> A performance bug you fix and move on. But trust, once broken by a leak; a user, once churned by an empty week; an attention budget, once blown by a noisy ping — those don't come back with a patch. That irreversibility is exactly why each gets a mitigation wired into the architecture from day one, rather than a ticket in the backlog. You cannot bolt trust on later.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: STARTUP NOT A PROJECT ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.8</span>
+      <h2>What makes it a startup, not a project</h2>
+      <span class="sec-tag">the moat is trust + corpus + recall quality — not the agents</span>
+    </div>
+    <p class="sec-sub">The technology in §§01–12 is buildable by one strong engineer in a quarter. That is a feature, not a moat — anyone can build it. The thing that turns this from an impressive project into a defensible company is what <b>accumulates</b> while it runs.</p>
+
+    <p class="prose">The agents are not the moat. Everyone has agents; LangGraph and a vector store are commodities by now, and a competitor can clone the architecture in a quarter just as you did. <b>The moat is the compounding personal memory graph.</b> The longer someone uses MNEMO, the more it knows, and the more it knows, the harder it is to leave. A personal memory graph is the ultimate switching cost — exporting your data is easy; recreating <i>years of recall context, tiering, and consolidated knowledge</i> in a competitor is not. You don't churn out of the thing that remembers your life.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">M1</span>Trust</h3>
+        <p class="tag">Earned slowly, lost instantly, impossible to clone.</p>
+        <ul>
+          <li>A competitor can copy your code; they can't copy the years a user has trusted you with their inner life</li>
+          <li>Defensible precisely because it's irreversible (§13.7)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">M2</span>The corpus</h3>
+        <p class="tag">The accumulated memory only your user could produce.</p>
+        <ul>
+          <li>Compounds with every capture — the asset grows while you sleep (literally, §08)</li>
+          <li>Switching cost rises monotonically with tenure; the best users are the hardest to lose</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">M3</span>Recall quality</h3>
+        <p class="tag">Only your tiering + consolidation produce it.</p>
+        <ul>
+          <li>The quality that comes from years of decay, re-tiering, and nightly consolidation can't be bootstrapped</li>
+          <li>A fresh competitor starts at recall quality zero, even with identical agents</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="law" style="--accent:var(--live);margin-top:24px">
+      <div class="lab" style="color:var(--live)">The compounding thesis</div>
+      <code><span class="v">defensibility</span> <span class="o">=</span> <span class="h">trust</span> <span class="o">×</span> <span class="c">accumulated corpus</span> <span class="o">×</span> <span class="c">recall quality</span></code>
+      <code><span class="o">d(value)/d(tenure)</span> <span class="o">&gt; 0</span> <span class="o">—</span> <span class="v">the longer they stay, the harder they are to lose</span></code>
+      <p>Build the technology in a quarter; build the company over years. The engineering is the cost of entry, not the advantage. The advantage is that every day a user spends with MNEMO makes MNEMO more theirs and less replaceable — the corpus compounds, the recall sharpens, the trust deepens, and the switching cost grows with all three. That is the difference between a project and a startup.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: DEPENDENCY / ORDERING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">13.9</span>
+      <h2>Why this order — and what breaks if you reverse it</h2>
+      <span class="sec-tag">loop → brain → company · never the other way</span>
+    </div>
+    <p class="sec-sub">The order is not a preference; it is forced by what each phase needs from the one before it. Each phase produces the precondition the next phase depends on. Reverse any pair and the dependency snaps.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>loop first</dt><dd><b>Why:</b> so it's usable and you dogfood it. The loop is the only phase that proves the core hypothesis — that a person will capture and recall daily. Without that yes, everything after it is building on sand. Dogfooding also generates the corpus the brain needs to think about.</dd></div>
+      <div class="drow"><dt>brain second</dt><dd><b>Why:</b> intelligence needs a corpus and a closed loop to act on. Tiering needs memories to tier; consolidation needs days of captures to consolidate; proactivity needs a habit to interrupt. Build the brain before the loop and you've built a sophisticated thinker with nothing to think about — and no user to validate that the thinking is useful.</dd></div>
+      <div class="drow"><dt>scale + trust third</dt><dd><b>Why:</b> you only scale something proven, and you only need trust-at-scale once strangers are involved. Dedicated stores, cost guards, and the vault solve <i>problems you don't have yet</i> in Phase 0/1. Solving them first is months of work that doesn't move the only metric that matters early: does one person use it daily.</dd></div>
+    </div>
+
+    <div class="grid two" style="margin-top:18px">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">✗</span>If you build the brain first</h3>
+        <p class="tag">Intelligence before the loop.</p>
+        <ul>
+          <li>Months spent on a supervisor, heat engine, graph, and consolidation — with <b>nothing to consolidate</b> and no user</li>
+          <li>You optimize recall quality on a corpus that doesn't exist, against questions no one is asking</li>
+          <li>You never learn whether anyone <i>wants</i> the loop until you've sunk a quarter into the layer above it</li>
+          <li><b>Failure mode:</b> an architecturally beautiful demo that nobody uses</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">✗</span>If you build for scale first</h3>
+        <p class="tag">Company before the brain.</p>
+        <ul>
+          <li>Dedicated Qdrant/Neo4j, model routers, cost guards, vault — solving load you don't have for users you don't have</li>
+          <li>The vault protects sensitive memories that no one has trusted you with yet</li>
+          <li>Every distributed-systems hour is an hour the loop and brain aren't getting better</li>
+          <li><b>Failure mode:</b> infrastructure for a million users, built for zero</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">The forcing function</div>
+      <p>Notice that the order also matches the <b>cold-start curve</b> (§13.6) and the <b>risk irreversibility</b> (§13.7): capture-and-remind value comes first because it needs no corpus; the brain comes second because it needs the corpus the loop produces; trust-at-scale comes third because it only matters once you're inviting strangers in. The roadmap, the cold-start strategy, and the risk model all point the same direction — which is how you know the order is right. Ship the loop. Then make it a brain. Then make it a company.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="12-scale-privacy-cost-quality.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 12 · Scale, privacy, cost, quality</div>
+    </a>
+    <a class="next" href="index.html">
+      <div class="dir">back to →</div>
+      <div class="ttl">Index · all 13 sections</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">don't build the whole cluster on day one · <b>ship the loop</b> · then the brain · then the company</div>
+    <div class="sig">MNEMO://OS · § 13 · BUILD SEQUENCE · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

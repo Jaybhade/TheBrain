@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 02 · Cluster → Infrastructure</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 02 · CLUSTER → INFRA</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 02 · The Mapping</div>
+    <h1>Cluster →<br><span class="l2">Infrastructure</span></h1>
+    <div class="subline">// the cluster model already describes each node as a systems primitive. the build is mostly a faithful translation — twelve planes, each resolved to concrete, swappable infrastructure.</div>
+    <p class="lede">The CEREBRUM cluster wasn't a metaphor we bolted on afterward — it <b>is</b> the architecture. Every node in the model was named after the systems primitive it behaves like: a write-ahead log, a context cache, a priority queue, a durable scheduler. That naming was deliberate, because it means the engineering work is not invention — it's <b>resolution</b>. Each plane already tells you what it must do; this document binds each one to a real datastore, names the contract it exposes to its neighbours, sets an SLO, and states plainly what breaks if it goes missing.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P00 · Ingestion</span>
+      <span class="plane-pill">P01 · Working Set</span>
+      <span class="plane-pill">P02 · Storage Tiers</span>
+      <span class="plane-pill">P03 · Memory-Type Stores</span>
+      <span class="plane-pill">P04 · Index Layer</span>
+      <span class="plane-pill">P05 · Temporal</span>
+      <span class="plane-pill">P06 · Priority</span>
+      <span class="plane-pill">P07 · Query &amp; Recall</span>
+      <span class="plane-pill">P08 · Background Jobs</span>
+      <span class="plane-pill">P09 · Metadata</span>
+      <span class="plane-pill">P10 · Control Plane</span>
+      <span class="plane-pill">P11 · Integrity &amp; Identity</span>
+    </div>
+  </header>
+
+  <!-- ============================================================ -->
+  <section class="sec" style="border-top:none;margin-top:10px;padding-top:8px">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.0</span>
+      <h2>The load-bearing idea</h2>
+      <span class="sec-tag">why the build is a translation, not an invention</span>
+    </div>
+    <p class="sec-sub">Before the table: the single sentence this whole document hangs on. Hold it in your head while you read, because it explains why every cell in the mapping is so unsurprising — and why that's the point.</p>
+
+    <div class="callout note">
+      <div class="lab">The thesis</div>
+      <p><b>The model is already an architecture — the build is mostly a faithful translation.</b> We did not design a system and then describe it as a brain. We described how memory behaves as a layered system of primitives, named each layer after the primitive it mirrors, and discovered that the named primitives <i>are</i> the off-the-shelf infrastructure. A write-ahead log is Redpanda. A context cache is Redis. A durable scheduler is Temporal. A priority queue with backpressure is a triage agent plus rate limits.</p>
+      <p>The corollary is operational: <b>if you can describe what a plane does in one sentence of systems vocabulary, you already know what to provision for it.</b> The risk in building MNEMO is never "what technology" — it's getting the contracts between planes right so the translation stays faithful as the company scales.</p>
+    </div>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--accent)"><div class="v">12</div><div class="l">cluster planes, P00–P11</div></div>
+      <div class="stat" style="--c:var(--violet)"><div class="v">2</div><div class="l">control planes (durable + cognitive)</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">6</div><div class="l">primary datastores at scale</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">4</div><div class="l">index modalities, one corpus</div></div>
+      <div class="stat" style="--c:var(--hot)"><div class="v">1</div><div class="l">source of truth (Postgres)</div></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.1</span>
+      <h2>The canonical mapping</h2>
+      <span class="sec-tag">plane → cluster node → materialized as → why</span>
+    </div>
+    <p class="sec-sub">The spine of the company in one table. Read it left to right: the <b>plane</b> is the role in the model, the <b>cluster node</b> is the systems primitive it was named for, <b>materialized as</b> is the concrete infrastructure we provision, and <b>why</b> is the one-line justification. Everything else in this document elaborates a single row.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:13%">Plane</th>
+            <th style="width:24%">Cluster node(s)</th>
+            <th style="width:27%">Materialized as</th>
+            <th style="width:36%">Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="plane">P00</td>
+            <td><span class="nm">Ingestion</span><br><span class="pc">WAL · attention gate · encoder</span></td>
+            <td class="choice"><b>Edge capture API</b> + NATS / Redpanda log</td>
+            <td class="why">Append-and-ack write path. The bus <i>is</i> the WAL; consumers do ETL downstream without ever blocking the user.</td>
+          </tr>
+          <tr>
+            <td class="plane">P01</td>
+            <td><span class="nm">Working Set</span><br><span class="pc">L1/L2 · context cache</span></td>
+            <td class="choice"><b>Redis</b> (Upstash)</td>
+            <td class="why">Session + context cache. "In-the-zone" priming; holds the current conversation window so recall is warm.</td>
+          </tr>
+          <tr>
+            <td class="plane">P02</td>
+            <td><span class="nm">Storage Tiers</span><br><span class="pc">hot → warm → cold → frozen</span></td>
+            <td class="choice"><b>Redis → Postgres → R2 → R2/Glacier</b></td>
+            <td class="why">Physical tiering keyed on heat. Frozen = compressed blobs with decayed indexes; pay cold-storage prices for cold memories.</td>
+          </tr>
+          <tr>
+            <td class="plane">P03</td>
+            <td><span class="nm">Memory-Type Stores</span><br><span class="pc">episodic · semantic · prospective</span></td>
+            <td class="choice"><b>Postgres</b> typed schemas (JSONB)</td>
+            <td class="why">One source of truth, per-type columns. Episodic = append-only event log; prospective = scheduled jobs.</td>
+          </tr>
+          <tr>
+            <td class="plane">P04</td>
+            <td><span class="nm">Index Layer</span><br><span class="pc">vector · graph · temporal · fuzzy</span></td>
+            <td class="choice"><b>Qdrant + Neo4j + pg_trgm/FTS + B-tree</b></td>
+            <td class="why">Many doorways into the same memory. Hybrid retrieval is the core IP — no single index wins on its own.</td>
+          </tr>
+          <tr>
+            <td class="plane">P05</td>
+            <td><span class="nm">Temporal &amp; Scheduling</span><br><span class="pc">cron · delay queue · TTL</span></td>
+            <td class="choice"><b>Temporal</b> schedules + timers</td>
+            <td class="why">Durable date triggers, recurring crons, deadline-decay timers that <i>never</i> miss — survives process death.</td>
+          </tr>
+          <tr>
+            <td class="plane">P06</td>
+            <td><span class="nm">Priority &amp; Urgency</span><br><span class="pc">triage · IRQ · backpressure</span></td>
+            <td class="choice"><b>Triage agent</b> + notification policy + rate limits</td>
+            <td class="why">Urgency preempts. On overload it sheds to digests instead of spamming — graceful degradation, not a dropped page.</td>
+          </tr>
+          <tr>
+            <td class="plane">P07</td>
+            <td><span class="nm">Query &amp; Recall</span><br><span class="pc">planner · reconstruct · confidence</span></td>
+            <td class="choice"><b>LangGraph recall graph</b> + reranker</td>
+            <td class="why">Plan → fetch → reconstruct → score. Spreading-activation retry on a miss before it gives up.</td>
+          </tr>
+          <tr>
+            <td class="plane">P08</td>
+            <td><span class="nm">Background Jobs</span><br><span class="pc">compaction · GC · replay</span></td>
+            <td class="choice"><b>Temporal</b> nightly workflows</td>
+            <td class="why">The "sleep" window: consolidate, dedup, decay, strengthen, re-embed — run it when compute is cheap.</td>
+          </tr>
+          <tr>
+            <td class="plane">P09</td>
+            <td><span class="nm">Metadata Layer</span><br><span class="pc">timestamps · counters · salience · TTL</span></td>
+            <td class="choice"><b>Postgres columns</b> + materialized heat</td>
+            <td class="why">Small fields, huge influence. They drive tiering, ranking, and expiry across every other plane.</td>
+          </tr>
+          <tr>
+            <td class="plane">P10</td>
+            <td><span class="nm">Control Plane</span><br><span class="pc">orchestrator · metacognition</span></td>
+            <td class="choice"><b>Temporal</b> (durable) + <b>LangGraph</b> supervisor (cognitive)</td>
+            <td class="why">Temporal executes across time; LangGraph reasons in the moment. Two control planes, two timescales.</td>
+          </tr>
+          <tr>
+            <td class="plane">P11</td>
+            <td><span class="nm">Integrity &amp; Identity</span><br><span class="pc">root store · ACL · checksums</span></td>
+            <td class="choice"><b>Per-user envelope encryption</b> + vault tier + soft-delete</td>
+            <td class="why">The corpus is someone's life. Never hard-delete; gate sensitive recall behind explicit ACL.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.2</span>
+      <h2>Contract · SLO · failure mode</h2>
+      <span class="sec-tag">what each plane promises, guarantees, and costs if absent</span>
+    </div>
+    <p class="sec-sub">A mapping table tells you <i>what</i> a plane is. It doesn't tell you how to operate it. For each plane below: the <b>contract</b> it exposes (what its neighbours call it for), the <b>SLO</b> it's held to (latency and durability), and the unglamorous question every reviewer should ask — <b>what breaks if it's missing?</b> The day-1 versions are leaner, but the contracts must hold from the first commit.</p>
+
+    <div class="grid two">
+
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">P00</span> Ingestion</h3>
+        <p class="tag">The write-ahead log + attention gate.</p>
+        <ul>
+          <li><b>Contract:</b> <code>append(raw_capture) → ack</code> in &lt; one round-trip; never rejects on downstream load.</li>
+          <li><b>SLO:</b> p99 ack &lt; 100ms; zero-loss durability once acked (replicated log).</li>
+          <li><b>If missing:</b> the user blocks on encoding, or captures are silently dropped under load. The product promise — "writing is instant" — dies.</li>
+        </ul>
+        <div class="chips"><span class="chip">Redpanda</span><span class="chip">append-only</span><span class="chip">at-least-once</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">P01</span> Working Set</h3>
+        <p class="tag">L1/L2 cache for the active context.</p>
+        <ul>
+          <li><b>Contract:</b> <code>get/set(session_ctx)</code>, <code>prime(user, topic)</code>; pure cache — never the source of truth.</li>
+          <li><b>SLO:</b> sub-ms reads; eviction allowed, loss tolerated (rehydrate from P03).</li>
+          <li><b>If missing:</b> recall is correct but cold and slow — every turn re-fetches from Postgres. Degraded UX, not data loss.</li>
+        </ul>
+        <div class="chips"><span class="chip">Redis</span><span class="chip">TTL-evicted</span><span class="chip">ephemeral</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">P02</span> Storage Tiers</h3>
+        <p class="tag">Heat-keyed physical placement.</p>
+        <ul>
+          <li><b>Contract:</b> <code>place(mem, heat)</code>, <code>fetch(id)</code> regardless of tier; transparent tier resolution.</li>
+          <li><b>SLO:</b> hot &lt; 5ms, warm &lt; 50ms, cold &lt; 2s, frozen best-effort (thaw async).</li>
+          <li><b>If missing:</b> everything lives hot — cost explodes linearly with corpus age, and the unit economics never close.</li>
+        </ul>
+        <div class="chips"><span class="chip">Redis→PG→R2</span><span class="chip">depends P09</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--accent)">
+        <h3><span class="ix">P03</span> Memory-Type Stores</h3>
+        <p class="tag">The single source of truth.</p>
+        <ul>
+          <li><b>Contract:</b> <code>write(mem)</code>, <code>read(id)</code>, type-specific schemas; canonical record, every other store is derived.</li>
+          <li><b>SLO:</b> ACID writes; p99 read &lt; 20ms warm; 11-nines durability target.</li>
+          <li><b>If missing:</b> there is no system. Every index and cache is a projection of this — lose it and the corpus is gone.</li>
+        </ul>
+        <div class="chips"><span class="chip">Postgres</span><span class="chip">JSONB</span><span class="chip">source of truth</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">P04</span> Index Layer</h3>
+        <p class="tag">Four doorways into one corpus.</p>
+        <ul>
+          <li><b>Contract:</b> <code>search(q, modality) → [ids, scores]</code>; eventually consistent with P03.</li>
+          <li><b>SLO:</b> per-modality p95 &lt; 80ms; index lag behind write &lt; 5s.</li>
+          <li><b>If missing:</b> you have memories but no recall — the corpus becomes write-only. This layer is the IP.</li>
+        </ul>
+        <div class="chips"><span class="chip">Qdrant</span><span class="chip">Neo4j</span><span class="chip">pg_trgm/FTS</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">P05</span> Temporal &amp; Scheduling</h3>
+        <p class="tag">Durable triggers that never miss.</p>
+        <ul>
+          <li><b>Contract:</b> <code>schedule(at, payload)</code>, <code>cron(spec)</code>, <code>cancel(id)</code>; exactly-once firing.</li>
+          <li><b>SLO:</b> fire within ±1s of target; survives full process/region restart.</li>
+          <li><b>If missing:</b> reminders silently fail to fire. For a memory product, a missed deadline is a broken promise — the worst failure mode.</li>
+        </ul>
+        <div class="chips"><span class="chip">Temporal</span><span class="chip">durable timers</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">P06</span> Priority &amp; Urgency</h3>
+        <p class="tag">Triage + backpressure-to-digest.</p>
+        <ul>
+          <li><b>Contract:</b> <code>rank(candidates) → ordered</code>, <code>gate(notif, policy) → send|defer|digest</code>.</li>
+          <li><b>SLO:</b> urgent items preempt within one tick; total daily notif budget never exceeded.</li>
+          <li><b>If missing:</b> either the user is spammed into muting everything, or genuinely urgent nudges queue behind noise.</li>
+        </ul>
+        <div class="chips"><span class="chip">triage agent</span><span class="chip">rate limits</span><span class="chip">depends P05</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">P07</span> Query &amp; Recall</h3>
+        <p class="tag">The recall state machine.</p>
+        <ul>
+          <li><b>Contract:</b> <code>recall(query) → {answer, confidence, sources}</code>; reads P01/P04/P09, never writes.</li>
+          <li><b>SLO:</b> p95 simple recall &lt; 800ms; spreading-activation retry adds one hop budget.</li>
+          <li><b>If missing:</b> the "Ask" verb doesn't exist. Storage and indexes are inert without a planner to orchestrate them.</li>
+        </ul>
+        <div class="chips"><span class="chip">LangGraph</span><span class="chip">reranker</span><span class="chip">depends P04+P09</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">P08</span> Background Jobs</h3>
+        <p class="tag">The nightly sleep window.</p>
+        <ul>
+          <li><b>Contract:</b> <code>nightly(user) → {compacted, decayed, re-embedded}</code>; idempotent, resumable.</li>
+          <li><b>SLO:</b> completes within the off-peak window; any single job retryable without double-applying.</li>
+          <li><b>If missing:</b> indexes bloat, duplicates accumulate, heat goes stale. Recall quality degrades slowly until the corpus rots.</li>
+        </ul>
+        <div class="chips"><span class="chip">Temporal workflows</span><span class="chip">batch</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">P09</span> Metadata Layer</h3>
+        <p class="tag">Small fields, system-wide leverage.</p>
+        <ul>
+          <li><b>Contract:</b> exposes <code>heat</code>, <code>last_access</code>, <code>access_count</code>, <code>salience</code>, <code>ttl</code> as queryable columns.</li>
+          <li><b>SLO:</b> heat recomputed materialized; reads as fast as P03 (it lives in the same rows).</li>
+          <li><b>If missing:</b> tiering can't decide placement, recall can't rank, GC can't expire. Three planes go blind at once.</li>
+        </ul>
+        <div class="chips"><span class="chip">PG columns</span><span class="chip">materialized heat</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">P10</span> Control Plane</h3>
+        <p class="tag">Two controllers, two timescales.</p>
+        <ul>
+          <li><b>Contract:</b> Temporal owns <code>across-time execution</code>; LangGraph supervisor owns <code>in-the-moment routing</code>.</li>
+          <li><b>SLO:</b> durable side: zero lost workflows; cognitive side: route decision &lt; 200ms.</li>
+          <li><b>If missing:</b> jobs run but nobody decides <i>which</i> agent handles a turn — or work is decided but never durably executed.</li>
+        </ul>
+        <div class="chips"><span class="chip">Temporal</span><span class="chip">LangGraph supervisor</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">P11</span> Integrity &amp; Identity</h3>
+        <p class="tag">The corpus is someone's life.</p>
+        <ul>
+          <li><b>Contract:</b> <code>encrypt(mem, user_key)</code>, <code>authz(actor, mem) → allow|deny</code>, <code>soft_delete(id)</code>.</li>
+          <li><b>SLO:</b> per-user envelope keys; no hard-delete path exists; sensitive recall gated 100% of the time.</li>
+          <li><b>If missing:</b> one breach exposes everyone, and an accidental delete is irrecoverable. Trust — the entire moat — evaporates.</li>
+        </ul>
+        <div class="chips"><span class="chip">envelope crypto</span><span class="chip">vault tier</span><span class="chip">soft-delete</span></div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.3</span>
+      <h2>Brain ↔ machine</h2>
+      <span class="sec-tag">the neuroscience each plane was named for</span>
+    </div>
+    <p class="sec-sub">The cluster names weren't whimsical. Each plane mirrors a specific structure or process in human memory — and the mirror is tight enough that the neuroscience often predicts the right engineering choice. When you're unsure how a plane should behave, ask what the brain does.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:11%">Plane</th>
+            <th style="width:27%">Neuroscience analog</th>
+            <th style="width:24%">Machine equivalent</th>
+            <th style="width:38%">What the analogy buys us</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="plane">P00</td>
+            <td><span class="nm">Sensory register</span> + attention gate</td>
+            <td class="choice">Redpanda WAL</td>
+            <td class="why">The brain buffers everything briefly, then attention decides what gets encoded. So does the gate — append fast, encode selectively.</td>
+          </tr>
+          <tr>
+            <td class="plane">P01</td>
+            <td><span class="nm">Working memory</span> (prefrontal)</td>
+            <td class="choice">Redis cache</td>
+            <td class="why">Tiny, fast, volatile, holds "what I'm thinking about now." Both have a ~7-item span and aggressive eviction.</td>
+          </tr>
+          <tr>
+            <td class="plane">P02</td>
+            <td><span class="nm">Memory strength gradient</span> (recent → remote)</td>
+            <td class="choice">Hot→warm→cold→frozen tiers</td>
+            <td class="why">Recent memories are vivid and fast; old ones are slow to surface but recoverable. Heat-based tiering is that gradient, made physical.</td>
+          </tr>
+          <tr>
+            <td class="plane">P03</td>
+            <td><span class="nm">Long-term cortical store</span> (episodic vs semantic)</td>
+            <td class="choice">Postgres typed schemas</td>
+            <td class="why">The brain stores events and facts differently. Typed schemas give episodic an event log and semantic a fact table — same split.</td>
+          </tr>
+          <tr>
+            <td class="plane">P04</td>
+            <td><span class="nm">Associative retrieval cues</span></td>
+            <td class="choice">Vector + graph + fuzzy index</td>
+            <td class="why">A smell, a name, a date, a "thing like X" all surface the same memory. Four index modalities = four kinds of cue.</td>
+          </tr>
+          <tr>
+            <td class="plane">P05</td>
+            <td><span class="nm">Prospective memory</span> ("remember to…")</td>
+            <td class="choice">Temporal timers</td>
+            <td class="why">The brain is famously bad at this; we offload it to a durable scheduler that never forgets the future.</td>
+          </tr>
+          <tr>
+            <td class="plane">P06</td>
+            <td><span class="nm">Salience &amp; the amygdala</span></td>
+            <td class="choice">Triage agent + backpressure</td>
+            <td class="why">Emotionally urgent signals jump the queue and interrupt. Triage gives urgent nudges the same preemption.</td>
+          </tr>
+          <tr>
+            <td class="plane">P07</td>
+            <td><span class="nm">Hippocampal reconstruction</span></td>
+            <td class="choice">LangGraph recall graph</td>
+            <td class="why">Recall isn't playback — it's reconstruction from fragments, with confidence. The graph reconstructs and scores, just like the hippocampus.</td>
+          </tr>
+          <tr>
+            <td class="plane">P08</td>
+            <td><span class="nm">Sleep consolidation</span> (SWS/REM)</td>
+            <td class="choice">Nightly Temporal workflows</td>
+            <td class="why">Sleep replays the day, strengthens what matters, prunes what doesn't. The nightly window does exactly this, offline.</td>
+          </tr>
+          <tr>
+            <td class="plane">P09</td>
+            <td><span class="nm">Synaptic weights</span> (recency/frequency)</td>
+            <td class="choice">Heat &amp; salience columns</td>
+            <td class="why">Memory strength is a few scalars updated by use. Heat is the same: small numbers that govern everything downstream.</td>
+          </tr>
+          <tr>
+            <td class="plane">P10</td>
+            <td><span class="nm">Executive function</span> + metacognition</td>
+            <td class="choice">Temporal + LangGraph supervisor</td>
+            <td class="why">The brain both executes plans over time and monitors its own thinking. Two control planes split those two jobs.</td>
+          </tr>
+          <tr>
+            <td class="plane">P11</td>
+            <td><span class="nm">Identity &amp; the protected self</span></td>
+            <td class="choice">Envelope encryption + soft-delete</td>
+            <td class="why">A person's memories define them; the brain doesn't truly erase. Soft-delete and per-user keys honour that.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">A working heuristic</div>
+      <p>When a design question has no obvious answer, <b>ask the brain first.</b> Should recall return the literal stored text or a reconstruction? The hippocampus reconstructs — so we reconstruct and report confidence. Should we ever delete? The brain doesn't truly erase — so we soft-delete. Should reminders degrade gracefully under load? Salience preempts but doesn't flood consciousness — so we shed to digests. The analogy is not decoration; it's a design oracle.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.4</span>
+      <h2>The dependency graph</h2>
+      <span class="sec-tag">which planes lean on which</span>
+    </div>
+    <p class="sec-sub">The planes aren't independent — they form a dependency DAG. Build order, blast radius, and SLO inheritance all fall out of this graph. Recall (P07) is the most dependent node; metadata (P09) and the source of truth (P03) are the most depended-upon. Lose a leaf and you lose a feature; lose a root and you lose the system.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 900 460" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L7,3 L0,6 Z" fill="#5f6e7b"/>
+          </marker>
+          <marker id="arrA" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L7,3 L0,6 Z" fill="#ff6a3d"/>
+          </marker>
+        </defs>
+
+        <!-- group labels -->
+        <text class="svg-gl" x="40" y="30">WRITE PATH</text>
+        <text class="svg-gl" x="380" y="30">SUBSTRATE</text>
+        <text class="svg-gl" x="700" y="30">READ &amp; ACT</text>
+
+        <!-- P00 Ingestion -->
+        <rect class="svg-box" x="30" y="50" width="150" height="56" rx="9"/>
+        <text class="svg-lbl" x="46" y="76">P00 Ingestion</text>
+        <text class="svg-sub" x="46" y="93">WAL · gate · encoder</text>
+
+        <!-- P03 Source of truth -->
+        <rect class="svg-box" x="350" y="50" width="170" height="56" rx="9" style="stroke:#ff6a3d"/>
+        <text class="svg-lbl" x="366" y="76">P03 Memory-Type</text>
+        <text class="svg-sub" x="366" y="93">the source of truth</text>
+
+        <!-- P09 Metadata -->
+        <rect class="svg-box" x="350" y="200" width="170" height="56" rx="9" style="stroke:#9aa6e8"/>
+        <text class="svg-lbl" x="366" y="226">P09 Metadata</text>
+        <text class="svg-sub" x="366" y="243">heat · salience · ttl</text>
+
+        <!-- P04 Index -->
+        <rect class="svg-box" x="350" y="350" width="170" height="56" rx="9" style="stroke:#48e5a0"/>
+        <text class="svg-lbl" x="366" y="376">P04 Index Layer</text>
+        <text class="svg-sub" x="366" y="393">vec · graph · fuzzy</text>
+
+        <!-- P02 Tiers -->
+        <rect class="svg-box" x="30" y="200" width="150" height="56" rx="9" style="stroke:#5b8def"/>
+        <text class="svg-lbl" x="46" y="226">P02 Storage</text>
+        <text class="svg-sub" x="46" y="243">heat-keyed tiers</text>
+
+        <!-- P05 Temporal -->
+        <rect class="svg-box" x="30" y="350" width="150" height="56" rx="9" style="stroke:#ff9f1c"/>
+        <text class="svg-lbl" x="46" y="376">P05 Temporal</text>
+        <text class="svg-sub" x="46" y="393">durable timers</text>
+
+        <!-- P07 Recall -->
+        <rect class="svg-box" x="700" y="120" width="170" height="56" rx="9" style="stroke:#37c4f5"/>
+        <text class="svg-lbl" x="716" y="146">P07 Recall</text>
+        <text class="svg-sub" x="716" y="163">plan · fetch · score</text>
+
+        <!-- P06 Priority -->
+        <rect class="svg-box" x="700" y="350" width="170" height="56" rx="9" style="stroke:#ffc94d"/>
+        <text class="svg-lbl" x="716" y="376">P06 Priority</text>
+        <text class="svg-sub" x="716" y="393">triage · backpressure</text>
+
+        <!-- P01 Working set -->
+        <rect class="svg-box" x="700" y="220" width="170" height="56" rx="9" style="stroke:#37c4f5"/>
+        <text class="svg-lbl" x="716" y="246">P01 Working Set</text>
+        <text class="svg-sub" x="716" y="263">context cache</text>
+
+        <!-- edges: P00 -> P03 -->
+        <line x1="180" y1="78" x2="346" y2="78" stroke="#5f6e7b" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P03 -> P09 (P09 annotates P03 rows) -->
+        <line x1="435" y1="106" x2="435" y2="196" stroke="#5f6e7b" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P03 -> P04 (index derives from source) -->
+        <line x1="420" y1="106" x2="408" y2="346" stroke="#5f6e7b" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P09 -> P02 (heat drives tiering) -->
+        <line x1="350" y1="228" x2="184" y2="228" stroke="#9aa6e8" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P09 -> P04 (metadata ranks index results) -->
+        <line x1="450" y1="256" x2="450" y2="346" stroke="#9aa6e8" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P04 -> P07 (recall depends on index) -->
+        <path d="M520,366 C620,366 640,176 696,162" fill="none" stroke="#37c4f5" stroke-width="1.6" marker-end="url(#arr)"/>
+        <!-- P09 -> P07 (recall ranks by metadata) -->
+        <path d="M520,224 C610,210 620,168 696,156" fill="none" stroke="#9aa6e8" stroke-width="1.6" marker-end="url(#arr)"/>
+        <!-- P01 -> P07 (recall reads working set) -->
+        <line x1="785" y1="220" x2="785" y2="178" stroke="#37c4f5" stroke-width="1.4" marker-end="url(#arr)"/>
+        <!-- P05 -> P06 (priority depends on scheduling) -->
+        <path d="M180,378 C420,440 560,400 696,388" fill="none" stroke="#ff9f1c" stroke-width="1.6" marker-end="url(#arr)"/>
+        <!-- P02 -> P03 (tiers physically back the store) -->
+        <line x1="105" y1="200" x2="105" y2="106" stroke="#5b8def" stroke-width="1.4" marker-end="url(#arr)"/>
+      </svg>
+      <div class="dcap">Arrows point from dependency to dependent · P07 recall is the most-depended node, fed by P04 + P09 + P01 · P09 heat fans out to P02 tiering and P04/P07 ranking · P06 inherits durability from P05</div>
+    </div>
+
+    <div class="grid three" style="margin-top:18px">
+      <div class="card" style="--c:var(--accent)">
+        <h3><span class="ix">ROOTS</span> P03 · P09</h3>
+        <p class="tag">Most depended-upon.</p>
+        <ul>
+          <li>P03 is the source every store projects from.</li>
+          <li>P09 heat fans out to <b>three</b> planes.</li>
+          <li>Build these first; everything inherits their availability.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">SINK</span> P07</h3>
+        <p class="tag">Most dependent node.</p>
+        <ul>
+          <li>Needs P04 + P09 + P01 all healthy.</li>
+          <li>Its SLO is the <b>sum</b> of its dependencies' SLOs.</li>
+          <li>Build it last — it's the integration test for the rest.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">CHAIN</span> P05 → P06</h3>
+        <p class="tag">Scheduling feeds priority.</p>
+        <ul>
+          <li>P06 fires from P05's durable timers.</li>
+          <li>If P05 is flaky, P06 mis-prioritizes.</li>
+          <li>Co-locate them in the same control plane.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.5</span>
+      <h2>The swappability matrix</h2>
+      <span class="sec-tag">day-1 cheap → graduate-to · with the trigger</span>
+    </div>
+    <p class="sec-sub">The mapping in §02.1 is the <i>destination</i>, not the starting line. Every plane has a day-1 choice that's cheaper, simpler, and usually <b>already a Postgres extension</b> — and a graduate-to target you migrate to when a specific, measurable trigger fires. Don't graduate early; don't graduate late. The trigger column is the contract with your future self.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:11%">Plane</th>
+            <th style="width:23%">Day-1 (cheap)</th>
+            <th style="width:23%">Graduate-to</th>
+            <th style="width:43%">Migration trigger</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="plane">P00</td>
+            <td class="choice">Postgres <code>LISTEN/NOTIFY</code> + outbox</td>
+            <td class="choice"><b>Redpanda / NATS</b></td>
+            <td class="why">Sustained write rate &gt; ~2k captures/s, or consumers need replay/fan-out the outbox can't cleanly give.</td>
+          </tr>
+          <tr>
+            <td class="plane">P01</td>
+            <td class="choice">In-process LRU</td>
+            <td class="choice"><b>Redis</b> (Upstash)</td>
+            <td class="why">More than one app instance, or session affinity breaks. The moment you scale horizontally.</td>
+          </tr>
+          <tr>
+            <td class="plane">P02</td>
+            <td class="choice">Postgres rows only</td>
+            <td class="choice"><b>R2 / Glacier</b> cold tiers</td>
+            <td class="why">Cold-row storage cost crosses the price of object storage — typically when corpus &gt; ~10GB/user or hot:cold ratio inverts.</td>
+          </tr>
+          <tr>
+            <td class="plane">P03</td>
+            <td class="choice">Single Postgres</td>
+            <td class="choice"><b>Sharded / Citus</b></td>
+            <td class="why">Largest user's partition stops fitting one node, or p99 write latency degrades under multi-tenant load.</td>
+          </tr>
+          <tr>
+            <td class="plane">P04 · vector</td>
+            <td class="choice"><code>pgvector</code></td>
+            <td class="choice"><b>Qdrant</b></td>
+            <td class="why">Vector count &gt; ~1M/user or ANN recall@k drops; you need payload filtering + quantization pgvector can't match.</td>
+          </tr>
+          <tr>
+            <td class="plane">P04 · graph</td>
+            <td class="choice"><code>pg + AGE</code> / recursive CTE</td>
+            <td class="choice"><b>Neo4j</b></td>
+            <td class="why">Traversals exceed ~3 hops at scale, or graph queries dominate and CTEs blow the query planner.</td>
+          </tr>
+          <tr>
+            <td class="plane">P04 · fuzzy</td>
+            <td class="choice"><code>pg_trgm</code> + FTS</td>
+            <td class="choice"><b>Elastic / Meilisearch</b></td>
+            <td class="why">Full-text ranking quality plateaus, or typo-tolerance + facets become a first-class product need.</td>
+          </tr>
+          <tr>
+            <td class="plane">P05</td>
+            <td class="choice">pg-boss / cron table</td>
+            <td class="choice"><b>Temporal</b></td>
+            <td class="why">First multi-step durable workflow, or a missed-timer incident proves cron isn't reliable enough for promises.</td>
+          </tr>
+          <tr>
+            <td class="plane">P06</td>
+            <td class="choice">Heuristic rules + counters</td>
+            <td class="choice"><b>Triage agent</b> (LLM)</td>
+            <td class="why">Rules produce too many false-urgents; you need semantic understanding of urgency, not keyword matching.</td>
+          </tr>
+          <tr>
+            <td class="plane">P07</td>
+            <td class="choice">Single retrieval call</td>
+            <td class="choice"><b>LangGraph</b> recall graph + reranker</td>
+            <td class="why">Single-shot recall accuracy stalls; you need planning, multi-modal fusion, and spreading-activation retry.</td>
+          </tr>
+          <tr>
+            <td class="plane">P08</td>
+            <td class="choice">Cron + script</td>
+            <td class="choice"><b>Temporal</b> nightly workflows</td>
+            <td class="why">A nightly job grows past one step, needs resumability, or a partial failure double-applies decay.</td>
+          </tr>
+          <tr>
+            <td class="plane">P09</td>
+            <td class="choice">Computed-on-read</td>
+            <td class="choice"><b>Materialized heat</b> column</td>
+            <td class="why">Heat recomputation on every read shows up in p99, or tiering needs to scan heat without touching every row.</td>
+          </tr>
+          <tr>
+            <td class="plane">P10</td>
+            <td class="choice">Direct function calls</td>
+            <td class="choice"><b>Temporal + LangGraph supervisor</b></td>
+            <td class="why">More than two agents, or you need durable execution + dynamic routing instead of a hard-coded call tree.</td>
+          </tr>
+          <tr>
+            <td class="plane">P11</td>
+            <td class="choice">Postgres column encryption</td>
+            <td class="choice"><b>Envelope keys + KMS + vault tier</b></td>
+            <td class="why">First enterprise/compliance deal, or sensitive-data classes need per-user key isolation and audited access.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The discipline</div>
+      <p>Notice the pattern: <b>almost every day-1 choice is Postgres or a Postgres extension.</b> That's not laziness — it's leverage. One database, one backup story, one consistency model, until a <i>measured</i> trigger forces specialization. The graduate-to column is where the §02.1 mapping lives; the day-1 column is where Phase 0 lives. The migration trigger is the only thing standing between the two, and it must be a number, not a vibe.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02.6</span>
+      <h2>How the planes compose at runtime</h2>
+      <span class="sec-tag">one capture, one recall — traced through the planes</span>
+    </div>
+    <p class="sec-sub">The mapping is static; the system is not. Here are the two hot paths, traced plane-by-plane, so the dependency graph stops being abstract. Note how a write touches the substrate and returns immediately, while a recall fans out across the read planes and converges.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--hot)">
+        <div class="no">1</div>
+        <div>
+          <h4>Capture hits P00 — and the user is already free</h4>
+          <p>The edge API appends the raw capture to the log (<code>P00</code>) and acks in &lt;100ms. The attention gate, downstream and async, decides whether this deserves encoding. <b>The write path ends here for the user.</b></p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--accent)">
+        <div class="no">2</div>
+        <div>
+          <h4>Encoder writes the canonical record to P03 + P09</h4>
+          <p>A consumer types and embeds the capture, writes the memory object to Postgres (<code>P03</code>) with its initial metadata — heat, salience, timestamps (<code>P09</code>) — in one transaction. The source of truth now exists.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--live)">
+        <div class="no">3</div>
+        <div>
+          <h4>Indexes are projected from the record — P04</h4>
+          <p>Embedding lands in Qdrant, entities/edges in Neo4j, text in pg_trgm/FTS (<code>P04</code>). All eventually consistent with <code>P03</code>; index lag &lt; 5s. If a prospective date was extracted, a durable timer is set in <code>P05</code>.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">4</div>
+        <div>
+          <h4>Recall enters P07 and fans out</h4>
+          <p>A query hits the recall graph (<code>P07</code>). It checks the working-set cache (<code>P01</code>), plans a hybrid fetch across all of <code>P04</code>'s modalities, and pulls candidate IDs with scores.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--frozen)">
+        <div class="no">5</div>
+        <div>
+          <h4>Metadata ranks, then the record is reconstructed</h4>
+          <p>Candidates are reranked using <code>P09</code> heat/salience, hydrated from <code>P03</code> (transparently resolving the storage tier in <code>P02</code>), reconstructed, and scored for confidence. On a miss, spreading-activation retries one hop.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--violet)">
+        <div class="no">6</div>
+        <div>
+          <h4>The control planes were steering the whole time</h4>
+          <p>Throughout, the LangGraph supervisor (<code>P10</code>) routed the turn to the right agent in-the-moment, while Temporal (<code>P10</code>) owns any durable work — the nightly consolidation (<code>P08</code>) that will compact and re-embed all of this tonight, and the priority gate (<code>P06</code>) that decides if any of it becomes a nudge.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">The translation, checked</div>
+      <p>Walk that trace back against §02.1 and notice: <b>nothing in the runtime path required a primitive the model didn't already name.</b> Append-and-ack, cache check, hybrid fetch, rerank-by-metadata, reconstruct, durable follow-up. The cluster model predicted every step. That is what "the build is a faithful translation" means in practice — and it's the reason a small team can ship a system this ambitious.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <div class="pager">
+    <a href="01-four-verbs.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 01 · The four verbs</div>
+    </a>
+    <a class="next" href="03-system-topology.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 03 · System topology</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">twelve planes · resolved to <b>swappable infrastructure</b> · the model was the architecture</div>
+    <div class="sig">MNEMO://OS · § 02 · CLUSTER → INFRA · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — Deep-Dive Index · 13 sections, fully expanded</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">CEREBRUM://CLUSTER · 12 PLANES → 13 SECTIONS</span>
+    <span class="spacer"></span>
+    <a class="nl" href="../mnemo-architecture.html">↩ master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> Build Spec · v1.0 · expanded edition</div>
+    <h1>MNEMO<br><span class="l2">Deep Dives</span></h1>
+    <div class="subline">// the master spec said what. these thirteen documents say exactly how — schemas, pseudocode, sequence diagrams, failure modes, capacity math, and the tradeoffs behind every decision.</div>
+    <p class="lede">The one-page architecture compresses a memory operating system into a single scroll. Each of its sections, though, is a system of its own — the write path alone has six failure modes worth designing against; the tiering engine is a continuously-running control loop; recall is a state machine, not a prompt. <b>Each section below now has its own document, taken to engineering depth.</b> Start anywhere — they cross-link.</p>
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--hot)"><div class="v">13</div><div class="l">section deep-dives</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">12</div><div class="l">cluster planes mapped</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">&lt;100ms</div><div class="l">capture-to-ack budget</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">4</div><div class="l">product verbs</div></div>
+    </div>
+  </header>
+
+  <section class="sec" style="border-top:none;margin-top:10px;padding-top:8px">
+    <div class="sec-head">
+      <span class="sec-code">INDEX</span>
+      <h2>The thirteen documents</h2>
+      <span class="sec-tag">grouped by the loop they serve</span>
+    </div>
+    <p class="sec-sub">Read in order for the full build narrative, or jump to the plane you're implementing. Colours track the heat palette used throughout: hot = the write/instant path, cool = encode &amp; recall, blue = storage &amp; tiering, green = the live cognition.</p>
+
+    <div class="hubgrid">
+
+      <a class="hubcard" style="--c:var(--hot)" href="01-four-verbs.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 01</div>
+        <h3>The product is four verbs</h3>
+        <p>Capture · Remember · Inform · Ask. The full UX contract, latency budgets per verb, the state each one reads and writes, and the load-bearing "write is instant, thinking is async" principle.</p>
+        <div class="pl">capture · remember · inform · ask</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--accent)" href="02-cluster-to-infra.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 02</div>
+        <h3>Cluster → infrastructure</h3>
+        <p>All 12 planes resolved to concrete, swappable infrastructure — with the precise contract each plane exposes, what breaks if it's missing, and the "graduate-to" path at scale.</p>
+        <div class="pl">P00–P11 · the spine</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--cool)" href="03-system-topology.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 03</div>
+        <h3>System topology</h3>
+        <p>Edge, cognition, and the durable orchestrator as three planes of execution. Service boundaries, data-store ownership, deployment regions, and the network paths between them.</p>
+        <div class="pl">services · datastores · 2 control planes</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--hot)" href="04-write-path.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 04</div>
+        <h3>The write path</h3>
+        <p>Spoken sentence → typed, embedded, scheduled memory object, never blocking the user. Idempotency keys, the attention gate, retry/backfill, and six failure modes with their mitigations.</p>
+        <div class="pl">P00 · 03 · 04 · 05 · 09</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--live)" href="05-read-path.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 05</div>
+        <h3>The read path</h3>
+        <p>Recall as a LangGraph state machine: query planning, hybrid retrieval fusion math, reranking, grounded reconstruction, confidence calibration, and spreading-activation on a miss.</p>
+        <div class="pl">P07 · the recall graph</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--cold)" href="06-tiering-engine.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 06</div>
+        <h3>The tiering engine</h3>
+        <p>The heat function, fully specified. The continuous migration control loop, hysteresis to stop thrashing, the freeze/thaw protocol, and the forgetting GC that decays indexes but never data.</p>
+        <div class="pl">P02 · 08 · the heart of the spec</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--amber)" href="07-scheduling-notification.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 07</div>
+        <h3>Scheduling &amp; notification</h3>
+        <p>Four trigger sources into one policy-governed delivery pipe. Deadline-decay timers, quiet-hours &amp; circadian logic, backpressure-to-digest, and the dismissal feedback loop.</p>
+        <div class="pl">P05 · 06 · the "inform" job</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--cool)" href="08-consolidation.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 08</div>
+        <h3>Consolidation — the sleep window</h3>
+        <p>The nightly per-user batch where captures become knowledge: compaction, cluster summarization, decay, link strengthening, belief migration, and insight mining for tomorrow's nudges.</p>
+        <div class="pl">P08 · run it when it's cheap</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--violet)" href="09-multi-agent.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 09</div>
+        <h3>The multi-agent system</h3>
+        <p>Temporal endures, LangGraph reasons. The agent roster with exact I/O contracts, the supervisor routing policy, the model-class budget per agent, and how a durable activity invokes a graph.</p>
+        <div class="pl">P10 · orchestration</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--live)" href="10-full-stack.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 10</div>
+        <h3>The full stack</h3>
+        <p>Every layer's pick, the alternative, and — new here — the explicit migration trigger that tells you when to graduate from pgvector to Qdrant, pg/AGE to Neo4j, Railway to AWS.</p>
+        <div class="pl">opinionated · swappable</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--cool)" href="11-memory-object.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 11</div>
+        <h3>The memory object</h3>
+        <p>The central record, every field justified, plus the enums, the index DDL, the version/rewrite mechanics, the cross-store key contract, and how Postgres / Qdrant / Neo4j / Temporal stay consistent.</p>
+        <div class="pl">P09 · small fields, huge influence</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--hot)" href="12-scale-privacy-cost-quality.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 12</div>
+        <h3>Scale · privacy · cost · quality</h3>
+        <p>The things that make it a company: capacity model and partition strategy, the encryption/vault design, per-user unit economics, the eval harness, and DPDP/GDPR compliance from day one.</p>
+        <div class="pl">P11 + the moat</div>
+      </a>
+
+      <a class="hubcard" style="--c:var(--warm)" href="13-build-sequence.html">
+        <span class="arrow">→</span>
+        <div class="sc">§ 13</div>
+        <h3>Build sequence</h3>
+        <p>Don't build the whole cluster on day one. Three phases with concrete exit criteria, the plane subset per phase, the de-risking order, and what to deliberately fake before you build it for real.</p>
+        <div class="pl">phase 0 → 1 → 2</div>
+      </a>
+
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">KEY</span>
+      <h2>How to read these</h2>
+      <span class="sec-tag">conventions used across all thirteen</span>
+    </div>
+    <div class="deflist">
+      <div class="drow"><dt>Plane tags</dt><dd>Every document opens with the <b>cluster planes</b> it implements (P00–P11), so you can trace a feature back to the model.</dd></div>
+      <div class="drow"><dt>Net-new depth</dt><dd>Each file goes <b>well beyond</b> the master spec: data schemas, pseudocode, sequence diagrams, capacity math, failure modes, and the rejected alternatives.</dd></div>
+      <div class="drow"><dt>Colour = heat</dt><dd>Orange is the instant write path, cool blue is encode/recall, deep blue is storage tiering, green is live cognition — the same palette as the heat model.</dd></div>
+      <div class="drow"><dt>Cross-links</dt><dd>Where a section depends on another (recall needs the index layer; notification needs scheduling), the prose links straight to it.</dd></div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="mini">captured fast · filed by heat · surfaced on time · <b>nothing truly lost</b></div>
+    <div class="sig">MNEMO://OS · DEEP-DIVE INDEX · 13 SECTIONS · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

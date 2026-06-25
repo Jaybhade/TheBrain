@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 05 · The Read Path</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 05 · THE READ PATH</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 05 · Recall</div>
+    <h1>The Read<br><span class="l2">Path</span></h1>
+    <div class="subline">// "ask" is a graph, not a prompt — it plans the cheapest route, fans out across every index, fuses by heat, reconstructs a grounded answer, and tells you when it doesn't know.</div>
+    <p class="lede">A question is not a vector lookup. <b>Recall is a state machine.</b> The <code style="font-family:var(--mono);color:var(--live)">ask</code> graph first <b>classifies</b> what kind of remembering you're asking for, picks only the indexes worth touching, fans out in parallel across <b>semantic, lexical, associative, and temporal</b> doorways, fuses the heterogeneous result lists, reranks with a cross-encoder, nudges <b>warmer memories upward</b>, and only then reconstructs an answer — one that <b>cites its sources</b> and refuses to fabricate. And every successful recall is itself a small write: it re-warms the memory, bumps its access count, and may lightly rewrite the stored summary. <b>Reads are lossy writes.</b></p>
+    <div class="planes-row">
+      <span class="plane-pill">P07 · Recall Graph</span>
+      <span class="plane-pill">P04 · Index Fan-out</span>
+      <span class="plane-pill">P09 · Memory Object</span>
+      <span class="plane-pill">P01 · Working Set</span>
+    </div>
+    <div class="law">
+      <div class="lab">The recall-latency law</div>
+      <code><span class="h">heat(m)</span> <span class="o">=</span> <span class="h">recency_decay(Δt, half_life)</span> <span class="o">×</span> <span class="o">log(1 +</span> <span class="v">freq</span><span class="o">)</span> <span class="o">×</span> <span class="v">salience</span></code>
+      <code><span class="v">retrieval_score</span> <span class="o">=</span> <span class="c">α·vector_sim</span> <span class="o">+</span> <span class="c">β·bm25</span> <span class="o">+</span> <span class="c">γ·graph_prox</span> <span class="o">+</span> <span class="h">δ·heat</span></code>
+      <p>The first line is a property of the <b>object</b>: how warm a memory is right now, decaying with time but re-warmed by frequency and weighted by salience. The second is the <b>ranking objective</b>: a fused score over four heterogeneous signals, where <code>δ·heat</code> is the term that makes a recently-touched, frequently-recalled memory surface ahead of a cold one with identical text relevance. Recall is biased toward what's already on your mind.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE RECALL GRAPH ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">05.1</span>
+      <h2>The recall graph</h2>
+      <span class="sec-tag">plan → fan-out → fuse → reconstruct → confidence → (miss? spread &amp; widen)</span>
+    </div>
+    <p class="sec-sub">The <b>ask</b> graph is a LangGraph state machine. A query enters at the <b>planner</b>, which decides which doorways to open and with what budget. The retrievers run <b>in parallel</b>. Their lists meet at the <b>reranker</b>, which fuses and re-orders by relevance and heat. <b>Reconstruct</b> synthesizes a grounded answer over the top-k, and <b>confidence</b> decides whether to ship it, ask a clarifying question, or — on a low-confidence miss — loop back through <b>spreading activation</b>: walk the graph neighbours of the best partial hits, widen the time window, lower thresholds, and try again. The "it'll come to me" loop.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Recall graph state machine">
+        <defs>
+          <marker id="rc" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#37c4f5"/></marker>
+          <marker id="rb" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#5b8def"/></marker>
+          <marker id="rl" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker>
+          <marker id="rw" markerWidth="10" markerHeight="10" refX="7" refY="3.4" orient="auto"><path d="M0,0 L7,3.4 L0,6.8 Z" fill="#ff9f1c"/></marker>
+        </defs>
+
+        <!-- query in -->
+        <rect class="svg-box" x="18" y="232" width="120" height="56" rx="10" style="stroke:rgba(255,86,48,.5)"/>
+        <text class="svg-lbl" x="78" y="256" text-anchor="middle">query</text>
+        <text class="svg-sub" x="78" y="274" text-anchor="middle">+ session ctx</text>
+
+        <!-- planner -->
+        <rect class="svg-box" x="178" y="220" width="130" height="80" rx="10" style="stroke:rgba(55,196,245,.6)"/>
+        <text class="svg-lbl" x="243" y="250" text-anchor="middle">Query Planner</text>
+        <text class="svg-sub" x="243" y="268" text-anchor="middle">classify · choose</text>
+        <text class="svg-sub" x="243" y="282" text-anchor="middle">indexes + budget</text>
+        <line x1="138" y1="260" x2="174" y2="260" stroke="#37c4f5" stroke-width="1.6" marker-end="url(#rc)"/>
+
+        <!-- 4 retrievers -->
+        <g>
+          <rect class="svg-box" x="360" y="44" width="150" height="56" rx="9" style="stroke:rgba(55,196,245,.5)"/>
+          <text class="svg-lbl" x="435" y="68" text-anchor="middle" font-size="11.5">Vector · Qdrant</text>
+          <text class="svg-sub" x="435" y="85" text-anchor="middle">semantic</text>
+
+          <rect class="svg-box" x="360" y="158" width="150" height="56" rx="9" style="stroke:rgba(55,196,245,.5)"/>
+          <text class="svg-lbl" x="435" y="182" text-anchor="middle" font-size="11.5">Keyword · FTS+trgm</text>
+          <text class="svg-sub" x="435" y="199" text-anchor="middle">tip-of-tongue · exact</text>
+
+          <rect class="svg-box" x="360" y="318" width="150" height="56" rx="9" style="stroke:rgba(55,196,245,.5)"/>
+          <text class="svg-lbl" x="435" y="342" text-anchor="middle" font-size="11.5">Graph · Neo4j</text>
+          <text class="svg-sub" x="435" y="359" text-anchor="middle">associative walk</text>
+
+          <rect class="svg-box" x="360" y="432" width="150" height="56" rx="9" style="stroke:rgba(55,196,245,.5)"/>
+          <text class="svg-lbl" x="435" y="456" text-anchor="middle" font-size="11.5">Temporal · B-tree</text>
+          <text class="svg-sub" x="435" y="473" text-anchor="middle">"when did I…"</text>
+        </g>
+
+        <!-- planner -> retrievers (fan-out) -->
+        <line x1="308" y1="248" x2="356" y2="80"  stroke="#37c4f5" stroke-width="1.5" marker-end="url(#rc)"/>
+        <line x1="308" y1="256" x2="356" y2="186" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#rc)"/>
+        <line x1="308" y1="268" x2="356" y2="346" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#rc)"/>
+        <line x1="308" y1="276" x2="356" y2="460" stroke="#37c4f5" stroke-width="1.5" marker-end="url(#rc)"/>
+
+        <!-- reranker -->
+        <rect class="svg-box" x="560" y="220" width="138" height="80" rx="10" style="stroke:rgba(91,141,239,.6)"/>
+        <text class="svg-lbl" x="629" y="248" text-anchor="middle">Reranker</text>
+        <text class="svg-sub" x="629" y="266" text-anchor="middle">fuse (RRF)</text>
+        <text class="svg-sub" x="629" y="280" text-anchor="middle">× cross-enc × heat</text>
+
+        <!-- retrievers -> reranker -->
+        <line x1="510" y1="76"  x2="556" y2="240" stroke="#5b8def" stroke-width="1.5" marker-end="url(#rb)"/>
+        <line x1="510" y1="186" x2="556" y2="252" stroke="#5b8def" stroke-width="1.5" marker-end="url(#rb)"/>
+        <line x1="510" y1="346" x2="556" y2="268" stroke="#5b8def" stroke-width="1.5" marker-end="url(#rb)"/>
+        <line x1="510" y1="460" x2="556" y2="280" stroke="#5b8def" stroke-width="1.5" marker-end="url(#rb)"/>
+
+        <!-- reconstruct -->
+        <rect class="svg-box" x="730" y="180" width="130" height="68" rx="10" style="stroke:rgba(72,229,160,.6)"/>
+        <text class="svg-lbl" x="795" y="208" text-anchor="middle">Reconstruct</text>
+        <text class="svg-sub" x="795" y="226" text-anchor="middle">grounded synth</text>
+        <line x1="698" y1="250" x2="726" y2="222" stroke="#5b8def" stroke-width="1.5" marker-end="url(#rb)"/>
+
+        <!-- confidence + cite -->
+        <rect class="svg-box" x="730" y="272" width="130" height="68" rx="10" style="stroke:rgba(72,229,160,.6)"/>
+        <text class="svg-lbl" x="795" y="300" text-anchor="middle">Confidence</text>
+        <text class="svg-sub" x="795" y="318" text-anchor="middle">+ cite | refuse</text>
+        <line x1="795" y1="248" x2="795" y2="268" stroke="#48e5a0" stroke-width="1.6" marker-end="url(#rl)"/>
+
+        <!-- answer out -->
+        <rect class="svg-box" x="882" y="272" width="80" height="68" rx="10" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="922" y="300" text-anchor="middle" font-size="11.5">answer</text>
+        <text class="svg-sub" x="922" y="318" text-anchor="middle">+ cites</text>
+        <line x1="860" y1="306" x2="878" y2="306" stroke="#48e5a0" stroke-width="1.6" marker-end="url(#rl)"/>
+
+        <!-- MISS LOOP: confidence -> planner, dashed amber -->
+        <path d="M 730 330 C 480 525, 243 470, 243 304" fill="none" stroke="#ff9f1c" stroke-width="1.6" stroke-dasharray="7 5" marker-end="url(#rw)"/>
+        <text x="430" y="520" fill="#ff9f1c" font-size="10" letter-spacing=".06em">conf &lt; θ → SPREADING ACTIVATION: walk neighbours · widen window · lower θ · re-query</text>
+      </svg>
+      <div class="dcap">FIG 05.1 — the ask graph: cyan = plan/fan-out, blue = fused candidates, green = grounded answer; the dashed amber edge is the "it'll come to me" miss-loop back to the planner</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 2: QUERY PLANNER ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.2</span>
+      <h2>The query planner</h2>
+      <span class="sec-tag">don't search everything — search the right thing</span>
+    </div>
+    <p class="sec-sub">The dumbest possible read path hits all four indexes with a fat budget on every query. That's slow and expensive. The planner is a <b>fast classifier</b> that reads the query (plus a little session context) and decides <b>which doorways are worth opening</b> and with what depth. A precise lookup needs lexical + vector at shallow depth; an open-ended "tell me about my relationship with X" wants graph + vector deep. A temporal "when did I" leans on the B-tree first.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">LOOKUP</span>Pinpoint fact</h3>
+        <p class="tag">"What's Dr. Reyes' office number?" — one answer exists, it's exact.</p>
+        <ul>
+          <li>Lean on <b>keyword (FTS+trgm)</b> + <b>vector</b>, shallow <code>k=8</code></li>
+          <li>Skip graph walk and temporal scan entirely</li>
+          <li>High α/β, low γ/δ — relevance over warmth</li>
+        </ul>
+        <div class="chips"><span class="chip">vector+fts</span><span class="chip">k=8</span><span class="chip">~250ms</span></div>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">TEMPORAL</span>"When did I…"</h3>
+        <p class="tag">"When did I last call mom?" — the question is about <i>time</i>, not topic.</p>
+        <ul>
+          <li><b>B-tree first</b>: bound the time range, then filter by topic</li>
+          <li>Vector as a tiebreak on which event matches the predicate</li>
+          <li>Heat de-weighted — the <i>oldest</i> match may be the answer</li>
+        </ul>
+        <div class="chips"><span class="chip">btree-led</span><span class="chip">range scan</span><span class="chip">δ≈0</span></div>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">SUMMARIZE</span>Roll-up over a span</h3>
+        <p class="tag">"What did I work on last week?" — many memories, one synthesis.</p>
+        <ul>
+          <li><b>Temporal window</b> + <b>vector</b> wide, <code>k=40</code> then cluster</li>
+          <li>Reconstruct does grouping, not single-answer extraction</li>
+          <li>Graph used to merge entity aliases before summarizing</li>
+        </ul>
+        <div class="chips"><span class="chip">k=40</span><span class="chip">cluster</span><span class="chip">~1.2s</span></div>
+      </div>
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">OPEN</span>Associative / "what connects to"</h3>
+        <p class="tag">"What's the link between the Acme deal and Sarah?" — relationships matter.</p>
+        <ul>
+          <li><b>Graph walk</b> primary, <code>depth=2</code> from seed entities</li>
+          <li>Vector to seed the walk from the query's semantic centroid</li>
+          <li>High γ — proximity in the graph dominates the score</li>
+        </ul>
+        <div class="chips"><span class="chip">neo4j-led</span><span class="chip">depth=2</span><span class="chip">γ↑</span></div>
+      </div>
+    </div>
+
+    <p class="codecap">Planner output — a retrieval plan for "when did I last meet Priya?"</p>
+<pre><code><span class="p">{</span>
+  <span class="t">"query_class"</span><span class="p">:</span>   <span class="s">"temporal"</span><span class="p">,</span>          <span class="cm">// lookup|temporal|summarize|open</span>
+  <span class="t">"intent"</span><span class="p">:</span>        <span class="s">"last_occurrence"</span><span class="p">,</span>
+  <span class="t">"seed_entities"</span><span class="p">:</span> <span class="p">[</span> <span class="s">"person:priya_menon"</span> <span class="p">],</span>
+  <span class="t">"indexes"</span><span class="p">:</span> <span class="p">[</span>
+    <span class="p">{</span> <span class="t">"name"</span><span class="p">:</span> <span class="s">"temporal"</span><span class="p">,</span> <span class="t">"role"</span><span class="p">:</span> <span class="s">"primary"</span><span class="p">,</span> <span class="t">"k"</span><span class="p">:</span> <span class="n">12</span><span class="p">,</span> <span class="t">"order"</span><span class="p">:</span> <span class="s">"desc"</span> <span class="p">},</span>
+    <span class="p">{</span> <span class="t">"name"</span><span class="p">:</span> <span class="s">"vector"</span><span class="p">,</span>   <span class="t">"role"</span><span class="p">:</span> <span class="s">"filter"</span><span class="p">,</span>  <span class="t">"k"</span><span class="p">:</span> <span class="n">8</span> <span class="p">},</span>
+    <span class="p">{</span> <span class="t">"name"</span><span class="p">:</span> <span class="s">"keyword"</span><span class="p">,</span>  <span class="t">"role"</span><span class="p">:</span> <span class="s">"filter"</span><span class="p">,</span>  <span class="t">"k"</span><span class="p">:</span> <span class="n">8</span> <span class="p">}</span>
+    <span class="cm">// graph walk skipped — intent is temporal, not relational</span>
+  <span class="p">],</span>
+  <span class="t">"weights"</span><span class="p">:</span> <span class="p">{</span> <span class="t">"alpha"</span><span class="p">:</span> <span class="n">0.30</span><span class="p">,</span> <span class="t">"beta"</span><span class="p">:</span> <span class="n">0.25</span><span class="p">,</span> <span class="t">"gamma"</span><span class="p">:</span> <span class="n">0.05</span><span class="p">,</span> <span class="t">"delta"</span><span class="p">:</span> <span class="n">0.05</span> <span class="p">},</span>
+  <span class="t">"budget_ms"</span><span class="p">:</span> <span class="n">600</span><span class="p">,</span>
+  <span class="t">"reconstruct"</span><span class="p">:</span> <span class="s">"single_answer"</span>       <span class="cm">// vs. cluster_summary</span>
+<span class="p">}</span></code></pre>
+
+    <div class="callout note">
+      <div class="lab">The plan is a budget, not a guess</div>
+      <p>The planner doesn't just pick indexes — it allocates a <code>budget_ms</code> and per-index <code>k</code>. Retrievers that exceed their slice are cancelled; the reranker proceeds with whatever returned. This is what keeps p95 bounded even when one store is having a slow day: the read path degrades to <b>fewer doorways</b>, not a timeout.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: HYBRID RETRIEVAL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.3</span>
+      <h2>Hybrid retrieval — four doorways</h2>
+      <span class="sec-tag">every path your mind might take to a memory</span>
+    </div>
+    <p class="sec-sub">The same memory was indexed four ways at write time (§04.4), so it can be found four ways at read time. The mind doesn't recall by one mechanism — sometimes by meaning, sometimes by the exact word that's <i>almost</i> on your tongue, sometimes by association, sometimes by when. Each doorway is best at a different kind of question and contributes a different signal to the fusion.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">α · VECTOR</span>Semantic — Qdrant</h3>
+        <p class="tag">"Things I said that <i>mean</i> roughly this," even with no shared words.</p>
+        <ul>
+          <li><b>Best at:</b> fuzzy, conceptual recall — paraphrase, synonyms, vibes</li>
+          <li><b>Returns:</b> <code>[{object_id, cosine_sim, payload}]</code>, ANN top-k by HNSW</li>
+          <li><b>Fusion weight α ≈ 0.40</b> — the default backbone of most queries</li>
+        </ul>
+        <div class="chips"><span class="chip">HNSW</span><span class="chip">cosine</span><span class="chip">1536-d</span></div>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">β · KEYWORD</span>Lexical — FTS + trigram</h3>
+        <p class="tag">Tip-of-the-tongue and exact strings: names, IDs, codes, typos.</p>
+        <ul>
+          <li><b>Best at:</b> "the thing called <i>exactly</i> X" and typo-tolerant near-matches</li>
+          <li><b>Returns:</b> <code>[{object_id, bm25, headline}]</code> via Postgres FTS + <code>pg_trgm</code></li>
+          <li><b>Fusion weight β ≈ 0.25</b> — spikes high for rare exact tokens</li>
+        </ul>
+        <div class="chips"><span class="chip">tsvector</span><span class="chip">bm25</span><span class="chip">pg_trgm</span></div>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">γ · GRAPH</span>Associative — Neo4j</h3>
+        <p class="tag">"What connects to X" — recall by relationship, not content.</p>
+        <ul>
+          <li><b>Best at:</b> people/projects/places linked to a seed; bridging memories</li>
+          <li><b>Returns:</b> <code>[{object_id, graph_prox, path}]</code> from a bounded walk</li>
+          <li><b>Fusion weight γ ≈ 0.20</b> — dominates on open/relational queries</li>
+        </ul>
+        <div class="chips"><span class="chip">MATCH path</span><span class="chip">depth≤2</span><span class="chip">prox=1/hops</span></div>
+      </div>
+      <div class="card" style="--c:var(--frozen)">
+        <h3><span class="ix">temporal</span>When — B-tree</h3>
+        <p class="tag">"When did I…", "what happened last Tuesday," ordered ranges.</p>
+        <ul>
+          <li><b>Best at:</b> time-bounded scans and last/first-occurrence predicates</li>
+          <li><b>Returns:</b> <code>[{object_id, ts}]</code> in time order over an index range</li>
+          <li><b>Role:</b> usually a <b>filter</b> that gates the others, not a scorer</li>
+        </ul>
+        <div class="chips"><span class="chip">B-tree(ts)</span><span class="chip">range scan</span><span class="chip">filter</span></div>
+      </div>
+    </div>
+
+    <p class="prose">The four lists are <b>heterogeneous</b> — a cosine of <code>0.83</code>, a BM25 of <code>14.2</code>, and a graph proximity of <code>0.5</code> are not on the same scale and cannot simply be added. That non-comparability is precisely the problem the next stage exists to solve.</p>
+  </section>
+
+  <!-- ===================== SECTION 4: FUSION & RERANKING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.4</span>
+      <h2>Fusion &amp; reranking</h2>
+      <span class="sec-tag">three heterogeneous lists → one ordered shortlist</span>
+    </div>
+    <p class="sec-sub">Fusion happens in three moves. First, <b>reciprocal-rank fusion (RRF)</b> merges the lists by <i>rank position</i> rather than raw scores — scale-free, robust, and indifferent to whether a store returns cosines or BM25. Second, a <b>cross-encoder rerank</b> re-scores the top candidates by reading query and memory together, catching semantic matches that bi-encoders miss. Third, the <b>heat bonus</b> <code>δ·heat</code> nudges warm memories upward so what's already on your mind surfaces first.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">1 · RRF</span>Rank-based merge</h3>
+        <p class="tag">Combine lists by position, not by incomparable raw scores.</p>
+        <ul>
+          <li><code>rrf(d) = Σ 1/(K + rank_i(d))</code> over each list <code>i</code></li>
+          <li><code>K=60</code> damps the head so no single list dominates</li>
+          <li>A doc strong in two lists beats one strong in just one</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">2 · X-ENC</span>Cross-encoder rerank</h3>
+        <p class="tag">Re-score the top ~30 by reading query + memory <i>jointly</i>.</p>
+        <ul>
+          <li>A small cross-encoder (bge-reranker class) on the RRF shortlist</li>
+          <li>Catches "right meaning, wrong words" the bi-encoder missed</li>
+          <li>Expensive per-pair → only ever runs on the shortlist, not the corpus</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">3 · HEAT</span>Warmth bonus</h3>
+        <p class="tag">Add <code>δ·heat</code> so recently/often-touched memories rise.</p>
+        <ul>
+          <li><code>heat = recency_decay × log(1+freq) × salience</code></li>
+          <li>Tunable δ — near-zero for temporal "oldest" queries (§05.2)</li>
+          <li>The mechanism behind "you were just thinking about this"</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="codecap">Final score per candidate after the three moves</p>
+<pre><code><span class="cm"># RRF gives a scale-free base; cross-encoder and heat refine it</span>
+final(d) = <span class="t">w_rrf</span>·rrf(d)
+         + <span class="t">w_ce</span> ·cross_encoder(query, d.summary)
+         + <span class="t">δ</span>   ·heat(d)
+
+<span class="cm"># heat re-expanded:</span>
+heat(d) = exp(-ln2 · Δt / half_life)   <span class="cm"># recency_decay, half_life per-tier</span>
+        · log(1 + d.access_count)       <span class="cm"># frequency</span>
+        · d.salience                    <span class="cm"># encoder-assigned importance</span></code></pre>
+
+    <p class="codecap">Worked mini-example — "what did the doctor say about the dosage?" (after fusion)</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Candidate</th><th>vec_sim</th><th>bm25</th><th>graph_prox</th><th>heat</th><th>final</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">m-4471</span><div class="alt">"Dr. Reyes: take 5mg, not 10mg, mornings"</div></td>
+            <td><code>0.88</code></td><td><code>16.4</code></td><td><code>0.50</code></td><td><code>0.71</code></td>
+            <td class="choice"><b>0.912</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">m-3120</span><div class="alt">"called pharmacy about the refill"</div></td>
+            <td><code>0.79</code></td><td><code>9.1</code></td><td><code>0.50</code></td><td><code>0.44</code></td>
+            <td class="choice">0.681</td>
+          </tr>
+          <tr>
+            <td><span class="nm">m-2096</span><div class="alt">"dosage felt off last spring, was tired"</div></td>
+            <td><code>0.81</code></td><td><code>6.7</code></td><td><code>0.20</code></td><td><code>0.12</code></td>
+            <td class="choice">0.594</td>
+          </tr>
+          <tr>
+            <td><span class="nm">m-7740</span><div class="alt">"dose of optimism for the Q3 deck"</div><div class="alt">— lexical false friend</div></td>
+            <td><code>0.41</code></td><td><code>11.8</code></td><td><code>0.00</code></td><td><code>0.33</code></td>
+            <td class="choice">0.402</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose"><code>m-4471</code> wins decisively: strong on every signal <i>and</i> warm (you asked about meds recently). <code>m-7740</code> scored a high BM25 on the word "dose" but the cross-encoder saw it was about a slide deck and the vector similarity stayed low — fusion correctly buries the false friend that a pure keyword search would have surfaced. The cross-encoder is what makes the difference between "matched a word" and "answers the question."</p>
+  </section>
+
+  <!-- ===================== SECTION 5: RECONSTRUCTION ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.5</span>
+      <h2>Reconstruction — grounded synthesis</h2>
+      <span class="sec-tag">answer from the top-k, cite every claim, invent nothing</span>
+    </div>
+    <p class="sec-sub">Reconstruct is the only place an LLM touches the read path, and it operates under a hard constraint: it may only use the <b>top-k reranked memories supplied to it</b>, and <b>every factual claim must carry a citation</b> to a source <code>memory_id</code>. The prompt is built so the model paraphrases with provenance rather than answering from its own parametric knowledge. If the retrieved set doesn't support an answer, the correct output is "I couldn't find that" — not a plausible fabrication.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--live)">
+        <div class="no">1</div>
+        <div>
+          <h4>Assemble the grounded context</h4>
+          <p>The top-k memories are formatted as a numbered evidence list, each tagged with its <code>memory_id</code>, summary, timestamp, and (if useful) the original capture text. The model is told: <b>answer only from this list, cite the id of every claim.</b></p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">2</div>
+        <div>
+          <h4>Synthesize with inline provenance</h4>
+          <p>The model writes the answer, attaching <code>[m-4471]</code>-style citations to each factual span. Quotes are reproduced verbatim where exactness matters (a number, a name); everything else is paraphrased but still attributed.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--violet)">
+        <div class="no">3</div>
+        <div>
+          <h4>Verify citations resolve</h4>
+          <p>A post-check confirms every cited id was actually in the supplied set and that no claim is uncited. An uncited claim is treated as a hallucination and stripped — the answer is regenerated or downgraded rather than shipped with an unsupported sentence.</p>
+        </div>
+      </div>
+    </div>
+
+    <p class="codecap">The answer object returned to the client</p>
+<pre><code><span class="p">{</span>
+  <span class="t">"answer"</span><span class="p">:</span> <span class="s">"Dr. Reyes told you to take 5mg in the mornings, not 10mg."</span><span class="p">,</span>
+  <span class="t">"confidence"</span><span class="p">:</span> <span class="n">0.91</span><span class="p">,</span>             <span class="cm">// see §05.6</span>
+  <span class="t">"citations"</span><span class="p">:</span> <span class="p">[</span> <span class="s">"m-4471"</span> <span class="p">],</span>      <span class="cm">// every claim is grounded</span>
+  <span class="t">"used_indexes"</span><span class="p">:</span> <span class="p">[</span> <span class="s">"vector"</span><span class="p">,</span> <span class="s">"keyword"</span> <span class="p">],</span>
+  <span class="t">"candidates_seen"</span><span class="p">:</span> <span class="n">14</span><span class="p">,</span>
+  <span class="t">"reconstruct"</span><span class="p">:</span> <span class="s">"single_answer"</span><span class="p">,</span>
+  <span class="t">"latency_ms"</span><span class="p">:</span> <span class="p">{</span> <span class="t">"plan"</span><span class="p">:</span> <span class="n">96</span><span class="p">,</span> <span class="t">"retrieve"</span><span class="p">:</span> <span class="n">410</span><span class="p">,</span> <span class="t">"rerank"</span><span class="p">:</span> <span class="n">188</span><span class="p">,</span> <span class="t">"synth"</span><span class="p">:</span> <span class="n">760</span><span class="p">,</span> <span class="t">"total"</span><span class="p">:</span> <span class="n">1454</span> <span class="p">}</span>
+<span class="p">}</span></code></pre>
+  </section>
+
+  <!-- ===================== SECTION 6: CONFIDENCE & HONESTY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.6</span>
+      <h2>Confidence &amp; honesty</h2>
+      <span class="sec-tag">a memory that lies once is never trusted again</span>
+    </div>
+    <p class="sec-sub">The single most damaging thing a memory system can do is <b>confidently invent a memory you never made.</b> So confidence is a first-class output, computed from three independent signals, and it gates whether the system answers, hedges, asks, or refuses. The thresholds are deliberately conservative: when the evidence is thin, the honest answer wins over the helpful-sounding one.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">SIGNAL</span>Retrieval agreement</h3>
+        <p class="tag">Do the doorways concur?</p>
+        <ul>
+          <li>Top hit appears high in <b>multiple</b> index lists → strong</li>
+          <li>One list alone, others empty → weak, treat with suspicion</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">SIGNAL</span>Reranker margin</h3>
+        <p class="tag">How sure was the cross-encoder?</p>
+        <ul>
+          <li>High top score <b>and</b> a clear gap to #2 → confident</li>
+          <li>Flat scores, no separation → ambiguous, likely a clarify</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">SIGNAL</span>Coverage</h3>
+        <p class="tag">Does the evidence cover the ask?</p>
+        <ul>
+          <li>Did retrieved memories actually contain the asked-for fact?</li>
+          <li>Partial coverage → answer the covered part, flag the rest</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="deflist">
+      <div class="drow"><dt>conf ≥ 0.75</dt><dd><b>Answer directly</b> with citations. The default happy path.</dd></div>
+      <div class="drow"><dt>0.45 ≤ conf &lt; 0.75</dt><dd><b>Answer with a hedge</b> ("I think you said…") and cite, or — if the ambiguity is a <i>fork</i> (which Sarah?) — ask a single clarifying question via metacognition rather than guess.</dd></div>
+      <div class="drow"><dt>conf &lt; 0.45 (after miss-loop)</dt><dd><b>"I couldn't find that."</b> No fabrication, ever. Optionally offer the closest partial hit explicitly framed as a guess, never as a memory.</dd></div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">Refusing to hallucinate is a feature, not a fallback</div>
+      <p>If reconstruction produces a claim that no retrieved memory supports, the citation verifier (§05.5) catches it and the system <b>downgrades to "I'm not sure"</b> rather than shipping the sentence. A fabricated memory is worse than no answer: it poisons the user's trust in their own recall and, if it gets re-captured, poisons the corpus. The read path would rather <b>under-promise</b> a thousand times than confidently invent once.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: SPREADING ACTIVATION ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.7</span>
+      <h2>Spreading activation on a miss</h2>
+      <span class="sec-tag">"it'll come to me" — the loop back through linked nodes</span>
+    </div>
+    <p class="sec-sub">When the first pass comes back below threshold, MNEMO does what a human brain does when a name is on the tip of the tongue: it doesn't give up, it <b>spreads activation</b>. It takes the best partial hits as seeds, walks their graph neighbours, widens the time window, and lowers thresholds — then re-queries. Each iteration reaches a little further out from where it started. The loop is <b>bounded</b> so it can't spin forever, and it stops the instant confidence clears the bar.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--amber)">
+        <div class="no">1</div>
+        <div>
+          <h4>Seed from the best partial hits</h4>
+          <p>Even a failed query returns <i>something</i>. Take the top few candidates — low-confidence but topically near — as <b>activation seeds</b>. These are the "I know it starts with a P…" fragments.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--amber)">
+        <div class="no">2</div>
+        <div>
+          <h4>Walk the neighbours</h4>
+          <p>From each seed, expand <b>one hop further</b> in the Neo4j graph — people they're linked to, projects they touched, places mentioned alongside. Association often reaches what direct match could not.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--amber)">
+        <div class="no">3</div>
+        <div>
+          <h4>Widen &amp; lower thresholds</h4>
+          <p>Expand the temporal window (last week → last quarter), drop the similarity floor, and add the keyword variants the trigram index suggests. Re-run fusion over the enlarged candidate pool.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--live)">
+        <div class="no">4</div>
+        <div>
+          <h4>Re-check confidence — stop or recurse</h4>
+          <p>If confidence now clears the bar, answer. If not and <code>iterations &lt; max (≈3)</code>, loop with the newly surfaced memories as seeds. Otherwise stop and honestly report the miss.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Why bound it, and why it's worth doing at all</div>
+      <p>Unbounded spreading activation would wander the entire graph and blow the latency budget. So it's capped at <b>~3 iterations</b> and a hard wall-clock ceiling — past that, "I couldn't find that" is the right answer. But within those bounds it is remarkably effective: many real recalls are <b>associative, not direct</b> ("I can't remember the restaurant, but it was the night we met the Acme folks"). Following the edge from <i>Acme</i> to <i>that dinner</i> finds the memory that no amount of semantic similarity to the literal query ever would.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: RECALL IS A REWRITE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.8</span>
+      <h2>Recall is a rewrite</h2>
+      <span class="sec-tag">every read leaves a fingerprint on what it touched</span>
+    </div>
+    <p class="sec-sub">Human memory is reconstructive — recalling something <b>changes it</b>. MNEMO mirrors this on purpose. A successful recall is not read-only: it bumps the memory's <code>access_count</code>, refreshes <code>accessed_at</code>, recomputes <b>heat</b> (re-warming it), and may lightly <b>rewrite the stored summary</b> with the context it was just recalled in — producing a new version. This isn't a side effect to be tolerated; it's the data signal that powers tiering and personalization.</p>
+
+    <div class="callout note">
+      <div class="lab">Reads are lossy writes</div>
+      <p>Because recall re-warms a memory, <b>the things you actually use stay hot and the things you never touch cool toward the cold tier</b> (§06). And because recall can rewrite the summary with new framing, a memory recalled in a new context gets <i>richer</i> over time, not staler. The cost is that we never claim a stored summary is a pristine verbatim record — it is, like your own memory, a living reconstruction. The <b>raw capture on R2 (§04)</b> remains the immutable ground truth if exactness is ever required.</p>
+    </div>
+
+    <p class="codecap">Post-recall update — fired async after the answer is returned</p>
+<pre><code><span class="k">async def</span> <span class="f">on_recall_hit</span>(mem_id: <span class="t">str</span>, ctx: <span class="t">QueryContext</span>):
+    m = <span class="k">await</span> store.<span class="f">get</span>(mem_id)
+
+    <span class="cm"># 1) bump frequency + refresh recency</span>
+    m.access_count += <span class="n">1</span>
+    m.accessed_at  = <span class="f">now</span>()
+
+    <span class="cm"># 2) recompute heat → re-warming (may promote a tier, see §06)</span>
+    m.heat = <span class="f">recency_decay</span>(<span class="n">0</span>, m.half_life) \
+           * <span class="f">log</span>(<span class="n">1</span> + m.access_count) \
+           * m.salience
+
+    <span class="cm"># 3) optional light rewrite: fold new recall context into summary</span>
+    <span class="k">if</span> ctx.<span class="f">adds_context</span>(m):
+        m.summary = <span class="k">await</span> rewriter.<span class="f">refine</span>(m.summary, ctx.snippet)
+        m.version += <span class="n">1</span>          <span class="cm"># v(n) → v(n+1), old version retained</span>
+
+    <span class="cm"># 4) persist via the SAME idempotent index path as a write (§04)</span>
+    <span class="k">await</span> bus.<span class="f">publish</span>(<span class="s">f"memory.touched.{m.user}"</span>, m)
+    <span class="cm"># → re-embed if summary changed, re-tier on heat, refresh FTS</span></code></pre>
+
+    <p class="prose">Notice step 4: a recall update doesn't take a special path — it <b>re-enters the write path</b> from §04 as a <code>memory.touched</code> event. The same idempotent indexers re-embed the rewritten summary, the same tiering engine reacts to the new heat. The read path and the write path are not two systems; recall is just a write whose input happens to be a question.</p>
+  </section>
+
+  <!-- ===================== SECTION 9: LATENCY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.9</span>
+      <h2>The recall latency budget</h2>
+      <span class="sec-tag">the synthesis dominates — so the rest stays cheap</span>
+    </div>
+    <p class="sec-sub">Unlike the write path, recall is <b>synchronous</b> — the user is waiting. The LLM synthesis dominates the budget, which is exactly why every stage before it is engineered to be cheap and parallel. The planner trims the fan-out, the retrievers run concurrently, and the reranker only touches a shortlist. Everything upstream exists to feed the reconstruct step a small, high-quality set so the one expensive call is also the last.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--cool)"><div class="v">~100ms</div><div class="l">query planner (classify + plan)</div></div>
+      <div class="stat" style="--c:var(--cold)"><div class="v">300–600ms</div><div class="l">parallel retrieval (4 doorways)</div></div>
+      <div class="stat" style="--c:var(--violet)"><div class="v">~200ms</div><div class="l">fuse + cross-encoder rerank</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">~800ms</div><div class="l">reconstruct (LLM synthesis)</div></div>
+      <div class="stat" style="--c:var(--warm)"><div class="v">~1.5s / ~4s</div><div class="l">end-to-end p50 / p95</div></div>
+    </div>
+
+    <p class="prose">The <b>working set is cached in Redis</b> (P01): the candidate memories and resolved entities from a query are held warm for the session, so a follow-up — "and what about the dosage?" after "what did the doctor say?" — skips most of the fan-out and answers in a few hundred milliseconds. Conversation has locality; the read path exploits it. The post-recall rewrite (§05.8) runs <b>after</b> the answer ships and never counts against this budget — the user already has their answer while the memory is quietly re-warming.</p>
+  </section>
+
+  <!-- ===================== SECTION 10: EDGE CASES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">05.10</span>
+      <h2>Edge cases &amp; honest failures</h2>
+      <span class="sec-tag">cold start, ambiguity, conflict, and the vault</span>
+    </div>
+    <p class="sec-sub">The read path's failure behaviour is as deliberate as its happy path. The rule throughout: <b>be honest about uncertainty, never paper over it.</b> An empty corpus, an ambiguous ask, two memories that disagree, or a gated vault memory each gets a specific, transparent response — not a confident guess.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Edge case</th><th>Detection</th><th>Behaviour</th><th>User-visible</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Empty corpus / cold start</span><div class="alt">brand-new user, nothing indexed</div></td>
+            <td>all retrievers return zero candidates</td>
+            <td>Skip reconstruct entirely; respond with an explicit empty-state ("I don't have any memories about that yet") and, if onboarding, an invitation to capture. Never invent.</td>
+            <td class="choice"><b>Honest empty</b> — no fabricated answer</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Ambiguous query</span><div class="alt">"email Sarah" — two Sarahs</div></td>
+            <td>reranker margin flat; ≥2 strong, distinct entity matches</td>
+            <td><b>Metacognition</b> raises a single clarifying question ("Sarah Chen or Sarah Patel?") instead of picking one. Cheap to ask, expensive to guess wrong.</td>
+            <td class="choice"><b>One question</b> — then a precise answer</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Conflicting memories</span><div class="alt">"5mg" in one, "10mg" in another</div></td>
+            <td>top candidates carry contradictory facts on the same slot</td>
+            <td><b>Surface both with timestamps and flag the conflict</b> — "On May 2 you noted 5mg [m-4471]; on April 8, 10mg [m-3902]." The user, not the system, resolves it.</td>
+            <td class="choice"><b>Both shown</b> + conflict flag</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Sensitive / vault memory</span><div class="alt">marked private, gated recall</div></td>
+            <td>candidate payload has <code>vault: true</code> flag</td>
+            <td><b>Gated recall</b>: vault memories never enter reconstruct unless the request carries an unlocked vault scope. Otherwise they're filtered pre-rerank and the answer notes a redaction occurred rather than silently dropping it.</td>
+            <td class="choice"><b>Gated</b> — surfaced only when unlocked</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Stale partial hit only</span><div class="alt">closest match is clearly off</div></td>
+            <td>spreading activation exhausted; conf still &lt; 0.45</td>
+            <td>Report the miss. Optionally offer the nearest memory <b>explicitly framed as a guess</b> ("The closest I have is… but I'm not confident") — never presented as a recalled fact.</td>
+            <td class="choice"><b>Honest miss</b> + framed guess</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The throughline</div>
+      <p>Every row resolves the same way: <b>when the system isn't sure, it says so.</b> A clarifying question, two flagged options, an honest empty state, a framed guess — all of them keep the user in control of their own memory. The read path is allowed to be uncertain; it is never allowed to be confidently wrong.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="04-write-path.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 04 · The write path</div>
+    </a>
+    <a class="next" href="06-tiering-engine.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 06 · The tiering engine</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">plan the route · fuse by heat · <b>cite or stay silent</b> · every read re-warms what it touched</div>
+    <div class="sig">MNEMO://OS · § 05 · THE READ PATH · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

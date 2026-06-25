@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 09 · Multi-Agent System</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 09 · MULTI-AGENT</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 09 · Orchestration</div>
+    <h1>The Multi-Agent<br><span class="l2">System</span></h1>
+    <div class="subline">// two orchestrators, cleanly divided. Temporal owns execution across time — durability, retries, schedules, the nightly window. LangGraph owns reasoning in the moment — stateful graphs that route between agents inside a single job.</div>
+    <p class="lede">Everything MNEMO <i>does</i> — encode a capture, resolve an entity, plan a recall, run the night — is an agent doing a bounded job. But "a swarm of agents" is a liability, not an architecture, unless something decides <b>who runs, in what order, with what budget</b>, and something else guarantees that work <b>survives a crash</b>. MNEMO splits those two concerns onto two orchestrators that never overlap. <b>Temporal</b> is the system's sense of <i>time</i>: it schedules, retries, and durably resumes. <b>LangGraph</b> is the system's sense of <i>thought</i>: a stateful router that walks a request between agents and back again. A Temporal activity simply <i>invokes</i> a LangGraph graph — the durable world hands a unit of work to the reasoning world and waits. LangChain stays thin: loaders and adapters only. Models are called directly through a router.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P10 · Control plane</span>
+      <span class="plane-pill">P00 · Ingest</span>
+      <span class="plane-pill">P03 · Encode</span>
+      <span class="plane-pill">P04 · Graph</span>
+      <span class="plane-pill">P05 · Schedule</span>
+      <span class="plane-pill">P06 · Triage</span>
+      <span class="plane-pill">P07 · Recall</span>
+      <span class="plane-pill">P08 · Consolidate</span>
+    </div>
+    <div class="law">
+      <div class="lab">The orchestration split</div>
+      <code><span class="h">TEMPORAL</span> <span class="o">⊢</span> <span class="v">execution across time</span> <span class="o">·</span> <span class="c">durable · retried · scheduled · resumable</span></code>
+      <code><span class="h">LANGGRAPH</span> <span class="o">⊢</span> <span class="v">reasoning in the moment</span> <span class="o">·</span> <span class="c">stateful · routed · branching · ephemeral</span></code>
+      <code><span class="o">seam:</span> <span class="v">activity(job)</span> <span class="o">=</span> <span class="h">await</span> <span class="c">graph.invoke(state)</span> <span class="o">·</span> <span class="o">LangChain ⊂ {loaders, adapters}</span></code>
+      <p>Read top to bottom: time-correctness is Temporal's, thought-correctness is LangGraph's, and the only place they touch is one line — a durable activity awaiting a graph. Keep that seam thin and both layers stay independently testable, swappable, and boring.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: THE CLEAN SPLIT ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">09.1</span>
+      <h2>Two orchestrators, one seam</h2>
+      <span class="sec-tag">across time vs. in the moment</span>
+    </div>
+    <p class="sec-sub">The single most important decision in this section is a <b>boundary</b>, not a tool. Most multi-agent systems fail because one framework is asked to do both jobs — durability and reasoning — and does neither well. A reasoning graph that also owns retries becomes a tangle of <code>try/except</code> and sleep loops; a workflow engine that also owns branching logic becomes unreadable. MNEMO refuses the merge.</p>
+
+    <div class="callout">
+      <div class="lab">The split, stated plainly</div>
+      <p><b>Temporal owns execution across time.</b> Anything that must survive a process restart, fire on a schedule, retry with backoff, wait days for a timer, or run exactly-once lives as a Temporal <i>workflow</i> or <i>activity</i>. Temporal's durable event history <i>is</i> the system's memory of what has and hasn't run. It knows nothing about LLMs, prompts, or routing.</p>
+      <p><b>LangGraph owns reasoning in the moment.</b> Inside a single job — one capture, one recall, one nightly pass — a LangGraph <i>graph</i> holds the working state and routes it between agent nodes along conditional edges. It is stateful within the invocation and ephemeral after it. It knows nothing about schedules, retries, or crash recovery.</p>
+      <p><b>The seam is one line.</b> A Temporal activity calls <code>await graph.ainvoke(state)</code> and returns the result. Temporal guarantees the activity eventually completes; LangGraph guarantees the reasoning inside it is coherent. <b>LangChain stays thin</b> — it is used only for its document loaders and provider adapters; all model calls go through a router (LiteLLM, §09.8), never through LangChain's abstractions.</p>
+    </div>
+
+    <p class="prose">The payoff is operational. When recall is slow, you profile a <b>graph</b> and never touch the scheduler. When the nightly job is dropping runs, you inspect a <b>workflow history</b> and never touch a prompt. A new agent is a new graph node — it inherits durability for free because the workflow that invokes its graph already has it. Nobody writes retry logic twice.</p>
+  </section>
+
+  <!-- ===================== SECTION 2: DIVISION OF LABOR DIAGRAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.2</span>
+      <h2>The division of labor</h2>
+      <span class="sec-tag">Temporal on top · LangGraph below · LiteLLM at the floor</span>
+    </div>
+    <p class="sec-sub">Three layers, stacked. The <b>durable layer</b> (blue) holds schedules, timers, and retries — it decides <i>when</i> and guarantees <i>that</i>. It invokes the <b>reasoning layer</b> (amber/violet): a supervisor graph that routes between agent nodes — it decides <i>how</i>. Every agent node reaches the <b>model layer</b> (green) through a single router that picks the cheapest model that can do the job. Solid arrows are calls; the dashed arrow is the one seam where durability hands off to reasoning.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 980 460" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Temporal / LangGraph / LiteLLM division of labor">
+        <defs>
+          <marker id="d2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+          <marker id="d2b" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#5b8def"/></marker>
+          <marker id="d2g" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#48e5a0"/></marker>
+        </defs>
+
+        <!-- TEMPORAL LAYER -->
+        <rect x="20" y="20" width="940" height="96" rx="12" fill="none" stroke="rgba(91,141,239,.35)" stroke-dasharray="5 5"/>
+        <text class="svg-gl" x="36" y="40" fill="#5b8def">TEMPORAL · EXECUTION ACROSS TIME · durable · retried · scheduled</text>
+        <rect class="svg-box" x="40" y="52" width="150" height="50" rx="9" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="115" y="73" text-anchor="middle" font-size="11">schedules</text>
+        <text class="svg-sub" x="115" y="90" text-anchor="middle">cron · nightly window</text>
+        <rect class="svg-box" x="210" y="52" width="150" height="50" rx="9" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="285" y="73" text-anchor="middle" font-size="11">timers</text>
+        <text class="svg-sub" x="285" y="90" text-anchor="middle">prospective intents</text>
+        <rect class="svg-box" x="380" y="52" width="150" height="50" rx="9" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="455" y="73" text-anchor="middle" font-size="11">retries + backoff</text>
+        <text class="svg-sub" x="455" y="90" text-anchor="middle">exactly-once activity</text>
+        <rect class="svg-box" x="550" y="52" width="170" height="50" rx="9" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="635" y="73" text-anchor="middle" font-size="11">workflow history</text>
+        <text class="svg-sub" x="635" y="90" text-anchor="middle">resume-on-crash</text>
+        <rect class="svg-box" x="740" y="52" width="200" height="50" rx="9" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="840" y="73" text-anchor="middle" font-size="11">invokeGraph() activity</text>
+        <text class="svg-sub" x="840" y="90" text-anchor="middle">the seam ↓</text>
+
+        <!-- seam -->
+        <line x1="840" y1="102" x2="500" y2="150" stroke="#5b8def" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#d2b)"/>
+        <text x="560" y="128" fill="#5b8def" font-size="9">activity awaits graph.invoke(state)</text>
+
+        <!-- LANGGRAPH LAYER -->
+        <rect x="20" y="148" width="940" height="190" rx="12" fill="none" stroke="rgba(255,159,28,.3)" stroke-dasharray="5 5"/>
+        <text class="svg-gl" x="36" y="168" fill="#ff9f1c">LANGGRAPH · REASONING IN THE MOMENT · stateful · routed · ephemeral</text>
+
+        <!-- supervisor -->
+        <rect class="svg-box" x="400" y="178" width="180" height="52" rx="10" style="stroke:rgba(183,148,246,.6)"/>
+        <text class="svg-lbl" x="490" y="200" text-anchor="middle" font-size="11">SUPERVISOR</text>
+        <text class="svg-sub" x="490" y="217" text-anchor="middle">router · budget · order</text>
+
+        <!-- agent row -->
+        <rect class="svg-box" x="40"  y="266" width="118" height="52" rx="9" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="99" y="288" text-anchor="middle" font-size="10.5">Encoder</text><text class="svg-sub" x="99" y="304" text-anchor="middle">P00·03</text>
+        <rect class="svg-box" x="172" y="266" width="118" height="52" rx="9" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="231" y="288" text-anchor="middle" font-size="10.5">Linker</text><text class="svg-sub" x="231" y="304" text-anchor="middle">P04</text>
+        <rect class="svg-box" x="304" y="266" width="118" height="52" rx="9" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="363" y="288" text-anchor="middle" font-size="10.5">Scheduler</text><text class="svg-sub" x="363" y="304" text-anchor="middle">P05</text>
+        <rect class="svg-box" x="436" y="266" width="118" height="52" rx="9" style="stroke:rgba(255,159,28,.55)"/>
+        <text class="svg-lbl" x="495" y="288" text-anchor="middle" font-size="10.5">Triage</text><text class="svg-sub" x="495" y="304" text-anchor="middle">P06</text>
+        <rect class="svg-box" x="568" y="266" width="118" height="52" rx="9" style="stroke:rgba(72,229,160,.55)"/>
+        <text class="svg-lbl" x="627" y="288" text-anchor="middle" font-size="10.5">Recall</text><text class="svg-sub" x="627" y="304" text-anchor="middle">P07</text>
+        <rect class="svg-box" x="700" y="266" width="118" height="52" rx="9" style="stroke:rgba(72,229,160,.55)"/>
+        <text class="svg-lbl" x="759" y="288" text-anchor="middle" font-size="10.5">Consolidator</text><text class="svg-sub" x="759" y="304" text-anchor="middle">P08</text>
+        <rect class="svg-box" x="832" y="266" width="108" height="52" rx="9" style="stroke:rgba(183,148,246,.6)"/>
+        <text class="svg-lbl" x="886" y="288" text-anchor="middle" font-size="10.5">Metacog</text><text class="svg-sub" x="886" y="304" text-anchor="middle">P10</text>
+
+        <!-- supervisor → agents -->
+        <line x1="430" y1="230" x2="120" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="455" y1="230" x2="240" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="478" y1="230" x2="370" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="495" y1="230" x2="500" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="512" y1="230" x2="625" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="535" y1="230" x2="755" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+        <line x1="558" y1="230" x2="880" y2="264" stroke="#b794f6" stroke-width="1.2" marker-end="url(#d2)"/>
+
+        <!-- MODEL LAYER -->
+        <rect x="20" y="368" width="940" height="78" rx="12" fill="none" stroke="rgba(72,229,160,.3)" stroke-dasharray="5 5"/>
+        <text class="svg-gl" x="36" y="388" fill="#48e5a0">LITELLM ROUTER · MODEL LAYER · one interface · fallback · cost caps · hot-swap</text>
+        <rect class="svg-box" x="120" y="398" width="240" height="40" rx="9" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="240" y="423" text-anchor="middle" font-size="10.5">fast · Haiku / Llama-3 (Groq)</text>
+        <rect class="svg-box" x="600" y="398" width="260" height="40" rx="9" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="730" y="423" text-anchor="middle" font-size="10.5">strong · Claude Sonnet / Opus</text>
+
+        <!-- agents → router -->
+        <line x1="231" y1="318" x2="240" y2="396" stroke="#48e5a0" stroke-width="1.1" marker-end="url(#d2g)"/>
+        <line x1="627" y1="318" x2="700" y2="396" stroke="#48e5a0" stroke-width="1.1" marker-end="url(#d2g)"/>
+        <line x1="886" y1="318" x2="780" y2="396" stroke="#48e5a0" stroke-width="1.1" marker-end="url(#d2g)"/>
+        <line x1="99"  y1="318" x2="200" y2="396" stroke="#48e5a0" stroke-width="1.1" marker-end="url(#d2g)"/>
+      </svg>
+      <div class="dcap">FIG 09.2 — Temporal (blue) decides when &amp; guarantees that; LangGraph (amber/violet) decides how; LiteLLM (green) picks the model. The dashed blue line is the only seam between durability and reasoning.</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: AGENT ROSTER ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.3</span>
+      <h2>The agent roster</h2>
+      <span class="sec-tag">eight agents · each a bounded job on a plane</span>
+    </div>
+    <p class="sec-sub">Eight agents, no more. Each owns exactly one job on exactly one plane, takes a typed input, returns a typed output, and is the only thing in the system that does that job. Six are <b>fast/cheap</b> high-volume workers; the four reasoning-heavy ones run on the <b>strong</b> tier. The supervisor and metacognition live on the control plane (P10) and never touch user data directly — they route and reflect.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Agent</th><th>Plane</th><th>Job</th><th>Model class</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">Encoder</span></td>
+            <td class="plane">P00·03·09</td>
+            <td><span class="why">Raw text → typed, summarized, salience-tagged memory objects with TTL + confidence</span></td>
+            <td class="choice"><b>fast/cheap</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Linker</span></td>
+            <td class="plane">P04</td>
+            <td><span class="why">Entity resolution; upsert nodes/edges into knowledge + social graph; find associations</span></td>
+            <td class="choice"><b>fast/cheap</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Scheduler</span></td>
+            <td class="plane">P05</td>
+            <td><span class="why">Extract temporal &amp; prospective intents → register Temporal schedules/timers</span></td>
+            <td class="choice"><b>fast/cheap</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Triage</span></td>
+            <td class="plane">P06</td>
+            <td><span class="why">Urgency × importance scoring; decide interrupt vs digest vs silent</span></td>
+            <td class="choice"><b>fast/cheap</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Recall</span></td>
+            <td class="plane">P07</td>
+            <td><span class="why">Plan → hybrid retrieve → rerank → reconstruct grounded answer + confidence + citations</span></td>
+            <td class="choice"><b>strong + tools</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Consolidator</span></td>
+            <td class="plane">P08</td>
+            <td><span class="why">Nightly merge, summarize, decay, strengthen links, mine insights</span></td>
+            <td class="choice"><b>strong/batch</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Metacognition</span></td>
+            <td class="plane">P10</td>
+            <td><span class="why">Knows what it doesn't know; detects contradictions; asks clarifying questions</span></td>
+            <td class="choice"><b>strong</b></td>
+          </tr>
+          <tr>
+            <td><span class="nm">Supervisor</span></td>
+            <td class="plane">P10</td>
+            <td><span class="why">LangGraph router; decides which agents run, in what order, with what budget</span></td>
+            <td class="choice"><b>strong</b></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Why eight and not eighty</div>
+      <p>The roster is deliberately small. Every agent is a place a prompt can drift, a cost can leak, and a behavior can be hard to explain. Eight bounded agents with typed contracts are auditable; a fog of micro-agents is not. When a new capability is needed, the first question is <b>"can an existing agent's contract absorb it?"</b> — a new node is the last resort, not the first.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: AGENT CONTRACTS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.4</span>
+      <h2>Agent contracts</h2>
+      <span class="sec-tag">input · output · tools · budget · failure</span>
+    </div>
+    <p class="sec-sub">Every agent is defined by a <b>contract</b>, not a personality. Below: each agent's input shape, the JSON-ish output it must return, the tools it may call, its model class &amp; rough token budget, and — most importantly — what it does when it fails. Colour tracks the model tier: fast/cheap workers in amber, strong/tool agents in green, control-plane reasoners in violet.</p>
+
+    <div class="grid two">
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">A1</span>Encoder</h3>
+        <p class="tag">Raw text → typed memory objects. The front door.</p>
+        <ul>
+          <li><b>In:</b> <code>{ raw, source, ts, user_id }</code> — a single capture</li>
+          <li><b>Out:</b> <code>[{ type, summary, entities[], salience, ttl, confidence }]</code></li>
+          <li><b>Tools:</b> none — pure transform, no retrieval</li>
+          <li><b>Model:</b> fast/cheap · ~<b>700</b> tok in / ~300 out</li>
+          <li><b>Fails:</b> emit a single low-confidence <code>raw</code> object verbatim — never drop a capture</li>
+        </ul>
+        <div class="chips"><span class="chip">P00·03</span><span class="chip">high-volume</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">A2</span>Linker</h3>
+        <p class="tag">Resolve entities; stitch the graph.</p>
+        <ul>
+          <li><b>In:</b> <code>{ memory_objects[], user_id }</code> from Encoder</li>
+          <li><b>Out:</b> <code>{ node_upserts[], edge_upserts[], assoc[] }</code></li>
+          <li><b>Tools:</b> <code>graph.match()</code>, <code>graph.upsert()</code>, <code>embed()</code></li>
+          <li><b>Model:</b> fast/cheap · ~<b>500</b> tok in / 200 out</li>
+          <li><b>Fails:</b> create a provisional node tagged <code>unresolved</code>; the nightly Consolidator re-resolves</li>
+        </ul>
+        <div class="chips"><span class="chip">P04</span><span class="chip">idempotent upsert</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">A3</span>Scheduler</h3>
+        <p class="tag">Turn intent into a durable timer.</p>
+        <ul>
+          <li><b>In:</b> <code>{ memory_objects[], now, tz }</code></li>
+          <li><b>Out:</b> <code>{ schedules[]: { fire_at, kind, payload_ref } }</code></li>
+          <li><b>Tools:</b> <code>temporal.start_timer()</code>, <code>parse_time()</code></li>
+          <li><b>Model:</b> fast/cheap · ~<b>400</b> tok in / 150 out</li>
+          <li><b>Fails:</b> register no timer; flag the object for the morning digest so nothing is silently lost</li>
+        </ul>
+        <div class="chips"><span class="chip">P05</span><span class="chip">→ Temporal</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">A4</span>Triage</h3>
+        <p class="tag">Interrupt, digest, or stay silent.</p>
+        <ul>
+          <li><b>In:</b> <code>{ candidate, user_state, quiet_hours }</code></li>
+          <li><b>Out:</b> <code>{ action: interrupt|digest|silent, urgency, importance }</code></li>
+          <li><b>Tools:</b> <code>notify.budget()</code> (read-only)</li>
+          <li><b>Model:</b> fast/cheap · ~<b>350</b> tok in / 80 out</li>
+          <li><b>Fails:</b> default to <code>digest</code> — never escalate to <code>interrupt</code> on uncertainty</li>
+        </ul>
+        <div class="chips"><span class="chip">P06</span><span class="chip">fail-quiet</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">A5</span>Recall</h3>
+        <p class="tag">Plan → retrieve → rerank → answer, grounded.</p>
+        <ul>
+          <li><b>In:</b> <code>{ query, user_id, context_budget }</code></li>
+          <li><b>Out:</b> <code>{ answer, confidence, citations[], used_memories[] }</code></li>
+          <li><b>Tools:</b> <code>vector_search()</code>, <code>graph_walk()</code>, <code>keyword()</code>, <code>rerank()</code>, <code>fetch_object()</code></li>
+          <li><b>Model:</b> strong + tools · ~<b>4k</b> tok in / 600 out</li>
+          <li><b>Fails:</b> if confidence &lt; floor → hand control to Metacognition rather than guess</li>
+        </ul>
+        <div class="chips"><span class="chip">P07</span><span class="chip">tool-using</span><span class="chip">cited</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">A6</span>Consolidator</h3>
+        <p class="tag">The night shift (see §08).</p>
+        <ul>
+          <li><b>In:</b> <code>{ user_id, day_deltas[], corpus_ref }</code></li>
+          <li><b>Out:</b> <code>{ merges[], summaries[], retiers[], insights[] }</code></li>
+          <li><b>Tools:</b> the full graph + index write surface, batch embed</li>
+          <li><b>Model:</b> strong/batch · ~<b>12k+</b> tok / run (deltas, not corpus)</li>
+          <li><b>Fails:</b> Temporal resumes mid-flight; deltas roll to next night — never corrupts corpus</li>
+        </ul>
+        <div class="chips"><span class="chip">P08</span><span class="chip">batch tier</span><span class="chip">resumable</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">A7</span>Metacognition</h3>
+        <p class="tag">Knows what it doesn't know.</p>
+        <ul>
+          <li><b>In:</b> <code>{ trigger, claim?, retrieved?, conflict? }</code></li>
+          <li><b>Out:</b> <code>{ verdict: ground|ask|flag|backfill, question? }</code></li>
+          <li><b>Tools:</b> <code>graph.match_beliefs()</code>, <code>ask_user()</code> (deferred)</li>
+          <li><b>Model:</b> strong · ~<b>2k</b> tok in / 250 out</li>
+          <li><b>Fails:</b> default to <code>ask</code> over <code>ground</code> — silence beats a confident wrong answer</li>
+        </ul>
+        <div class="chips"><span class="chip">P10</span><span class="chip">no user data writes</span></div>
+      </div>
+
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">A8</span>Supervisor</h3>
+        <p class="tag">The router. Decides who runs, in what order, with what budget.</p>
+        <ul>
+          <li><b>In:</b> <code>{ intent, payload, budget: { hops, tokens, ms } }</code></li>
+          <li><b>Out:</b> <code>{ plan[], next_node, budget_left }</code> per step</li>
+          <li><b>Tools:</b> the graph itself — it <i>is</i> the router node</li>
+          <li><b>Model:</b> strong · ~<b>800</b> tok in / 120 out per hop</li>
+          <li><b>Fails:</b> on budget exhaustion → return best-effort + <code>partial: true</code>, never loop</li>
+        </ul>
+        <div class="chips"><span class="chip">P10</span><span class="chip">budget guard</span></div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: SUPERVISOR ROUTING POLICY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.5</span>
+      <h2>The supervisor routing policy</h2>
+      <span class="sec-tag">conditional edges over a shared state object</span>
+    </div>
+    <p class="sec-sub">The supervisor is the only agent that sees the whole job. It owns a single <b>state object</b> that every node reads and writes, and it decides the next hop with <b>conditional edges</b> — pure functions of the current state. There are three top-level intents — <code>capture</code>, <code>ask</code>, <code>nightly</code> — and each enters a different subgraph. Routing is deterministic given the state; the model is used only inside agent nodes, not to pick edges. That keeps the trace explainable.</p>
+
+    <p class="codecap">The LangGraph state object — what flows between nodes</p>
+<pre><code><span class="k">class</span> <span class="t">MnemoState</span>(TypedDict):
+    intent:      <span class="t">Literal</span>[<span class="s">"capture"</span>, <span class="s">"ask"</span>, <span class="s">"nightly"</span>]
+    payload:     dict                 <span class="cm"># the capture text or the query</span>
+    user_id:     str
+    <span class="cm"># --- working memory, written by agent nodes ---</span>
+    encoded:     list  | <span class="k">None</span>      <span class="cm"># Encoder output</span>
+    linked:      dict  | <span class="k">None</span>      <span class="cm"># Linker output</span>
+    retrieved:   list  | <span class="k">None</span>      <span class="cm"># Recall hits</span>
+    answer:      dict  | <span class="k">None</span>      <span class="cm"># { text, confidence, citations }</span>
+    conflict:    dict  | <span class="k">None</span>      <span class="cm"># Metacognition flag</span>
+    question:    str   | <span class="k">None</span>      <span class="cm"># clarifying question for the user</span>
+    <span class="cm"># --- the budget the supervisor enforces ---</span>
+    budget:      dict                 <span class="cm"># { hops_left, tokens_left, ms_left }</span>
+    trace_id:    str                  <span class="cm"># Langfuse span, threads every hop</span></code></pre>
+
+    <p class="codecap">A conditional edge — recall → maybe metacognition → maybe ask the user</p>
+<pre><code><span class="k">def</span> <span class="f">route_after_recall</span>(state: MnemoState) -&gt; str:
+    <span class="cm"># budget guard ALWAYS runs first — no infinite reasoning</span>
+    <span class="k">if</span> state[<span class="s">"budget"</span>][<span class="s">"hops_left"</span>] &lt;= <span class="n">0</span>:
+        <span class="k">return</span> <span class="s">"finish_partial"</span>
+
+    ans = state[<span class="s">"answer"</span>]
+    <span class="cm"># high-confidence, well-cited answer → ship it</span>
+    <span class="k">if</span> ans[<span class="s">"confidence"</span>] &gt;= <span class="n">0.75</span> <span class="k">and</span> ans[<span class="s">"citations"</span>]:
+        <span class="k">return</span> <span class="s">"finish"</span>
+
+    <span class="cm"># low confidence OR no citations → escalate to metacognition</span>
+    <span class="k">if</span> ans[<span class="s">"confidence"</span>] &lt; <span class="n">0.45</span> <span class="k">or</span> <span class="k">not</span> ans[<span class="s">"citations"</span>]:
+        <span class="k">return</span> <span class="s">"metacognition"</span>
+
+    <span class="cm"># borderline → one more retrieval hop, then re-route</span>
+    <span class="k">return</span> <span class="s">"recall_retry"</span>
+
+
+<span class="cm"># metacognition decides: ground anyway, ask, flag, or backfill</span>
+<span class="k">def</span> <span class="f">route_after_metacog</span>(state: MnemoState) -&gt; str:
+    v = state[<span class="s">"conflict"</span>][<span class="s">"verdict"</span>] <span class="k">if</span> state[<span class="s">"conflict"</span>] <span class="k">else</span> <span class="k">None</span>
+    <span class="k">return</span> {
+        <span class="s">"ask"</span>:      <span class="s">"ask_user"</span>,     <span class="cm"># emit clarifying question, pause graph</span>
+        <span class="s">"ground"</span>:   <span class="s">"finish"</span>,       <span class="cm"># enough to answer honestly</span>
+        <span class="s">"flag"</span>:     <span class="s">"finish_flagged"</span>,<span class="cm"># answer + "you have conflicting notes"</span>
+        <span class="s">"backfill"</span>: <span class="s">"recall_retry"</span>,  <span class="cm"># go widen the search</span>
+    }.get(v, <span class="s">"finish_partial"</span>)</code></pre>
+
+    <p class="prose"><b>Budget is a first-class citizen.</b> Every conditional edge checks <code>hops_left</code> before anything else, so the graph physically cannot loop forever — the worst case is <code>finish_partial</code> with whatever was gathered. Routing decisions are <i>state predicates</i>, not LLM calls, which means the supervisor's choices appear verbatim in the trace and can be unit-tested without a model. The model does the <i>work</i> inside nodes; the graph does the <i>control flow</i>.</p>
+
+    <div class="grid three">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">capture</span>Write path</h3>
+        <p class="tag">Fast, fan-out, fire-and-forget.</p>
+        <ul>
+          <li>Encoder → Linker → Scheduler → (Triage if salient)</li>
+          <li>No strong model unless a contradiction surfaces</li>
+          <li>Budget: <b>3 hops</b>, ~1.5k tokens, sub-second target</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">ask</span>Read path</h3>
+        <p class="tag">Plan, retrieve, ground, maybe ask back.</p>
+        <ul>
+          <li>Recall → (low conf) → Metacognition → maybe ask_user</li>
+          <li>Strong model + tools; conditional escalation</li>
+          <li>Budget: <b>5 hops</b>, ~6k tokens, ~2s target</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">nightly</span>Batch path</h3>
+        <p class="tag">One Temporal workflow per user.</p>
+        <ul>
+          <li>Consolidator subgraph (the six jobs, §08)</li>
+          <li>Strong/batch model; no latency budget</li>
+          <li>Budget: <b>by deltas</b>, resumable, off-peak</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: WORKED TRACE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.6</span>
+      <h2>A worked trace</h2>
+      <span class="sec-tag">one "ask" that misses → metacognition → a clarifying question</span>
+    </div>
+    <p class="sec-sub">The most instructive path is a recall that <i>doesn't</i> succeed cleanly. The user asks something ambiguous, recall lands a weak answer, and instead of confabulating, the system routes to metacognition and asks one good question. Each step shows the state mutation and the routing decision that follows it.</p>
+
+    <div class="flow">
+      <div class="step" style="--c:var(--cold)">
+        <div class="no">1</div>
+        <div>
+          <h4>Temporal activity invokes the ask graph</h4>
+          <p>A request arrives: <code>"what did I decide about the offer?"</code>. The API enqueues a short-lived Temporal activity which calls <code>graph.ainvoke(state)</code> with <code>intent="ask"</code>, <code>budget={hops:5}</code>, a fresh <code>trace_id</code>. Durability is now guaranteed; reasoning begins.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--violet)">
+        <div class="no">2</div>
+        <div>
+          <h4>Supervisor routes to Recall</h4>
+          <p>Intent is <code>ask</code> → the supervisor's entry edge sends the state straight to the Recall node. <code>hops_left: 5 → 4</code>. No model call yet — this is a pure state predicate.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--live)">
+        <div class="no">3</div>
+        <div>
+          <h4>Recall plans, retrieves, reranks — and comes up thin</h4>
+          <p>Recall calls <code>vector_search</code> + <code>graph_walk</code>. There are <i>two</i> offers in the corpus — a job offer and a house offer — and the query disambiguates neither. It returns <code>{ answer:"…", confidence:0.38, citations:[2 conflicting] }</code>.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--violet)">
+        <div class="no">4</div>
+        <div>
+          <h4>route_after_recall fires → metacognition</h4>
+          <p><code>confidence 0.38 &lt; 0.45</code> → the edge routes to Metacognition, not <code>finish</code>. The supervisor refuses to ship a sub-threshold answer. <code>hops_left: 4 → 3</code>.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--rose)">
+        <div class="no">5</div>
+        <div>
+          <h4>Metacognition recognizes the ambiguity</h4>
+          <p>It inspects the two citations, sees they describe <i>different</i> entities under one word, and returns <code>{ verdict:"ask", question:"Do you mean the Acme job offer or the offer on the flat in Lisbon?" }</code>. It does <b>not</b> pick one.</p>
+        </div>
+      </div>
+      <div class="step" style="--c:var(--cool)">
+        <div class="no">6</div>
+        <div>
+          <h4>route_after_metacog → ask_user, graph pauses</h4>
+          <p>The clarifying question is emitted; the graph checkpoints and returns control to the Temporal activity, which surfaces the question and durably awaits the reply. <b>One hop later, the user answers — the graph resumes from the checkpoint, not the start</b>, runs a tightly-scoped Recall on the resolved entity, and ships a cited, high-confidence answer.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <div class="lab">The contrast that matters</div>
+      <p>A single-shot RAG pipeline answers step 3 with a confident guess — and is wrong half the time. MNEMO's graph treats <code>confidence 0.38</code> as a routing signal, spends one extra hop on metacognition, and converts a likely-wrong answer into a five-word question. The user does a trivial amount of work; the system never bluffs. That is the entire reason the reasoning layer is a <i>graph</i> and not a function.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: TEMPORAL <> LANGGRAPH SEAM ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.7</span>
+      <h2>The Temporal ↔ LangGraph seam</h2>
+      <span class="sec-tag">durability outside, statefulness inside</span>
+    </div>
+    <p class="sec-sub">This is the integration point the whole section is built around. A Temporal <b>workflow</b> orchestrates across time — it owns the schedule, the retry policy, and the durable history. Inside it, a Temporal <b>activity</b> is the single seam where it hands a unit of work to a LangGraph graph. The activity is retried and timed out by Temporal; the reasoning inside is checkpointed by LangGraph. Neither layer reaches into the other's concerns.</p>
+
+    <p class="codecap">The seam — a Temporal activity invokes a LangGraph graph</p>
+<pre><code><span class="cm"># ---- TEMPORAL SIDE: durability, retries, timeouts ----</span>
+<span class="k">@activity.defn</span>
+<span class="k">async def</span> <span class="f">run_ask_graph</span>(req: AskRequest) -&gt; AskResult:
+    <span class="cm"># LangGraph checkpointer is keyed by the Temporal run id,</span>
+    <span class="cm"># so a retried activity RESUMES the graph, never restarts it.</span>
+    cfg = {<span class="s">"configurable"</span>: {<span class="s">"thread_id"</span>: activity.info().workflow_run_id}}
+    state = <span class="f">init_state</span>(intent=<span class="s">"ask"</span>, payload=req.payload, budget=req.budget)
+    result = <span class="k">await</span> ASK_GRAPH.<span class="f">ainvoke</span>(state, cfg)   <span class="cm"># ← THE SEAM</span>
+    <span class="k">return</span> <span class="f">AskResult</span>.from_state(result)
+
+
+<span class="k">@workflow.defn</span>
+<span class="k">class</span> <span class="t">AskWorkflow</span>:
+    <span class="k">@workflow.run</span>
+    <span class="k">async def</span> <span class="f">run</span>(self, req: AskRequest) -&gt; AskResult:
+        <span class="k">return</span> <span class="k">await</span> workflow.<span class="f">execute_activity</span>(
+            run_ask_graph, req,
+            start_to_close_timeout=timedelta(seconds=<span class="n">30</span>),
+            retry_policy=RetryPolicy(
+                initial_interval=timedelta(seconds=<span class="n">1</span>),
+                backoff_coefficient=<span class="n">2.0</span>,
+                maximum_attempts=<span class="n">4</span>,           <span class="cm"># then surface, don't loop</span>
+            ),
+        )
+        <span class="cm"># Temporal guarantees this returns exactly once, even across</span>
+        <span class="cm"># worker crashes. The graph guarantees the reasoning is coherent.</span></code></pre>
+
+    <div class="deflist">
+      <div class="drow"><dt>who owns retries</dt><dd><b>Temporal.</b> A flaky provider, an evicted pod, a network blip — the activity is re-executed with backoff. The graph never writes retry code.</dd></div>
+      <div class="drow"><dt>who owns state</dt><dd><b>LangGraph.</b> The working memory between agent nodes lives in the graph's checkpointer, keyed by the Temporal run id — so a retry <i>resumes</i> rather than recomputes.</dd></div>
+      <div class="drow"><dt>who owns the clock</dt><dd><b>Temporal.</b> Schedules (nightly), timers (prospective intents), and <code>start_to_close_timeout</code> are all Temporal. LangGraph has no concept of wall-clock time.</dd></div>
+      <div class="drow"><dt>who owns branching</dt><dd><b>LangGraph.</b> Which agent runs next is a conditional edge. Temporal sees one opaque activity; it does not know there are eight agents inside.</dd></div>
+      <div class="drow"><dt>where LangChain sits</dt><dd>Nowhere on this path. It contributes <b>loaders</b> (PDF/HTML/email parsers feeding the Encoder) and <b>provider adapters</b> consumed by LiteLLM — never orchestration.</dd></div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">Why the checkpointer is keyed by the Temporal run id</div>
+      <p>This single line — <code>thread_id = workflow_run_id</code> — is what makes the two layers compose. If the activity dies after metacognition asked its question, Temporal re-runs <code>run_ask_graph</code>; because the checkpointer thread matches the run id, LangGraph reloads the exact state and continues from <code>ask_user</code> instead of re-planning, re-retrieving, and re-billing the strong model. Durability (Temporal) and statefulness (LangGraph) meet on one key, and the expensive work is never repeated.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: MODEL ROUTER ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.8</span>
+      <h2>The model router</h2>
+      <span class="sec-tag">LiteLLM · one interface · right model per job</span>
+    </div>
+    <p class="sec-sub">Every model call in MNEMO — from every agent — goes through <b>one</b> interface: a LiteLLM router. Agents ask for a <i>model class</i> (<code>fast</code> or <code>strong</code>), not a vendor. The router maps the class to a concrete model, enforces per-class cost caps, falls back on provider errors, and lets the whole fleet hot-swap models behind a config change. No agent ever imports an SDK or hard-codes a model name.</p>
+
+    <p class="codecap">Agents request a class; the router resolves it</p>
+<pre><code><span class="cm"># ingest agents — high volume, latency-sensitive, cheap</span>
+out = <span class="k">await</span> router.<span class="f">acompletion</span>(model=<span class="s">"fast"</span>,  messages=msgs)
+<span class="cm"># reasoning agents — recall / consolidation / metacognition</span>
+out = <span class="k">await</span> router.<span class="f">acompletion</span>(model=<span class="s">"strong"</span>, messages=msgs, tools=TOOLS)
+
+<span class="cm"># router config (yaml) — a class is a fallback chain + a cost cap</span>
+model_list:
+  - model_name: <span class="s">fast</span>      <span class="cm"># Haiku primary, Llama-3-70B on Groq as backup</span>
+    litellm_params: { model: <span class="s">claude-haiku</span>,  max_budget: <span class="n">0.002</span> }
+    fallbacks:      [ <span class="s">groq/llama-3-70b</span> ]
+  - model_name: <span class="s">strong</span>    <span class="cm"># Sonnet default, Opus for hard recall</span>
+    litellm_params: { model: <span class="s">claude-sonnet</span>, max_budget: <span class="n">0.06</span> }
+    fallbacks:      [ <span class="s">claude-opus</span> ]</code></pre>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Agent</th><th>Model class</th><th>Concrete (default → fallback)</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="nm">Encoder</span></td><td class="choice"><b>fast</b></td><td><code>Haiku → Llama-3-70B (Groq)</code></td><td><span class="why">Runs on every capture; cheap, structured transform, no reasoning depth needed</span></td></tr>
+          <tr><td><span class="nm">Linker</span></td><td class="choice"><b>fast</b></td><td><code>Haiku → Llama-3-70B (Groq)</code></td><td><span class="why">Entity match is pattern work; the graph does the heavy lifting, not the model</span></td></tr>
+          <tr><td><span class="nm">Scheduler</span></td><td class="choice"><b>fast</b></td><td><code>Haiku → Llama-3-70B (Groq)</code></td><td><span class="why">Time parsing + intent extraction; narrow, well-bounded, high volume</span></td></tr>
+          <tr><td><span class="nm">Triage</span></td><td class="choice"><b>fast</b></td><td><code>Haiku → Llama-3-70B (Groq)</code></td><td><span class="why">A scoring decision on a small context; speed matters more than nuance</span></td></tr>
+          <tr><td><span class="nm">Recall</span></td><td class="choice"><b>strong</b></td><td><code>Sonnet → Opus</code></td><td><span class="why">Multi-step planning, tool use, grounded synthesis with citations — quality is the product</span></td></tr>
+          <tr><td><span class="nm">Consolidator</span></td><td class="choice"><b>strong/batch</b></td><td><code>Sonnet (batch tier)</code></td><td><span class="why">Abstraction &amp; contradiction reasoning; off-peak batch pricing makes it affordable</span></td></tr>
+          <tr><td><span class="nm">Metacognition</span></td><td class="choice"><b>strong</b></td><td><code>Sonnet → Opus</code></td><td><span class="why">Judging uncertainty and conflict is the hardest reasoning; cheap models bluff</span></td></tr>
+          <tr><td><span class="nm">Supervisor</span></td><td class="choice"><b>strong</b></td><td><code>Sonnet</code></td><td><span class="why">Only invoked for genuinely ambiguous plans; most routing is pure code, no call</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">Hot-swap, fallback, cost cap — three reasons the router exists</div>
+      <p><b>Hot-swap:</b> when a cheaper or smarter model ships, you change one yaml line and the entire fleet moves — no agent code touched. <b>Fallback:</b> if the primary provider 5xxes or rate-limits, LiteLLM transparently retries the next model in the class chain, so a single vendor outage degrades quality rather than availability. <b>Cost cap:</b> each class carries a per-call <code>max_budget</code>; a runaway prompt is killed before it bankrupts a request. The router is the one place all three live, which is exactly why no agent is allowed to call a provider directly.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 9: METACOGNITION DEEP-DIVE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.9</span>
+      <h2>Metacognition — knowing what it doesn't know</h2>
+      <span class="sec-tag">the agent that chooses silence over a confident lie</span>
+    </div>
+    <p class="sec-sub">Metacognition is the agent most responsible for trust. Its entire job is epistemic humility, made operational: detect when the system is about to assert something it shouldn't, and intervene. It is invoked not on a schedule but on <b>triggers</b> raised by other agents, and it has exactly four moves.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">T1</span>Low recall confidence</h3>
+        <p class="tag">Recall returns below the confidence floor.</p>
+        <ul>
+          <li>Trigger: <code>answer.confidence &lt; 0.45</code> or no citations</li>
+          <li>Move: <b>ask</b> a clarifying question, or <b>backfill</b> with a wider retrieval</li>
+          <li>Never: pass the weak answer through as if it were solid</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--rose)">
+        <h3><span class="ix">T2</span>Detected contradiction</h3>
+        <p class="tag">Two of the user's own claims disagree.</p>
+        <ul>
+          <li>Trigger: J5 (§08.7) or recall surfaces opposed beliefs on one subject</li>
+          <li>Move: <b>flag</b> — answer with "your notes conflict here", show both</li>
+          <li>Never: silently pick a winner between the user's two selves</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">T3</span>Ambiguous capture</h3>
+        <p class="tag">An incoming capture could mean several things.</p>
+        <ul>
+          <li>Trigger: Encoder/Linker emit <code>unresolved</code> or multi-referent</li>
+          <li>Move: defer a gentle <b>ask</b> to the next natural touchpoint</li>
+          <li>Never: interrupt mid-capture to interrogate the user</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">T4</span>Missing prerequisite</h3>
+        <p class="tag">An answer needs a fact the corpus lacks.</p>
+        <ul>
+          <li>Trigger: recall plan references an entity with no resolved node</li>
+          <li>Move: <b>backfill</b> — request the missing fact rather than infer it</li>
+          <li>Never: hallucinate the gap to complete a tidy answer</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The rule metacognition enforces for the whole system</div>
+      <p>A memory system that confabulates is worse than no memory system, because the user <i>trusts</i> it. So metacognition's default, whenever its own confidence is itself uncertain, is to <b>ask rather than assert</b> and to <b>flag rather than reconcile</b>. It would rather say "I'm not sure — did you mean the Acme offer?" than produce a fluent, plausible, wrong sentence. This is the single behavior that lets the rest of the system be fast and shallow: the slow, careful check happens here, exactly when it's needed, and nowhere else.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 10: COST & CONCURRENCY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.10</span>
+      <h2>Cost &amp; concurrency</h2>
+      <span class="sec-tag">cheap-by-default · strong-when-it-counts</span>
+    </div>
+    <p class="sec-sub">The economic shape of the system follows directly from the roster. The high-volume work — encoding, linking, scheduling, triage on every capture — runs on the fast tier, so the overwhelming majority of all model calls are cheap. The strong model is reserved for recall, the nightly consolidation, and metacognition's interventions — moments where quality is the product.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--live)"><div class="v">~88%</div><div class="l">of model calls on the fast/cheap tier (ingest is high-volume)</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">~12%</div><div class="l">strong-model calls — recall, nightly, metacognition only</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">3–5</div><div class="l">agent hops per request (capture ≈ 3, ask ≈ 5)</div></div>
+      <div class="stat" style="--c:var(--cold)"><div class="v">&lt;1%</div><div class="l">requests that escalate to metacognition + a clarifying ask</div></div>
+    </div>
+
+    <p class="prose">The concurrency story mirrors §08's scheduling. Capture and recall graphs are short-lived, stateless-between-requests activities that scale horizontally with no cross-user coordination. The nightly Consolidator is one durable workflow <i>per user</i>, sharded by <code>user_id</code> and anchored to the user's timezone — so the strong-model load smears across all 24 hours instead of spiking. The result: the fast fleet is sized for live traffic, the strong fleet for a steady nightly trickle, and the strong model never sits on the critical path of a high-volume operation.</p>
+  </section>
+
+  <!-- ===================== SECTION 11: OBSERVABILITY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.11</span>
+      <h2>Observability — every hop is traced</h2>
+      <span class="sec-tag">Langfuse · "why did it say that?"</span>
+    </div>
+    <p class="sec-sub">A multi-agent system you can't inspect is a multi-agent system you can't trust. Every agent hop, every routing decision, every model call, and every tool invocation is emitted as a span under a single <code>trace_id</code> that threads the whole job — the same id that lives on the LangGraph state object. When a user asks "why did it say that?", the answer is a tree, not a guess.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>one trace per job</dt><dd>The <code>trace_id</code> minted at the Temporal activity flows through every node in the graph and onto every LiteLLM call, so the entire <code>ask</code> or <code>capture</code> is one navigable tree in <b>Langfuse</b>.</dd></div>
+      <div class="drow"><dt>routing decisions logged</dt><dd>Because edges are pure predicates (§09.5), each decision — <code>route_after_recall → metacognition because conf 0.38</code> — is recorded as a span attribute. The control flow is reconstructable without re-running anything.</dd></div>
+      <div class="drow"><dt>model calls itemized</dt><dd>Each call records model class, resolved model, token counts, latency, cost, and any fallback that fired — so cost regressions and provider flakiness are visible per agent.</dd></div>
+      <div class="drow"><dt>citations as evidence</dt><dd>Recall's <code>citations[]</code> and <code>used_memories[]</code> are attached to the answer span, so "why did it say that?" resolves to the exact memory objects that grounded the claim.</dd></div>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">The thread to §12</div>
+      <p>These traces are not just for debugging — they are the raw material for quality and evals (§12). Every clarifying question metacognition asks, every low-confidence recall, every fallback the router fires is a labeled signal. The eval harness replays traces against golden answers, measures grounding and citation accuracy, and feeds regressions back into prompts and routing thresholds. Observability here is the on-ramp to measurable quality there.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 12: FAILURE & EDGE CASES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">09.12</span>
+      <h2>Failure &amp; edge cases</h2>
+      <span class="sec-tag">retry on Temporal · cap on the graph · fallback on the router</span>
+    </div>
+    <p class="sec-sub">Each failure has a single, obvious owner — which is the whole point of the split. Time-and-durability failures are Temporal's; reasoning-loop failures are the supervisor's budget guard; model failures are the router's. No failure mode requires two layers to coordinate, and none is allowed to silently lose user data or loop forever.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Edge case</th><th>Detection</th><th>Mitigation</th><th>User-visible effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="nm">An agent times out</span><div class="alt">Recall hangs on a slow tool</div></td>
+            <td>Temporal <code>start_to_close_timeout</code> lapses on the activity</td>
+            <td><b>Temporal retries with backoff</b> (≤4 attempts). The LangGraph checkpointer (keyed by run id) resumes from the last completed node — the slow tool call is re-tried, not the whole plan.</td>
+            <td class="choice"><b>None / slight delay</b> — same answer, seconds later</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Supervisor loops</span><div class="alt">recall ↔ retry never converges</div></td>
+            <td>Every conditional edge checks <code>hops_left</code> first</td>
+            <td><b>Budget cap / max hops.</b> At <code>hops_left == 0</code> the only edge is <code>finish_partial</code> — the graph returns the best answer gathered so far with <code>partial: true</code>. Looping is structurally impossible.</td>
+            <td class="choice"><b>Best-effort answer</b> — flagged as partial</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Model provider down</span><div class="alt">primary 5xxes / rate-limits</div></td>
+            <td>LiteLLM sees the error from the primary model</td>
+            <td><b>Router fallback.</b> The class's fallback chain fires — <code>Haiku → Llama-3 (Groq)</code>, <code>Sonnet → Opus</code> — so a vendor outage degrades to a backup model rather than failing the request.</td>
+            <td class="choice"><b>None</b> — possibly minor quality shift</td>
+          </tr>
+          <tr>
+            <td><span class="nm">A tool call fails</span><div class="alt">graph walk errors mid-recall</div></td>
+            <td>Tool raises inside the Recall node</td>
+            <td><b>Graceful degrade.</b> Recall drops the failed retrieval path, continues with the surviving ones (vector + keyword), and <i>lowers its reported confidence</i> — which naturally routes to metacognition rather than a false-confident answer.</td>
+            <td class="choice"><b>Lower-confidence answer</b> or a clarifying ask</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Capture graph partially fails</span><div class="alt">Linker errors after Encoder ran</div></td>
+            <td>Linker node raises; Encoder output already in state</td>
+            <td>The encoded object is <b>still persisted</b> with an <code>unresolved</code> tag; the nightly Consolidator re-runs linking. A capture is never lost because a downstream agent stumbled.</td>
+            <td class="choice"><b>None</b> — entity resolved overnight</td>
+          </tr>
+          <tr>
+            <td><span class="nm">Nightly workflow evicted</span><div class="alt">batch pod killed mid-consolidation</div></td>
+            <td>Temporal heartbeat lapses; activity un-acked</td>
+            <td>Temporal <b>resumes on a new worker</b> from the last completed job (§08.10). Idempotent activities make the re-delivered step a safe overwrite; deltas roll forward if the night can't finish.</td>
+            <td class="choice"><b>None</b> — corpus consolidated later, never corrupted</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <div class="lab">Why the failure table has one owner per row</div>
+      <p>Notice that no row needs Temporal <i>and</i> the supervisor <i>and</i> the router to cooperate. A timeout is Temporal's. A loop is the budget guard's. A provider outage is the router's. A bad tool call is the node's. The clean split from §09.1 isn't just an architecture diagram — it's what makes every failure have a single, testable, obvious answer. That is the dividend of refusing to let one framework do two jobs.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="08-consolidation.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 08 · Consolidation</div>
+    </a>
+    <a class="next" href="10-full-stack.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 10 · The full stack</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">two orchestrators · <b>Temporal endures · LangGraph reasons</b> · one thin seam · eight bounded agents</div>
+    <div class="sig">MNEMO://OS · § 09 · MULTI-AGENT · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

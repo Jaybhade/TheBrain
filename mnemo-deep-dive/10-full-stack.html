@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — § 10 · The Full Stack</title>
+<link rel="stylesheet" href="mnemo.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="row">
+    <a class="brand" href="index.html"><b>MNEMO</b>://DEEP-DIVE</a>
+    <span class="crumb">§ 10 · THE FULL STACK</span>
+    <span class="spacer"></span>
+    <a class="nl" href="index.html">↩ index</a>
+    <a class="nl" href="../mnemo-architecture.html">master spec</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow"><span class="dot"></span> § 10 · The Stack</div>
+    <h1>The Full<br><span class="l2">Stack</span></h1>
+    <div class="subline">// every box on the topology (§03) named, justified, and given an escape hatch — the concrete tools a small, strong team can ship on this week and still scale on next year.</div>
+    <p class="lede">This is the opinionated layer. Each choice below is <b>managed-first</b> (someone else carries the pager at 3am), <b>swappable</b> (we talk to it through an interface, never its proprietary surface), and comes with a clear <b>"graduate to"</b> — the bigger, hairier system we move to <i>only</i> when a specific metric forces our hand. The goal is not the perfect stack; it is the stack that lets four engineers stand up capture, recall, consolidation, and proactivity in weeks, and never have to rewrite the parts that worked. We do not run five datastores on day one. We start in Postgres and earn every new box.</p>
+    <div class="planes-row">
+      <span class="plane-pill">P00 · Clients</span>
+      <span class="plane-pill">P01 · Edge</span>
+      <span class="plane-pill">P02 · Services</span>
+      <span class="plane-pill">P03 · Orchestration &amp; AI</span>
+      <span class="plane-pill">P04 · Data</span>
+      <span class="plane-pill">P09 · Ops</span>
+    </div>
+    <div class="law">
+      <div class="lab">The stack invariant</div>
+      <code><span class="h">choice</span><span class="o">(</span><span class="c">layer</span><span class="o">)</span> <span class="o">=</span> <span class="v">managed</span> <span class="o">∧</span> <span class="v">swappable</span> <span class="o">∧</span> <span class="v">has(</span><span class="c">graduate_to</span><span class="v">)</span></code>
+      <code><span class="o">∀ tool:</span> <span class="v">behind_interface(tool)</span> <span class="o">∧</span> <span class="v">migration_trigger(tool)</span> <span class="o">≠ ∅</span></code>
+      <p>Two promises. The first line: every pick is something we rent, not run, can replace without rewriting callers, and know how to grow out of. The second: nothing is wired in directly — providers sit behind LiteLLM, datastores behind a repository, queues behind a port — and every "start small" choice ships with the exact metric that says <i>now stand up the bigger thing</i>. We migrate on a trigger, not a vibe.</p>
+    </div>
+  </header>
+
+  <!-- ===================== SECTION 1: DECISION CRITERIA ===================== -->
+  <section class="sec" style="border-top:none;margin-top:14px;padding-top:6px">
+    <div class="sec-head">
+      <span class="sec-code">10.1</span>
+      <h2>The four principles behind every pick</h2>
+      <span class="sec-tag">managed-first · swappable · right-language · graduate-not-rewrite</span>
+    </div>
+    <p class="sec-sub">Before the table, the rules that generated it. Every row downstream is an application of exactly these four principles — and where a row looks surprising, it is because one principle outweighed another for that specific layer.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>managed-first</dt><dd>Rent the undifferentiated heavy lifting. A four-person team has no business running its own Postgres HA, Kafka cluster, or vector store on day one. We pay Neon, Upstash, Temporal Cloud, and Cloudflare to carry the pager so we can spend our scarce attention on the parts of MNEMO that are <b>actually novel</b> — the write path, the recall fusion, the consolidation jobs.</dd></div>
+      <div class="drow"><dt>swappable</dt><dd>Never let a vendor's proprietary API leak into business logic. LLMs sit behind <code>LiteLLM</code>; datastores behind a repository interface; the event bus behind a port. The test: <i>could we replace this tool in a week without touching the cognition service?</i> If not, it is wired wrong.</dd></div>
+      <div class="drow"><dt>right language for the job</dt><dd><b>TypeScript</b> owns the product BFF, the web app, and the clients — one type system from the phone to the API. <b>Python</b> owns cognition — it is where the agent, embedding, and LLM ecosystem actually lives. We don't force one language across a boundary it doesn't fit; we put a clean contract between them.</dd></div>
+      <div class="drow"><dt>graduate, don't rewrite</dt><dd>Start in the simplest thing that works (pgvector, pg/AGE, Railway) and have a <b>named successor</b> for each (Qdrant, Neo4j, AWS). Crucially: the start and the graduate-to speak the same shape behind our interface, so graduating is a data migration, not a rewrite. §10.5 gives the exact trigger for each move.</dd></div>
+    </div>
+
+    <p class="prose">These principles also encode what we are <i>willing to be bad at early</i>. We accept pgvector's filtered-hybrid latency until we have the vectors to justify Qdrant. We accept AGE's graph-walk ceiling until our walks get deep enough to need Neo4j. Being deliberately, temporarily unsophisticated in the data layer is what buys the team the time to be sophisticated in the cognition layer — which is the only layer a user can feel.</p>
+  </section>
+
+  <!-- ===================== SECTION 2: THE STACK AS LAYERS (SVG) ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.2</span>
+      <h2>The stack, top to bottom</h2>
+      <span class="sec-tag">client → edge → services → AI → data → ops</span>
+    </div>
+    <p class="sec-sub">Six bands. Capture and recall enter at the top through clients, hit the edge for an instant ACK, fan into the product and cognition services, which lean on the orchestration &amp; AI layer for durable agent work, all grounded on the data layer — with ops wrapping the whole thing. Everything below is an expansion of this picture.</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The MNEMO stack as six layers">
+        <defs>
+          <marker id="sd" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 Z" fill="#8595a3"/></marker>
+        </defs>
+
+        <!-- CLIENTS -->
+        <rect class="svg-box" x="60" y="20" width="840" height="56" rx="10" style="stroke:rgba(72,229,160,.5)"/>
+        <text class="svg-lbl" x="80" y="44" font-size="11" fill="#48e5a0">CLIENTS</text>
+        <text class="svg-sub" x="80" y="62">Expo (RN) · Next.js · Tauri quick-capture · whisper.cpp on-device STT</text>
+
+        <!-- EDGE -->
+        <rect class="svg-box" x="60" y="92" width="840" height="56" rx="10" style="stroke:rgba(55,196,245,.5)"/>
+        <text class="svg-lbl" x="80" y="116" font-size="11" fill="#37c4f5">EDGE</text>
+        <text class="svg-sub" x="80" y="134">Cloudflare Workers + Hono — global instant-ACK capture API · R2 audio</text>
+
+        <!-- SERVICES -->
+        <rect class="svg-box" x="60" y="164" width="410" height="56" rx="10" style="stroke:rgba(255,159,28,.5)"/>
+        <text class="svg-lbl" x="80" y="188" font-size="11" fill="#ff9f1c">PRODUCT API</text>
+        <text class="svg-sub" x="80" y="206">NestJS (TS) — BFF, auth, ACL, the "ask" surface</text>
+
+        <rect class="svg-box" x="490" y="164" width="410" height="56" rx="10" style="stroke:rgba(255,86,48,.5)"/>
+        <text class="svg-lbl" x="510" y="188" font-size="11" fill="#ff5630">COGNITION</text>
+        <text class="svg-sub" x="510" y="206">FastAPI (Python) — encode · recall · embed · agents</text>
+
+        <!-- ORCHESTRATION & AI -->
+        <rect class="svg-box" x="60" y="236" width="840" height="56" rx="10" style="stroke:rgba(183,148,246,.5)"/>
+        <text class="svg-lbl" x="80" y="260" font-size="11" fill="#b794f6">ORCHESTRATION &amp; AI</text>
+        <text class="svg-sub" x="80" y="278">Temporal (schedules/retries) · LangGraph (agent graphs) · LiteLLM router → Claude / Haiku / Voyage</text>
+
+        <!-- DATA -->
+        <rect class="svg-box" x="60" y="308" width="840" height="76" rx="10" style="stroke:rgba(91,141,239,.5)"/>
+        <text class="svg-lbl" x="80" y="332" font-size="11" fill="#5b8def">DATA</text>
+        <text class="svg-sub" x="80" y="350">Postgres/Neon (truth) · pgvector→Qdrant · pg FTS+trgm · pg/AGE→Neo4j</text>
+        <text class="svg-sub" x="80" y="368">Redis/Upstash (working set) · NATS JetStream (WAL) · Cloudflare R2 (cold/audio)</text>
+
+        <!-- OPS -->
+        <rect class="svg-box" x="60" y="400" width="840" height="50" rx="10" style="stroke:rgba(154,166,232,.5)"/>
+        <text class="svg-lbl" x="80" y="422" font-size="11" fill="#9aa6e8">PLATFORM / OPS</text>
+        <text class="svg-sub" x="80" y="440">Clerk auth · Langfuse + OTel/Sentry · Fly/Railway→AWS · GitHub Actions + Pulumi</text>
+
+        <!-- flow spine -->
+        <line x1="480" y1="76" x2="480" y2="90"  stroke="#8595a3" stroke-width="1.4" marker-end="url(#sd)"/>
+        <line x1="480" y1="148" x2="480" y2="162" stroke="#8595a3" stroke-width="1.4" marker-end="url(#sd)"/>
+        <line x1="695" y1="220" x2="695" y2="234" stroke="#8595a3" stroke-width="1.4" marker-end="url(#sd)"/>
+        <line x1="480" y1="292" x2="480" y2="306" stroke="#8595a3" stroke-width="1.4" marker-end="url(#sd)"/>
+      </svg>
+      <div class="dcap">FIG 10.2 — six bands. Clients capture; the edge ACKs instantly; product (TS) and cognition (Python) split the work; orchestration &amp; AI carry durable agent jobs; the data layer grounds everything; ops wraps it all. The dashed arrows are the capture/recall spine.</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 3: THE FULL TABLE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.3</span>
+      <h2>The full stack table</h2>
+      <span class="sec-tag">layer · choice · why · alternative</span>
+    </div>
+    <p class="sec-sub">The whole stack in one place. <b>The pick is bold</b>; the <span class="alt">alternative</span> is the credible runner-up we'd reach for if a constraint shifted (different team skillset, different compliance posture, different cost curve). Where you see <code>X → Y</code>, X is what we ship on and Y is the named graduate-to from §10.5.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Layer</th><th>Choice</th><th>Why</th><th>Alt</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="plane">Mobile / capture</td><td class="choice"><b>Expo</b> (React Native, TS)</td><td class="why">One codebase, native mic + push, fast OTA iteration on the surface that matters most.</td><td><span class="alt">Flutter</span></td></tr>
+          <tr><td class="plane">Web</td><td class="choice"><b>Next.js</b> (App Router)</td><td class="why">Dashboard, the "ask" surface, and marketing from one TS app; server components for grounded reads.</td><td><span class="alt">Remix</span></td></tr>
+          <tr><td class="plane">Desktop quick-capture</td><td class="choice"><b>Tauri</b> / macOS notch</td><td class="why">Global hotkey capture in a tiny native binary — friction-free thought-drop without an Electron tax.</td><td><span class="alt">Electron</span></td></tr>
+          <tr><td class="plane">On-device STT</td><td class="choice"><b>whisper.cpp</b> / WhisperKit</td><td class="why">Instant local draft; privacy; works offline. The transcript exists before the network does.</td><td><span class="alt">native STT</span></td></tr>
+          <tr><td class="plane">Server STT</td><td class="choice"><b>Deepgram</b> / Whisper-v3 (Groq)</td><td class="why">Accuracy pass + diarization, fast and cheap. Reconciles the on-device draft against ground truth.</td><td><span class="alt">AssemblyAI</span></td></tr>
+          <tr><td class="plane">Edge / capture API</td><td class="choice"><b>Cloudflare Workers</b> + Hono</td><td class="why">Global low-latency instant-ACK; the capture endpoint lives close to every user (§04).</td><td><span class="alt">Fly edge</span></td></tr>
+          <tr><td class="plane">Product API</td><td class="choice"><b>NestJS</b> (TS)</td><td class="why">Structured BFF: auth, ACL, request shaping, the read surface — opinionated and typed end-to-end.</td><td><span class="alt">Go / Fiber</span></td></tr>
+          <tr><td class="plane">Cognition service</td><td class="choice"><b>FastAPI</b> (Python)</td><td class="why">Home of the agent / embedding / LLM ecosystem; where encode, recall, and consolidation live.</td><td><span class="alt">TS + AI SDK</span></td></tr>
+          <tr><td class="plane">Durable orchestration</td><td class="choice"><b>Temporal</b> (Cloud)</td><td class="why">Schedules, timers, retries, nightly consolidation — the control plane &amp; scheduler for all background work.</td><td><span class="alt">Inngest</span></td></tr>
+          <tr><td class="plane">Agent graphs</td><td class="choice"><b>LangGraph</b></td><td class="why">Stateful, durable, supervisor pattern — the multi-agent system (§09) is a graph, not a prompt chain.</td><td><span class="alt">Pydantic-AI</span></td></tr>
+          <tr><td class="plane">Model router</td><td class="choice"><b>LiteLLM</b> / Portkey</td><td class="why">Fallback, cost caps, hot-swap, one interface. Every model call in the system goes through here.</td><td><span class="alt">OpenRouter</span></td></tr>
+          <tr><td class="plane">Reasoning LLM</td><td class="choice"><b>Claude</b> (Sonnet / Opus)</td><td class="why">Long context, strong tool use, grounded synthesis — the recall composer and consolidation brain.</td><td><span class="alt">GPT / Gemini</span></td></tr>
+          <tr><td class="plane">Fast LLM</td><td class="choice"><b>Haiku</b> / Llama-3 on Groq</td><td class="why">High-volume ingest classification &amp; triage, cheap. The attention gate and encoder's workhorse.</td><td><span class="alt">Gemini Flash</span></td></tr>
+          <tr><td class="plane">Embeddings</td><td class="choice"><b>Voyage-3</b> / text-embedding-3</td><td class="why">Quality retrieval; open <code>bge</code>/<code>nomic</code> for a private/self-host tier without changing callers.</td><td><span class="alt">Cohere</span></td></tr>
+          <tr><td class="plane">System of record</td><td class="choice"><b>Postgres</b> (Neon)</td><td class="why">Truth, metadata, ACL, JSONB, branching. The one thing every other store is derived from.</td><td><span class="alt">Supabase</span></td></tr>
+          <tr><td class="plane">Vector index</td><td class="choice"><b>pgvector → Qdrant</b></td><td class="why">Start inside Postgres; graduate to Qdrant only when filtered-hybrid scale demands it (§10.5).</td><td><span class="alt">Turbopuffer</span></td></tr>
+          <tr><td class="plane">Keyword / fuzzy</td><td class="choice"><b>pg FTS + pg_trgm</b></td><td class="why">Tip-of-tongue &amp; phonetic recall (§05) with no new infra early — it's already in the database.</td><td><span class="alt">Typesense</span></td></tr>
+          <tr><td class="plane">Graph</td><td class="choice"><b>pg/AGE → Neo4j</b></td><td class="why">Knowledge + social graph; start in Postgres via AGE, graduate to Neo4j for deep walks (§10.5).</td><td><span class="alt">Memgraph</span></td></tr>
+          <tr><td class="plane">Cache / working set</td><td class="choice"><b>Redis</b> (Upstash)</td><td class="why">L2 cache, the agent context window, rate limits, the delay queue for short-horizon timers.</td><td><span class="alt">Dragonfly</span></td></tr>
+          <tr><td class="plane">Event bus / WAL</td><td class="choice"><b>NATS JetStream</b></td><td class="why">Lightweight, replayable; decouples capture from cognition so an ACK never waits on encode.</td><td><span class="alt">Redpanda</span></td></tr>
+          <tr><td class="plane">Object storage</td><td class="choice"><b>Cloudflare R2</b></td><td class="why">Cheap egress for cold/frozen tiers (§06) and raw audio. No bandwidth bill surprises.</td><td><span class="alt">S3</span></td></tr>
+          <tr><td class="plane">Notifications</td><td class="choice"><b>Expo Push</b> → APNs/FCM</td><td class="why">Cross-platform delivery; wrapped by our own policy engine (§07) so we own <i>when</i>, not just <i>how</i>.</td><td><span class="alt">Knock</span></td></tr>
+          <tr><td class="plane">Auth</td><td class="choice"><b>Clerk</b> / WorkOS</td><td class="why">Passkeys, fast setup, org support when the B2B story arrives. Identity is not where we differentiate.</td><td><span class="alt">Auth.js</span></td></tr>
+          <tr><td class="plane">LLM observability</td><td class="choice"><b>Langfuse</b></td><td class="why">Trace agents, track cost, run evals, build datasets — self-hostable when data residency matters.</td><td><span class="alt">LangSmith</span></td></tr>
+          <tr><td class="plane">App observability</td><td class="choice"><b>OTel + Sentry</b></td><td class="why">Errors + traces with open instrumentation; never locked to one vendor's agent.</td><td><span class="alt">Datadog</span></td></tr>
+          <tr><td class="plane">Deploy</td><td class="choice"><b>Fly.io / Railway → AWS</b></td><td class="why">Ship in days; graduate to ECS/EKS at scale or when compliance forces it (§10.5).</td><td><span class="alt">GCP</span></td></tr>
+          <tr><td class="plane">CI/CD &amp; IaC</td><td class="choice"><b>GitHub Actions + Pulumi</b></td><td class="why">Familiar CI; infra-as-code in a real language from day one, so the AWS graduation is a diff, not a project.</td><td><span class="alt">Terraform</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 4: THE SIX LAYER BANDS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.4</span>
+      <h2>The six layers, with intent</h2>
+      <span class="sec-tag">why each band looks the way it does</span>
+    </div>
+    <p class="sec-sub">The table is the <i>what</i>; these bands are the <i>why this shape</i>. Each is a phase you can read top-down — the role it plays, the picks inside it, and the one thing it is optimized for.</p>
+
+    <div class="phase" style="--c:var(--live)">
+      <div class="ph">Band 1 · Clients</div>
+      <h4>Capture must be frictionless; everything else is secondary</h4>
+      <p>The clients exist to <b>make capture cost nothing</b> — a thought half-formed should reach the system before the user finishes thinking it. <b>Expo</b> gives one TS codebase across iOS/Android with native mic and push and OTA updates so we iterate on the capture surface daily. <b>Tauri</b> puts a global hotkey + macOS-notch quick-capture on the desktop without Electron's weight. <b>whisper.cpp / WhisperKit</b> transcribes <i>on-device</i> so a draft exists offline and before any network hop. <b>Next.js</b> handles the heavier reflective surfaces — the dashboard, the "ask" view, marketing — where server components let us ground reads.</p>
+      <div class="meta">optimized for: time-to-capture · on-device-first · one TS surface across phone + web</div>
+    </div>
+
+    <div class="phase" style="--c:var(--cool)">
+      <div class="ph">Band 2 · Edge</div>
+      <h4>The ACK is a global, sub-100ms promise</h4>
+      <p>A capture must be acknowledged durably and instantly, wherever the user is. <b>Cloudflare Workers + Hono</b> put the capture endpoint within a few dozen milliseconds of every human on earth; the Worker's only job is to validate, write to the WAL (NATS), drop audio in <b>R2</b>, and return an ACK. The expensive encode happens later, off the hot path (§04). The edge is deliberately dumb — it owns latency, not logic.</p>
+      <div class="meta">optimized for: global low latency · durable instant-ACK · zero cognition on the hot path</div>
+    </div>
+
+    <div class="phase" style="--c:var(--warm)">
+      <div class="ph">Band 3 · Services</div>
+      <h4>Two services, one boundary, two languages</h4>
+      <p>The product/BFF concerns — auth, ACL, request shaping, the read surface — live in <b>NestJS (TS)</b>, sharing types with the clients. The genuinely novel work — encode, recall fusion, embedding, agent orchestration — lives in <b>FastAPI (Python)</b>, because that is where the AI ecosystem is. The two talk over a clean contract, so neither language is dragged across a boundary it doesn't fit. This split is the single most consequential structural decision in §10.4.</p>
+      <div class="meta">optimized for: right-language-per-job · a typed contract between TS product and Python cognition</div>
+    </div>
+
+    <div class="phase" style="--c:var(--violet)">
+      <div class="ph">Band 4 · Orchestration &amp; AI</div>
+      <h4>Durability and model-independence, by construction</h4>
+      <p><b>Temporal</b> is the spine: it owns every schedule, timer, retry, and the nightly consolidation workflow (§08) — durable execution means a job can be interrupted and resume exactly where it stopped. <b>LangGraph</b> expresses the multi-agent system (§09) as a stateful, durable graph with a supervisor, not a brittle prompt chain. <b>LiteLLM</b> sits in front of every model so <b>Claude</b> (reasoning), <b>Haiku/Groq</b> (fast triage), and <b>Voyage</b> (embeddings) are all hot-swappable behind one interface with cost caps and fallback. No business code ever names a model vendor directly.</p>
+      <div class="meta">optimized for: durable background work · model-independence · cost-capped, swappable inference</div>
+    </div>
+
+    <div class="phase" style="--c:var(--cold)">
+      <div class="ph">Band 5 · Data</div>
+      <h4>One truth, many derived indices — and we start them all in Postgres</h4>
+      <p><b>Postgres (Neon)</b> is the system of record: truth, metadata, ACL, JSONB, branching. Everything else is a <i>derived index</i> we can rebuild. We deliberately start the vector index (<b>pgvector</b>), keyword/fuzzy (<b>pg FTS + pg_trgm</b>), and graph (<b>pg/AGE</b>) <i>inside</i> Postgres — one datastore to operate. <b>Redis (Upstash)</b> holds the hot working set and short-horizon timers; <b>NATS JetStream</b> is the replayable WAL that decouples capture from cognition; <b>R2</b> holds cold tiers and audio cheaply. The graduate-to's (Qdrant, Neo4j) are named but unbuilt until §10.5's triggers fire.</p>
+      <div class="meta">optimized for: one source of truth · derived-and-rebuildable indices · minimal day-1 operational surface</div>
+    </div>
+
+    <div class="phase" style="--c:var(--frozen)">
+      <div class="ph">Band 6 · Platform / Ops</div>
+      <h4>Rent the platform; own the observability of the AI</h4>
+      <p><b>Clerk</b> handles identity (passkeys, orgs later) — not our differentiator. App health rides on open standards: <b>OTel + Sentry</b> for traces and errors, never locked to one vendor. The one place we invest deeply is <b>Langfuse</b>, because tracing agent behavior, cost, and eval quality <i>is</i> core to a memory product. We <b>deploy on Fly/Railway</b> to ship in days, with <b>GitHub Actions + Pulumi</b> so infra is code from commit one — making the eventual AWS graduation a reviewed diff rather than a migration project.</p>
+      <div class="meta">optimized for: rented platform · open observability · AI-tracing as a first-class concern · IaC from day one</div>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 5: MIGRATION TRIGGERS (HEADLINE) ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.5</span>
+      <h2>The migration-triggers table</h2>
+      <span class="sec-tag">the exact metric that says "now stand up Y"</span>
+    </div>
+    <p class="sec-sub">This is the net-new headline of §10. Every <code>X → Y</code> in the table above is a deferred decision — and a deferred decision is dangerous unless you write down, in advance, the <b>precise trigger</b> that flips it. Below: for each graduation, the <i>From</i>, the <i>To</i>, the <b>trigger metric</b> that fires the migration, and crucially <i>why it's safe to wait</i>. We do not graduate on intuition; we graduate when a number crosses a line.</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>From</th><th>To</th><th>Trigger metric</th><th>Why wait</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="choice"><b>pgvector</b><div class="alt">vectors in Postgres</div></td>
+            <td class="choice"><b>Qdrant</b></td>
+            <td class="why">Filtered-hybrid recall <b>p95 &gt; 150ms</b> at the working tier, <i>or</i> the HNSW index per user exceeds <b>~2–5M live vectors</b>, <i>or</i> metadata-filtered ANN starts forcing sequential scans. Whichever comes first.</td>
+            <td class="why">Below that, pgvector co-located with the source of truth means <b>zero sync lag</b> and one datastore to operate — a separate vector DB is pure operational tax until scale demands it.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>pg/AGE</b><div class="alt">graph in Postgres</div></td>
+            <td class="choice"><b>Neo4j</b></td>
+            <td class="why">Association walks routinely exceed <b>depth &gt; 3 hops</b> with <b>p95 &gt; 200ms</b>, <i>or</i> the social/knowledge graph passes <b>~50M edges</b>, <i>or</i> Cypher-on-AGE planner regressions appear under multi-hop load.</td>
+            <td class="why">Most recall is 1–2 hops and AGE handles that inside the transactional store — keeping the graph beside the truth avoids a second consistency boundary until deep traversal is the actual bottleneck.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>Railway / Fly</b><div class="alt">managed PaaS</div></td>
+            <td class="choice"><b>AWS</b> (ECS/EKS)</td>
+            <td class="why">Sustained <b>&gt; ~2k rps</b> at the product API, <i>or</i> a <b>compliance requirement</b> (SOC 2 / HIPAA / data-residency) lands, <i>or</i> infra spend on PaaS markup crosses the cost of a platform engineer.</td>
+            <td class="why">PaaS buys weeks of velocity per quarter. Because infra is already Pulumi-as-code, the move is a reviewed diff against a new provider — not a rewrite. Waiting costs nothing structural.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>FastAPI monolith</b><div class="alt">one cognition service</div></td>
+            <td class="choice"><b>split services</b></td>
+            <td class="why">Deploy coupling hurts — <b>encode and recall can't ship independently</b>, <i>or</i> their resource profiles diverge (recall is latency-bound, consolidation is throughput-bound) and co-tenancy causes noisy-neighbor p95 spikes.</td>
+            <td class="why">A monolith with clean internal module boundaries is faster to build and reason about. Split only when the deploy/scale pain is real and measured — premature service boundaries are the classic distributed-monolith trap.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>pg FTS + pg_trgm</b></td>
+            <td class="choice"><b>Typesense</b></td>
+            <td class="why">Fuzzy/typo recall <b>p95 &gt; 120ms</b> on the warm corpus, <i>or</i> ranking quality on tip-of-tongue queries plateaus below the recall@10 target despite tuning.</td>
+            <td class="why">Trigram + FTS in Postgres already handle phonetic and partial recall well at small/medium scale — a dedicated search box is only worth its sync cost once relevance or latency stalls.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>Redis (Upstash)</b></td>
+            <td class="choice"><b>Dragonfly</b> / self-host</td>
+            <td class="why">Working-set throughput saturates the managed tier (<b>&gt; ~100k ops/s steady</b>), <i>or</i> per-op cost at volume exceeds a self-hosted node by a clear margin.</td>
+            <td class="why">Upstash's pay-per-request model is dramatically cheaper at startup volumes and removes a whole class of ops. Swap only when sustained throughput, not bursts, makes flat-rate self-hosting win.</td>
+          </tr>
+          <tr>
+            <td class="choice"><b>NATS JetStream</b></td>
+            <td class="choice"><b>Redpanda</b> / Kafka</td>
+            <td class="why">Event volume crosses <b>~50k msg/s sustained</b>, <i>or</i> we need long-retention replayable log semantics for analytics/replay beyond what JetStream's storage comfortably serves.</td>
+            <td class="why">JetStream is lightweight, replayable, and trivial to run — perfect for decoupling capture from cognition early. Kafka-class throughput and ecosystem are a later problem, not a day-1 one.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout note">
+      <div class="lab">A trigger you wrote down is a decision you don't have to relitigate</div>
+      <p>The point of this table is psychological as much as technical. When recall p95 creeps up, the team doesn't argue about whether it's "time for Qdrant" — they check the number against the line. The migration becomes a calm, pre-decided runbook item instead of a fire drill. And because each graduate-to sits behind the same interface as its predecessor, executing the trigger is a <b>data migration behind a stable port</b>, not a redesign. Write the trigger down once; spend the saved arguments on the product.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 6: DON'T RUN FIVE DATASTORES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.6</span>
+      <h2>Don't run five datastores on day one</h2>
+      <span class="sec-tag">the minimal stack vs. the scaled stack</span>
+    </div>
+    <p class="sec-sub">The most common way a small team kills itself is by standing up the <i>scaled</i> architecture before it has scaled users. MNEMO's data layer is designed so the day-1 stack is almost entirely <b>Postgres + a handful of managed primitives</b> — and every "real" datastore is a graduate-to behind an interface, not a launch requirement. Here is exactly what runs on day one, and what each piece becomes.</p>
+
+    <div class="deflist">
+      <div class="drow"><dt>Vector index</dt><dd><b>Day 1:</b> <code>pgvector</code> inside the same Postgres as the truth. &nbsp;→&nbsp; <b>Scaled:</b> <code>Qdrant</code> for filtered-hybrid at millions of vectors.</dd></div>
+      <div class="drow"><dt>Keyword / fuzzy</dt><dd><b>Day 1:</b> <code>pg FTS + pg_trgm</code> — already in the database. &nbsp;→&nbsp; <b>Scaled:</b> <code>Typesense</code> when relevance or latency stalls.</dd></div>
+      <div class="drow"><dt>Graph</dt><dd><b>Day 1:</b> <code>pg/AGE</code> beside the transactional store. &nbsp;→&nbsp; <b>Scaled:</b> <code>Neo4j</code> for deep multi-hop walks.</dd></div>
+      <div class="drow"><dt>Working set / cache</dt><dd><b>Day 1:</b> <code>Redis (Upstash)</code>, pay-per-request. &nbsp;→&nbsp; <b>Scaled:</b> <code>Dragonfly</code> / self-host at sustained high throughput.</dd></div>
+      <div class="drow"><dt>Event bus / WAL</dt><dd><b>Day 1:</b> <code>NATS JetStream</code>, lightweight + replayable. &nbsp;→&nbsp; <b>Scaled:</b> <code>Redpanda</code> at Kafka-class volume.</dd></div>
+      <div class="drow"><dt>Object storage</dt><dd><b>Day 1:</b> <code>Cloudflare R2</code> — same on day 1 and at scale; cheap egress doesn't need graduating.</dd></div>
+      <div class="drow"><dt>Orchestration</dt><dd><b>Day 1:</b> <code>Temporal Cloud</code> — managed, central from the start. The scheduler is not where you save money.</dd></div>
+      <div class="drow"><dt>Compute</dt><dd><b>Day 1:</b> <code>FastAPI</code> (cognition) + <code>Expo</code> (clients) on <code>Fly/Railway</code>. &nbsp;→&nbsp; <b>Scaled:</b> split services on AWS.</dd></div>
+    </div>
+
+    <div class="callout warn">
+      <div class="lab">The day-1 datastore count is effectively ONE — and that's the whole point</div>
+      <p>Read the left column again: the vector index, the keyword index, and the graph all live <b>inside Postgres</b>. So on launch day the team operates <b>one database</b> (Neon Postgres, which even backs up and branches itself), plus three managed primitives that take zero pager attention — Redis (Upstash), NATS, R2 — and one managed scheduler (Temporal Cloud). That is the entire data layer. Nobody is running an HNSW cluster, a graph database, a Kafka quorum, and a search box in week one. Every one of those is a <i>graduate-to</i> with a written trigger (§10.5), reached only when a real number forces it. The vector DB is non-negotiable as a <b>concept</b> — but it starts as a Postgres extension, and only becomes its own box when filtering and scale demand it. Standing up five datastores for ten thousand users is how four-person teams drown.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 7: WHY THESE TOOLS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.7</span>
+      <h2>On the tools you floated</h2>
+      <span class="sec-tag">Temporal · LangGraph · LangChain · the vector DB</span>
+    </div>
+    <p class="sec-sub">A few picks deserve their own defense, because they are the ones most often gotten wrong — either over-adopted (LangChain everywhere) or prematurely scaled (a standalone vector DB on day one). Here is the considered position on each.</p>
+
+    <div class="grid two">
+      <div class="card" style="--c:var(--violet)">
+        <h3><span class="ix">T</span>Temporal — yes, central</h3>
+        <p class="tag">The control plane + scheduler + background-jobs runtime, not an afterthought.</p>
+        <ul>
+          <li>Owns <b>every schedule and timer</b>: nightly consolidation (§08), prospective reminders (§07), tier-migration sweeps (§06).</li>
+          <li><b>Durable execution</b> means a job interrupted mid-flight resumes exactly where it stopped — no orphaned half-work.</li>
+          <li>Idempotent activities + derived workflow ids make retries and overlaps safe by construction.</li>
+          <li>It is the one piece of infra we adopt <i>fully managed and central from day one</i> — the scheduler is not where a team should economize.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">G</span>LangGraph — yes, for agent graphs</h3>
+        <p class="tag">Durability + the supervisor pattern, not a prompt chain.</p>
+        <ul>
+          <li>The multi-agent system (§09) is genuinely a <b>stateful graph</b>: a supervisor routes to encode/recall/consolidate workers, each with checkpoints.</li>
+          <li>Built-in <b>durability + state</b> means an agent run survives a worker restart — it pairs naturally with Temporal underneath.</li>
+          <li>The supervisor pattern gives us a single place to reason about agent control flow instead of tangled callbacks.</li>
+          <li>Alternative noted: Pydantic-AI if we wanted lighter, type-first graphs — but LangGraph's durability wins for our background-heavy workload.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3><span class="ix">L</span>LangChain — keep it thin</h3>
+        <p class="tag">Loaders and tool adapters only — never the orchestration spine.</p>
+        <ul>
+          <li>Use it for <b>document loaders and tool/adapter glue</b>, the boring plumbing it's genuinely good at.</li>
+          <li><b>Do not</b> route inference through its abstractions — call providers <b>through LiteLLM directly</b> for cost caps, fallback, and swap.</li>
+          <li>Orchestration is LangGraph + Temporal's job, not LangChain's. Keeping it thin avoids the framework lock-in everyone regrets.</li>
+          <li>The rule: if a LangChain abstraction sits on the hot path or owns control flow, it's in the wrong place.</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3><span class="ix">V</span>Vector DB — non-negotiable, but start in pg</h3>
+        <p class="tag">A vector index is mandatory; a separate vector <i>database</i> is not — yet.</p>
+        <ul>
+          <li>Semantic recall is the heart of the system, so the <b>capability</b> is non-negotiable.</li>
+          <li>But it starts as <b>pgvector</b> — co-located with the truth, zero sync lag, one datastore to run.</li>
+          <li>Stand up <b>Qdrant only when filtering + scale demand it</b> (the §10.5 trigger): filtered-hybrid p95 or vector count.</li>
+          <li>The interface is identical either way, so graduating is a data migration behind a stable port — not a rewrite.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="lab">The throughline: adopt the spine, defer the boxes</div>
+      <p>Notice the shape of all four positions. We adopt the <b>durability spine</b> (Temporal, LangGraph) fully and early, because getting background execution and agent control flow wrong is expensive to undo. We keep <b>framework surface area</b> (LangChain) deliberately thin, because that's where lock-in hides. And we defer <b>standalone datastores</b> (Qdrant, Neo4j) behind triggers, because they're cheap to add later and expensive to operate before you need them. Adopt what's costly to retrofit; defer what's cheap to bolt on.</p>
+    </div>
+  </section>
+
+  <!-- ===================== SECTION 8: COST POSTURE ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">10.8</span>
+      <h2>Cost posture</h2>
+      <span class="sec-tag">managed-first to minimize ops · cost caps via LiteLLM · cheap egress via R2</span>
+    </div>
+    <p class="sec-sub">The stack is tuned to keep the two things a memory product spends most on — <b>inference</b> and <b>bandwidth</b> — under explicit control, while paying a small managed-services premium to keep the team's headcount on product rather than ops. The trade is deliberate: rent the boring parts, instrument the expensive parts.</p>
+
+    <div class="statstrip">
+      <div class="stat" style="--c:var(--cold)"><div class="v">1 DB</div><div class="l">datastore to operate on day one (Neon Postgres)</div></div>
+      <div class="stat" style="--c:var(--amber)"><div class="v">caps</div><div class="l">per-route &amp; per-user cost limits enforced at LiteLLM</div></div>
+      <div class="stat" style="--c:var(--live)"><div class="v">$0 egress</div><div class="l">cold tiers + audio on R2, no bandwidth surprises</div></div>
+      <div class="stat" style="--c:var(--cool)"><div class="v">−50%</div><div class="l">batch/fast tier for ingest &amp; nightly work (§08)</div></div>
+    </div>
+
+    <p class="prose"><b>Inference</b> is governed entirely through <code>LiteLLM</code>: every call carries a route and a budget, fast triage runs on Haiku/Groq while only grounded synthesis touches Claude, and consolidation runs on the cheaper batch tier off-peak (§08). Because all of this sits behind one router, a model price change or a runaway cost is a <i>config edit</i>, not a code change. <b>Bandwidth</b> is governed by <code>R2</code>, whose zero-egress pricing means serving a user's archived audio or cold memories doesn't generate a surprise line item. <b>Ops cost</b> is paid as a managed-services premium — Neon, Upstash, Temporal Cloud, Cloudflare — which is cheaper than the engineer-hours those systems would otherwise consume, right up until the §10.5 triggers say self-hosting wins.</p>
+
+    <div class="callout note">
+      <div class="lab">Cost control is a property of the interfaces, not the invoices</div>
+      <p>The reason this posture holds is that cost is enforced where the calls flow through a chokepoint — LiteLLM for tokens, R2 for bytes, Temporal for compute scheduling — rather than discovered on a monthly bill. Caps, fallbacks, and tier routing live in config behind those interfaces, so the finance story and the architecture story are the same story. You can't blow a budget that's enforced at the router.</p>
+    </div>
+  </section>
+
+  <div class="pager">
+    <a href="09-multi-agent.html">
+      <div class="dir">← prev</div>
+      <div class="ttl">§ 09 · The multi-agent system</div>
+    </a>
+    <a class="next" href="11-memory-object.html">
+      <div class="dir">next →</div>
+      <div class="ttl">§ 11 · The memory object</div>
+    </a>
+  </div>
+
+  <footer>
+    <div class="mini">opinionated · managed-first · swappable · <b>graduate, don't rewrite</b></div>
+    <div class="sig">MNEMO://OS · § 10 · THE FULL STACK · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+<script src="mnemo.js"></script>
+</body>
+</html>

@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MNEMO — System Architecture · Implements The Mnemonic Cluster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --void:#080b0f; --void2:#0b1016; --panel:#10171f; --panel2:#141d27;
+    --line:rgba(180,210,235,.09); --line2:rgba(180,210,235,.16);
+    --ink:#e9f0f6; --muted:#8595a3; --muted2:#5f6e7b;
+    --hot:#ff5630; --warm:#ff9f1c; --amber:#ffc94d; --live:#48e5a0;
+    --cool:#37c4f5; --cold:#5b8def; --frozen:#9aa6e8; --accent:#ff6a3d;
+    --mono:'JetBrains Mono',ui-monospace,monospace;
+    --disp:'Bricolage Grotesque',sans-serif;
+    --body:'Hanken Grotesk',sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--void);color:var(--ink);font-family:var(--body);line-height:1.62;
+    -webkit-font-smoothing:antialiased;overflow-x:hidden;position:relative}
+  body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+    background-size:46px 46px;mask-image:radial-gradient(ellipse 130% 100% at 50% 0%,#000 26%,transparent 80%);opacity:.5}
+  body::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:radial-gradient(900px 520px at 80% -8%,rgba(255,106,61,.16),transparent 60%),
+      radial-gradient(760px 600px at 6% 10%,rgba(55,196,245,.10),transparent 60%),
+      radial-gradient(1000px 760px at 50% 124%,rgba(91,141,239,.10),transparent 60%)}
+  .wrap{position:relative;z-index:1;max-width:1200px;margin:0 auto;padding:0 26px}
+
+  /* HERO */
+  header{padding:80px 0 26px}
+  .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.3em;text-transform:uppercase;
+    color:var(--accent);display:flex;align-items:center;gap:12px;margin-bottom:24px;flex-wrap:wrap}
+  .eyebrow::before{content:"";width:34px;height:1px;background:var(--accent)}
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--live);box-shadow:0 0 12px var(--live);animation:pulse 2.4s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.28}}
+  h1{font-family:var(--disp);font-weight:800;font-size:clamp(2.7rem,8vw,5.8rem);line-height:.92;letter-spacing:-.03em;margin-bottom:10px}
+  h1 .l2{display:block;color:transparent;-webkit-text-stroke:1.4px var(--muted)}
+  .subline{font-family:var(--mono);font-size:13px;color:var(--muted);letter-spacing:.04em;margin-bottom:28px}
+  .lede{max-width:720px;font-size:1.12rem;color:#c4d0db;margin-bottom:30px}
+  .lede b{color:var(--ink);font-weight:600}
+  .law{border:1px solid var(--line2);border-left:3px solid var(--accent);
+    background:linear-gradient(100deg,rgba(255,106,61,.07),rgba(255,106,61,0) 70%);
+    border-radius:12px;padding:20px 22px;max-width:780px}
+  .law .lab{font-family:var(--mono);font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent);margin-bottom:12px}
+  .law code{font-family:var(--mono);font-size:clamp(.85rem,2vw,1.05rem);color:var(--ink);display:block;letter-spacing:.01em;line-height:1.9}
+  .law code .v{color:var(--live)} .law code .o{color:var(--muted)} .law code .h{color:var(--warm)} .law code .c{color:var(--cool)}
+  .law p{font-size:.92rem;color:var(--muted);margin-top:14px}
+
+  /* SECTION SCAFFOLD */
+  .sec{padding:48px 0 8px;border-top:1px solid var(--line);margin-top:36px}
+  .sec-head{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:8px}
+  .sec-code{font-family:var(--mono);font-size:13px;color:var(--accent);font-weight:700;letter-spacing:.1em}
+  .sec-head h2{font-family:var(--disp);font-weight:700;font-size:clamp(1.5rem,3.6vw,2.15rem);letter-spacing:-.02em}
+  .sec-tag{font-family:var(--mono);font-size:11.5px;color:var(--muted2);letter-spacing:.05em}
+  .sec-sub{color:var(--muted);max-width:760px;font-size:.98rem;margin-bottom:26px}
+  .sec-sub b{color:#c4d0db;font-weight:600}
+
+  /* GENERIC GRID + CARDS */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:16px}
+  .grid.two{grid-template-columns:repeat(auto-fill,minmax(330px,1fr))}
+  .card{background:linear-gradient(180deg,var(--panel),var(--void2));border:1px solid var(--line);
+    border-radius:14px;padding:20px;position:relative;overflow:hidden;
+    opacity:0;transform:translateY(16px);transition:transform .55s cubic-bezier(.2,.7,.2,1),opacity .55s,border-color .35s}
+  .card.in{opacity:1;transform:none}
+  .card:hover{border-color:var(--line2)}
+  .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c,var(--muted));opacity:.9}
+  .card::after{content:"";position:absolute;right:-40px;top:-40px;width:120px;height:120px;border-radius:50%;background:var(--c,var(--muted));opacity:.06;filter:blur(8px)}
+  .card h3{font-family:var(--disp);font-weight:600;font-size:1.1rem;letter-spacing:-.01em;line-height:1.2;margin-bottom:4px;display:flex;align-items:center;gap:9px}
+  .card h3 .ix{font-family:var(--mono);font-size:10px;color:var(--c,var(--muted));border:1px solid color-mix(in srgb,var(--c,#888) 40%,transparent);padding:2px 7px;border-radius:20px;flex:none}
+  .card .tag{color:var(--muted);font-size:.9rem;margin:6px 0 0}
+  .card ul{list-style:none;margin-top:12px;border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:7px}
+  .card ul li{font-size:.86rem;color:#bcc8d3;padding-left:16px;position:relative}
+  .card ul li::before{content:"▸";position:absolute;left:0;color:var(--c,var(--muted));font-size:.7rem;top:3px}
+  .chips{margin-top:13px;display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:11px;background:rgba(255,255,255,.035);border:1px solid var(--line);color:var(--muted);padding:3px 9px;border-radius:6px;font-family:var(--mono)}
+
+  /* MAPPING TABLE */
+  .tbl-wrap{border:1px solid var(--line2);border-radius:14px;overflow:hidden;overflow-x:auto}
+  table{width:100%;border-collapse:collapse;min-width:680px}
+  th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted2);background:rgba(255,255,255,.02)}
+  tr:last-child td{border-bottom:none}
+  td.plane{font-family:var(--mono);font-size:12px;color:var(--accent);white-space:nowrap}
+  td .nm{color:var(--ink);font-weight:600}
+  td .pc{font-family:var(--mono);font-size:11px;color:var(--cool)}
+  td.choice{font-family:var(--mono);font-size:12.5px;color:var(--live)}
+  td .why{color:var(--muted);font-size:.88rem}
+  tbody tr:hover{background:rgba(255,255,255,.018)}
+
+  /* STACK TABLE color accents */
+  td.choice b{color:var(--ink)}
+  .alt{color:var(--muted2);font-family:var(--mono);font-size:11px}
+
+  /* DIAGRAM FRAME */
+  .diagram{border:1px solid var(--line2);border-radius:16px;background:
+    linear-gradient(180deg,rgba(20,29,39,.6),rgba(11,16,22,.6));padding:22px;margin-top:6px;overflow-x:auto}
+  .diagram svg{display:block;width:100%;height:auto;min-width:660px}
+  .dcap{font-family:var(--mono);font-size:11px;color:var(--muted2);letter-spacing:.06em;margin-top:14px;text-align:center}
+  svg text{font-family:var(--mono)}
+
+  /* NUMBERED FLOW */
+  .flow{display:grid;gap:12px;counter-reset:step}
+  .step{display:grid;grid-template-columns:42px 1fr;gap:16px;align-items:start;border:1px solid var(--line);
+    border-radius:12px;padding:15px 17px;background:linear-gradient(180deg,var(--panel),var(--void2))}
+  .step .no{font-family:var(--mono);font-weight:700;font-size:13px;color:#0a0d11;background:var(--c,var(--live));
+    width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+  .step h4{font-family:var(--disp);font-weight:600;font-size:1.02rem;margin-bottom:3px}
+  .step p{font-size:.9rem;color:var(--muted)}
+  .step code{font-family:var(--mono);font-size:.82em;color:var(--cool);background:rgba(55,196,245,.08);padding:1px 6px;border-radius:5px}
+
+  /* CODE BLOCK */
+  pre{border:1px solid var(--line2);border-radius:12px;background:#0a0e13;padding:18px 20px;overflow-x:auto;margin-top:6px}
+  pre code{font-family:var(--mono);font-size:12.5px;line-height:1.75;color:#c9d6e2}
+  .k{color:var(--accent)} .s{color:var(--live)} .n{color:var(--warm)} .cm{color:var(--muted2)} .t{color:var(--cool)}
+
+  /* PHASE TIMELINE */
+  .phase{border:1px solid var(--line);border-left:3px solid var(--c,var(--accent));border-radius:0 12px 12px 0;
+    padding:18px 20px;background:linear-gradient(100deg,color-mix(in srgb,var(--c,#888) 6%,transparent),transparent 70%);margin-bottom:14px}
+  .phase .ph{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--c,var(--accent));margin-bottom:4px}
+  .phase h4{font-family:var(--disp);font-weight:700;font-size:1.15rem;margin-bottom:8px}
+  .phase p{font-size:.92rem;color:#bcc8d3}
+  .phase .meta{font-family:var(--mono);font-size:11px;color:var(--muted2);margin-top:9px}
+
+  /* CALLOUT */
+  .callout{border:1px solid var(--line2);border-left:3px solid var(--live);border-radius:12px;
+    background:linear-gradient(100deg,rgba(72,229,160,.06),transparent 70%);padding:18px 20px;margin-top:18px}
+  .callout .lab{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--live);margin-bottom:8px}
+  .callout p{color:#c4d0db;font-size:.95rem}
+  .callout p+p{margin-top:9px}
+
+  .closer{margin:64px 0 30px;border:1px solid var(--line2);border-radius:16px;padding:32px;background:linear-gradient(160deg,var(--panel2),var(--void2))}
+  .closer h2{font-family:var(--disp);font-weight:700;font-size:1.5rem;margin-bottom:10px}
+  .closer p{color:var(--muted);max-width:800px;margin-bottom:8px}
+  footer{padding:46px 0 70px;text-align:center;border-top:1px solid var(--line);margin-top:50px}
+  footer .mini{font-family:var(--mono);font-size:13px;color:var(--muted)}
+  footer .mini b{color:var(--accent)}
+  footer .sig{font-family:var(--mono);font-size:11px;color:var(--muted2);margin-top:12px;letter-spacing:.14em}
+
+  @media(max-width:560px){
+    header{padding:54px 0 18px}
+    .closer{padding:22px}
+    .step{grid-template-columns:34px 1fr;gap:12px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== HERO ===================== -->
+  <header>
+    <div class="eyebrow"><span class="dot"></span> Build Spec · v1.0 · implements CEREBRUM://CLUSTER</div>
+    <h1>MNEMO<br><span class="l2">Memory OS</span></h1>
+    <div class="subline">// a personal memory operating system — capture a thought, file it by heat, surface it at the right moment</div>
+    <p class="lede">One screen: <b>say it or type it</b>. Everything after that is the cluster doing its job — encode, tier, index, schedule, consolidate. The system <b>remembers everything</b>, <b>tells you what you need before you ask</b>, and <b>answers anything you ask</b> with citations to your own past. This is the engineering blueprint that turns the Mnemonic Cluster model into a shippable, scalable company.</p>
+    <div class="law">
+      <div class="lab">The Recall Latency Law — made executable</div>
+      <code>
+        <span class="c">heat</span>(m) <span class="o">=</span> <span class="v">recency_decay</span>(Δt, half_life) <span class="o">×</span> <span class="v">log</span>(1 + <span class="v">freq</span>) <span class="o">×</span> <span class="h">salience</span><br>
+        <span class="c">retrieval_score</span> <span class="o">=</span> α·<span class="v">vector_sim</span> <span class="o">+</span> β·<span class="v">bm25</span> <span class="o">+</span> γ·<span class="v">graph_prox</span> <span class="o">+</span> δ·<span class="c">heat</span><br>
+        <span class="o">tier</span> <span class="o">=</span> bucket(<span class="c">heat</span>) <span class="o">→</span> { hot · warm · cool · cold · frozen }
+      </code>
+      <p>Heat is a real, recomputed column. It decides which physical store a memory lives in and how it ranks at recall time. Touch a memory and you bump its access counter, re-warm it, and slightly rewrite it — recall is a lossy write, exactly as the model says.</p>
+    </div>
+  </header>
+
+  <!-- ===================== THE FOUR JOBS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 01</span>
+      <h2>The product is four verbs</h2>
+      <span class="sec-tag">capture · remember · inform · ask</span>
+    </div>
+    <p class="sec-sub">The UI hides a cluster. The user sees almost nothing — a capture field and a notification now and then. Every screen maps to one of four jobs, and each job is a different path through the same memory substrate.</p>
+    <div class="grid">
+      <div class="card" style="--c:var(--hot)">
+        <h3><span class="ix">CAPTURE</span> Drop a thought</h3>
+        <div class="tag">Voice or text. Acknowledged in &lt;100&nbsp;ms, processed asynchronously. The user never waits for "thinking".</div>
+        <ul>
+          <li>On-device STT draft → server re-transcription pass for accuracy</li>
+          <li>Write is appended to a durable log and ACK'd <em>before</em> any AI runs</li>
+          <li>Zero required fields — no tags, no folders, no decisions</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--cool)">
+        <h3><span class="ix">REMEMBER</span> File it by heat</h3>
+        <div class="tag">The encode pipeline turns raw text into typed, linked, indexed memory objects that migrate across tiers over time.</div>
+        <ul>
+          <li>Classified into memory types (episodic, semantic, prospective…)</li>
+          <li>Embedded, entity-linked into a graph, tagged with salience + TTL</li>
+          <li>Demotes toward cold as it goes untouched; re-warms on recall</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--warm)">
+        <h3><span class="ix">INFORM</span> Surface proactively</h3>
+        <div class="tag">Time, place, and pattern triggers fire notifications — the half the user can't ask for because they've forgotten it exists.</div>
+        <ul>
+          <li>Cron + decaying timers for dates, deadlines, recurring events</li>
+          <li>Context/insight triggers from nightly consolidation</li>
+          <li>Notification policy: quiet hours, digesting, urgency preemption</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3><span class="ix">ASK</span> Query the past</h3>
+        <div class="tag">Conversational recall over the whole corpus. Hybrid retrieval, reconstruction, a confidence score, and provenance.</div>
+        <ul>
+          <li>"What did I think about X?" · "When did I last…?" · "Summarize my…"</li>
+          <li>Answers cite the source memories — grounded, not hallucinated</li>
+          <li>Honest about uncertainty; widens the search on a miss</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout">
+      <div class="lab">The load-bearing principle</div>
+      <p><b>The write is instant; the thinking is async.</b> Capture hits an append-only log (the brain's WAL / sensory register) and is acknowledged immediately. All encoding, embedding, linking and scheduling happen downstream on a bus. This keeps the only latency the user feels — getting a thought out of their head — under 100&nbsp;ms, while the expensive cognition runs behind the curtain and can retry, backfill, and improve over time.</p>
+    </div>
+  </section>
+
+  <!-- ===================== MAPPING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 02</span>
+      <h2>Cluster → infrastructure</h2>
+      <span class="sec-tag">the model is already an architecture</span>
+    </div>
+    <p class="sec-sub">Your spec describes each node as a systems primitive. The build is mostly a faithful translation. This table is the spine of the whole company — every plane resolves to a concrete, swappable piece of infrastructure.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Plane</th><th>Cluster node(s)</th><th>Materialized as</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td class="plane">P00</td><td><span class="nm">Ingestion</span><br><span class="pc">WAL · attention gate · encoder</span></td><td class="choice">Edge capture API + <b>NATS/Redpanda</b> log</td><td class="why">Append-and-ack write path. The bus is the WAL; consumers do ETL without blocking the user.</td></tr>
+          <tr><td class="plane">P01</td><td><span class="nm">Working Set</span><br><span class="pc">L1/L2 · context cache</span></td><td class="choice"><b>Redis</b> (Upstash)</td><td class="why">Session + context cache, "in-the-zone" priming, the current conversation window.</td></tr>
+          <tr><td class="plane">P02</td><td><span class="nm">Storage Tiers</span><br><span class="pc">hot→warm→cold→frozen</span></td><td class="choice"><b>Redis → Postgres → R2 → R2/Glacier</b></td><td class="why">Physical tiering keyed on the heat score. Frozen = compressed blobs with decayed indexes.</td></tr>
+          <tr><td class="plane">P03</td><td><span class="nm">Memory-Type Stores</span><br><span class="pc">episodic · semantic · prospective…</span></td><td class="choice"><b>Postgres</b> typed schemas (JSONB)</td><td class="why">One source of truth, per-type columns; episodic = append-only event log, prospective = scheduled jobs.</td></tr>
+          <tr><td class="plane">P04</td><td><span class="nm">Index Layer</span><br><span class="pc">vector · graph · temporal · fuzzy</span></td><td class="choice"><b>Qdrant + Neo4j + pg_trgm/FTS + B-tree</b></td><td class="why">Many doorways into the same memory. Hybrid retrieval is the core IP.</td></tr>
+          <tr><td class="plane">P05</td><td><span class="nm">Temporal & Scheduling</span><br><span class="pc">cron · delay queue · TTL</span></td><td class="choice"><b>Temporal</b> schedules + timers</td><td class="why">Durable date triggers, recurring crons, deadline-decay timers that never miss.</td></tr>
+          <tr><td class="plane">P06</td><td><span class="nm">Priority & Urgency</span><br><span class="pc">triage · IRQ · backpressure</span></td><td class="choice"><b>Triage agent</b> + notification policy + rate limits</td><td class="why">Urgency preempts; overload sheds to digests instead of spamming.</td></tr>
+          <tr><td class="plane">P07</td><td><span class="nm">Query & Recall</span><br><span class="pc">planner · reconstruct · confidence</span></td><td class="choice"><b>LangGraph recall graph</b> + reranker</td><td class="why">Plan → fetch → reconstruct → score. Spreading-activation retry on a miss.</td></tr>
+          <tr><td class="plane">P08</td><td><span class="nm">Background Jobs</span><br><span class="pc">compaction · GC · replay</span></td><td class="choice"><b>Temporal</b> nightly workflows</td><td class="why">"Sleep" window: consolidate, dedup, decay, strengthen, re-embed.</td></tr>
+          <tr><td class="plane">P09</td><td><span class="nm">Metadata Layer</span><br><span class="pc">timestamps · counters · salience · TTL</span></td><td class="choice"><b>Postgres</b> columns + materialized heat</td><td class="why">Small fields, huge influence — they drive tiering, ranking and expiry.</td></tr>
+          <tr><td class="plane">P10</td><td><span class="nm">Control Plane</span><br><span class="pc">orchestrator · metacognition</span></td><td class="choice"><b>Temporal</b> (durable) + <b>LangGraph supervisor</b> (cognitive)</td><td class="why">Temporal executes across time; LangGraph reasons in the moment. Clean split.</td></tr>
+          <tr><td class="plane">P11</td><td><span class="nm">Integrity & Identity</span><br><span class="pc">root store · ACL · checksums</span></td><td class="choice"><b>Per-user envelope encryption</b> + vault tier + soft-delete</td><td class="why">The corpus is someone's life. Never hard-delete; gate sensitive recall.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== TOPOLOGY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 03</span>
+      <h2>System topology</h2>
+      <span class="sec-tag">services · datastores · the two control planes</span>
+    </div>
+    <p class="sec-sub">Three planes of execution: a thin always-on <b>edge</b> for instant capture, a <b>cognition</b> tier that hosts the agents, and a <b>durable orchestrator</b> that drives everything time-bound. Datastores hang off the cognition tier; the orchestrator schedules work against all of them.</p>
+    <div class="diagram">
+      <svg viewBox="0 0 980 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="System topology diagram">
+        <defs>
+          <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#5f6e7b"/></marker>
+          <marker id="arh" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#ff6a3d"/></marker>
+          <marker id="arg" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#48e5a0"/></marker>
+        </defs>
+        <style>
+          .box{fill:#10171f;stroke:rgba(180,210,235,.18);stroke-width:1;rx:10}
+          .lbl{fill:#e9f0f6;font-size:12.5px;font-weight:700}
+          .sub{fill:#8595a3;font-size:10px}
+          .grp{fill:none;stroke:rgba(180,210,235,.12);stroke-dasharray:4 4;rx:14}
+          .gl{fill:#5f6e7b;font-size:10px;letter-spacing:.14em}
+          .e{stroke:#5f6e7b;stroke-width:1.4;fill:none;marker-end:url(#ar)}
+          .eh{stroke:#ff6a3d;stroke-width:1.7;fill:none;marker-end:url(#arh)}
+          .eg{stroke:#48e5a0;stroke-width:1.5;fill:none;marker-end:url(#arg)}
+        </style>
+
+        <!-- CLIENT -->
+        <rect class="grp" x="14" y="40" width="180" height="190"></rect>
+        <text class="gl" x="26" y="32">CLIENTS</text>
+        <rect class="box" x="34" y="56" width="142" height="46" rx="10"/><text class="lbl" x="48" y="78">Expo app</text><text class="sub" x="48" y="92">mic · push · capture</text>
+        <rect class="box" x="34" y="116" width="142" height="44" rx="10"/><text class="lbl" x="48" y="138">Next.js web</text><text class="sub" x="48" y="151">dashboard · ask</text>
+        <rect class="box" x="34" y="174" width="142" height="44" rx="10"/><text class="lbl" x="48" y="196">Quick-capture</text><text class="sub" x="48" y="209">macOS notch / widget</text>
+
+        <!-- EDGE -->
+        <rect class="grp" x="240" y="40" width="170" height="120"></rect>
+        <text class="gl" x="252" y="32">EDGE · INSTANT ACK</text>
+        <rect class="box" x="258" y="58" width="136" height="44" rx="10"/><text class="lbl" x="272" y="80">CF Worker (Hono)</text><text class="sub" x="272" y="93">auth · WAL append</text>
+        <rect class="box" x="258" y="114" width="136" height="36" rx="10"/><text class="lbl" x="272" y="136">NATS / Redpanda</text>
+
+        <!-- COGNITION -->
+        <rect class="grp" x="240" y="200" width="430" height="200"></rect>
+        <text class="gl" x="252" y="192">COGNITION · FastAPI + LangGraph</text>
+        <rect class="box" x="258" y="216" width="120" height="40" rx="9"/><text class="lbl" x="270" y="240">Encoder</text>
+        <rect class="box" x="388" y="216" width="120" height="40" rx="9"/><text class="lbl" x="400" y="240">Linker</text>
+        <rect class="box" x="518" y="216" width="138" height="40" rx="9"/><text class="lbl" x="530" y="240">Triage / Salience</text>
+        <rect class="box" x="258" y="268" width="120" height="40" rx="9"/><text class="lbl" x="270" y="292">Recall</text>
+        <rect class="box" x="388" y="268" width="120" height="40" rx="9"/><text class="lbl" x="400" y="292">Consolidator</text>
+        <rect class="box" x="518" y="268" width="138" height="40" rx="9"/><text class="lbl" x="530" y="292">Metacognition</text>
+        <rect class="box" x="258" y="320" width="398" height="44" rx="9" style="fill:#141d27"/><text class="lbl" x="272" y="342">Supervisor (LangGraph) · model router (LiteLLM)</text><text class="sub" x="272" y="356">routes between agents · Claude · Haiku · embeddings</text>
+
+        <!-- ORCHESTRATOR -->
+        <rect class="grp" x="700" y="40" width="266" height="220"></rect>
+        <text class="gl" x="712" y="32">DURABLE ORCHESTRATOR</text>
+        <rect class="box" x="718" y="58" width="230" height="50" rx="10"/><text class="lbl" x="732" y="80">Temporal</text><text class="sub" x="732" y="95">schedules · timers · retries · sagas</text>
+        <rect class="box" x="718" y="120" width="230" height="40" rx="9"/><text class="lbl" x="732" y="144">Notification engine</text>
+        <rect class="box" x="718" y="172" width="230" height="40" rx="9"/><text class="lbl" x="732" y="196">Expo Push · APNs · FCM</text>
+
+        <!-- DATA -->
+        <rect class="grp" x="240" y="420" width="726" height="118"></rect>
+        <text class="gl" x="252" y="412">MEMORY SUBSTRATE</text>
+        <rect class="box" x="258" y="438" width="128" height="46" rx="9"/><text class="lbl" x="270" y="460">Postgres</text><text class="sub" x="270" y="474">truth · metadata</text>
+        <rect class="box" x="396" y="438" width="120" height="46" rx="9"/><text class="lbl" x="408" y="460">Qdrant</text><text class="sub" x="408" y="474">vectors</text>
+        <rect class="box" x="526" y="438" width="120" height="46" rx="9"/><text class="lbl" x="538" y="460">Neo4j</text><text class="sub" x="538" y="474">graph</text>
+        <rect class="box" x="656" y="438" width="120" height="46" rx="9"/><text class="lbl" x="668" y="460">Redis</text><text class="sub" x="668" y="474">working set</text>
+        <rect class="box" x="786" y="438" width="160" height="46" rx="9"/><text class="lbl" x="798" y="460">R2 object store</text><text class="sub" x="798" y="474">cold · frozen · audio</text>
+
+        <!-- EDGES -->
+        <path class="eh" d="M176,80 L256,80"/>
+        <path class="e" d="M326,102 L326,114"/>
+        <path class="eh" d="M326,150 L326,214"/>
+        <path class="e" d="M457,400 L457,436" /> <!-- cognition to data -->
+        <path class="e" d="M318,364 L318,436"/>
+        <path class="e" d="M586,364 L586,436"/>
+        <path class="e" d="M656,330 C700,330 760,300 760,210"/>  <!-- cognition -> orchestrator schedules -->
+        <path class="e" d="M833,160 L833,170"/>
+        <path class="eg" d="M718,192 C540,250 360,250 178,150"/> <!-- notify back to client -->
+        <text class="sub" x="372" y="156" fill="#48e5a0">push back to user</text>
+        <path class="eg" d="M176,200 C210,330 220,300 256,300"/> <!-- ask query into recall -->
+        <text class="sub" x="120" y="250" fill="#48e5a0">ask →</text>
+      </svg>
+      <div class="dcap">orange = write path (instant ack) · grey = async processing · green = recall + proactive push</div>
+    </div>
+  </section>
+
+  <!-- ===================== WRITE PATH ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 04</span>
+      <h2>The write path</h2>
+      <span class="sec-tag">Plane 00 · 03 · 04 · 05 · 09</span>
+    </div>
+    <p class="sec-sub">From a spoken sentence to a typed, embedded, scheduled memory object — without the user ever waiting. Everything after step 2 is asynchronous and idempotent, so it can retry and improve.</p>
+    <div class="flow">
+      <div class="step" style="--c:var(--hot)"><div class="no">1</div><div><h4>Capture &amp; ACK</h4><p>Client records audio (on-device Whisper draft) or text. Edge worker authenticates, writes a raw record to the log, returns <code>202 captured</code> in &lt;100&nbsp;ms. Audio blob → R2.</p></div></div>
+      <div class="step" style="--c:var(--warm)"><div class="no">2</div><div><h4>Transcribe &amp; admit</h4><p>An accuracy pass (Deepgram / Whisper-large) replaces the on-device draft. <b>Attention gate</b> dedups and drops noise ("um, never mind") before anything is committed.</p></div></div>
+      <div class="step" style="--c:var(--cool)"><div class="no">3</div><div><h4>Encode</h4><p>Encoder agent (fast model) structures the text into one or more <code>memory_objects</code>: type, summary, entities, salience (0–1), suggested TTL, and confidence.</p></div></div>
+      <div class="step" style="--c:var(--cool)"><div class="no">4</div><div><h4>Index — many doorways</h4><p>Embed → Qdrant. Resolve entities → upsert nodes/edges in Neo4j. Index timestamps (B-tree) and keywords (FTS + trigram) for temporal and tip-of-tongue recall.</p></div></div>
+      <div class="step" style="--c:var(--amber)"><div class="no">5</div><div><h4>Schedule intentions</h4><p>If the text implies a future trigger ("call mom tonight", "rent on the 5th"), the scheduler agent registers a Temporal schedule / timer — a recurring cron or a deadline-decay timer.</p></div></div>
+      <div class="step" style="--c:var(--live)"><div class="no">6</div><div><h4>Place by heat</h4><p>Initial heat is computed; the object lands in a tier. It's now recallable. A confirmation (or a clarifying question from metacognition) may ping the user.</p></div></div>
+    </div>
+  </section>
+
+  <!-- ===================== READ PATH ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 05</span>
+      <h2>The read path</h2>
+      <span class="sec-tag">Plane 07 · the recall graph</span>
+    </div>
+    <p class="sec-sub">"Ask" is a LangGraph state machine, not a single prompt. It plans the cheapest route, fetches across every index, reranks, reconstructs an answer grounded in real memories, and is honest when it isn't sure.</p>
+    <div class="diagram">
+      <svg viewBox="0 0 980 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Recall graph">
+        <defs><marker id="a2" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#37c4f5"/></marker></defs>
+        <style>.b{fill:#10171f;stroke:rgba(55,196,245,.4);stroke-width:1.2}.l{fill:#e9f0f6;font-size:12px;font-weight:700}.s2{fill:#8595a3;font-size:9.5px}.e2{stroke:#37c4f5;stroke-width:1.5;fill:none;marker-end:url(#a2)}</style>
+        <rect class="b" x="18" y="96" width="120" height="56" rx="10"/><text class="l" x="34" y="120">Query Planner</text><text class="s2" x="34" y="136">pick indexes</text>
+        <rect class="b" x="186" y="22" width="150" height="40" rx="9"/><text class="l" x="202" y="46">Vector (Qdrant)</text>
+        <rect class="b" x="186" y="74" width="150" height="40" rx="9"/><text class="l" x="202" y="98">Keyword (FTS/trgm)</text>
+        <rect class="b" x="186" y="126" width="150" height="40" rx="9"/><text class="l" x="202" y="150">Graph walk (Neo4j)</text>
+        <rect class="b" x="186" y="178" width="150" height="40" rx="9"/><text class="l" x="202" y="202">Temporal (B-tree)</text>
+        <rect class="b" x="386" y="96" width="120" height="56" rx="10"/><text class="l" x="402" y="120">Reranker</text><text class="s2" x="402" y="136">fuse + heat</text>
+        <rect class="b" x="556" y="96" width="140" height="56" rx="10"/><text class="l" x="572" y="120">Reconstruct</text><text class="s2" x="572" y="136">grounded synthesis</text>
+        <rect class="b" x="746" y="62" width="150" height="40" rx="9"/><text class="l" x="762" y="86">Confidence + cite</text>
+        <rect class="b" x="746" y="150" width="150" height="40" rx="9"/><text class="l" x="762" y="174">Spreading activation</text><text class="s2" x="762" y="187" fill="#9aa6e8">on miss → widen</text>
+        <path class="e2" d="M138,124 L184,42"/><path class="e2" d="M138,124 L184,94"/><path class="e2" d="M138,124 L184,146"/><path class="e2" d="M138,124 L184,198"/>
+        <path class="e2" d="M336,42 L384,118"/><path class="e2" d="M336,94 L384,122"/><path class="e2" d="M336,146 L384,126"/><path class="e2" d="M336,198 L384,130"/>
+        <path class="e2" d="M506,124 L554,124"/><path class="e2" d="M696,118 L744,90"/>
+        <path class="e2" d="M696,134 L744,166"/><path class="e2" d="M820,150 C760,250 200,250 78,154" stroke-dasharray="4 4"/>
+      </svg>
+      <div class="dcap">a miss doesn't fail — it loops back through linked nodes, exactly like "it'll come to me"</div>
+    </div>
+    <div class="callout">
+      <div class="lab">Recall is a rewrite</div>
+      <p>Every successful recall bumps the memory's <code style="font-family:var(--mono);color:var(--cool)">access_count</code>, refreshes <code style="font-family:var(--mono);color:var(--cool)">accessed_at</code>, recomputes heat (re-warming it), and — per your model — may lightly rewrite the stored summary with the new context. Reads are lossy writes. This is also the data signal that powers tiering and personalization.</p>
+    </div>
+  </section>
+
+  <!-- ===================== TIERING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 06</span>
+      <h2>The tiering engine</h2>
+      <span class="sec-tag">Plane 02 · 08 · the heart of the spec</span>
+    </div>
+    <p class="sec-sub">Nothing is ever deleted — memories <b>migrate</b>. A continuous job recomputes heat and moves objects across physical stores. Hot answers instantly; frozen needs a strong cue and a moment to thaw. This is what makes the system feel like a brain and not a database dump.</p>
+    <div class="diagram">
+      <svg viewBox="0 0 980 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Tier lifecycle">
+        <defs>
+          <marker id="ad" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#5b8def"/></marker>
+          <marker id="au" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#ff5630"/></marker>
+        </defs>
+        <style>.tier{stroke-width:1.4;rx:12}.tl{font-size:12px;font-weight:700;fill:#0a0d11}.td{font-size:9.5px;fill:#0a0d11;opacity:.8}</style>
+        <rect class="tier" x="18" y="70" width="170" height="62" fill="#ff7a52" rx="12"/><text class="tl" x="34" y="98">HOT · Redis/pg</text><text class="td" x="34" y="115">in use now · &lt;50ms</text>
+        <rect class="tier" x="214" y="70" width="170" height="62" fill="#ffb24d" rx="12"/><text class="tl" x="230" y="98">WARM · Postgres</text><text class="td" x="230" y="115">daily facts · &lt;1s</text>
+        <rect class="tier" x="410" y="70" width="170" height="62" fill="#7fdcff" rx="12"/><text class="tl" x="426" y="98">COOL · pg+vec</text><text class="td" x="426" y="115">occasional · 1–3s</text>
+        <rect class="tier" x="606" y="70" width="170" height="62" fill="#7ba3f5" rx="12"/><text class="tl" x="622" y="98">COLD · R2</text><text class="td" x="622" y="115">rare · cue-gated</text>
+        <rect class="tier" x="802" y="70" width="160" height="62" fill="#c2cbf2" rx="12"/><text class="tl" x="818" y="98">FROZEN · R2</text><text class="td" x="818" y="115">index-decayed</text>
+        <path d="M188,118 L212,118" stroke="#5b8def" stroke-width="2" fill="none" marker-end="url(#ad)"/>
+        <path d="M384,118 L408,118" stroke="#5b8def" stroke-width="2" fill="none" marker-end="url(#ad)"/>
+        <path d="M580,118 L604,118" stroke="#5b8def" stroke-width="2" fill="none" marker-end="url(#ad)"/>
+        <path d="M776,118 L800,118" stroke="#5b8def" stroke-width="2" fill="none" marker-end="url(#ad)"/>
+        <text x="430" y="158" font-size="10.5" fill="#5b8def">demote ▸ silence · forgetting GC (continuous)</text>
+        <path d="M880,60 C620,18 360,18 110,60" stroke="#ff5630" stroke-width="2" fill="none" marker-end="url(#au)" stroke-dasharray="5 4"/>
+        <text x="430" y="34" font-size="10.5" fill="#ff5630">◂ promote on recall · re-warm instantly</text>
+      </svg>
+      <div class="dcap">demotion is gradual and continuous; promotion is instant on access — asymmetry by design</div>
+    </div>
+    <div class="grid" style="margin-top:18px">
+      <div class="card" style="--c:var(--frozen)">
+        <h3>Forgetting GC</h3>
+        <div class="tag">A continuous Temporal workflow walks objects, applies the Ebbinghaus-style decay, and demotes the cold ones — decaying their <em>indexes</em>, never erasing the data.</div>
+      </div>
+      <div class="card" style="--c:var(--cold)">
+        <h3>Cold → compressed</h3>
+        <div class="tag">Frozen objects are serialized + compressed to R2 and dropped from the live vector index. Recall requires re-hydration — a deliberate "slow thaw".</div>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3>Reinforcement</h3>
+        <div class="tag">Repetition (you mention something again) raises salience and replication — spaced-repetition for your own ideas, surfaced as "you keep coming back to this".</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== SCHEDULING + NOTIFY ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 07</span>
+      <h2>Scheduling &amp; proactive notification</h2>
+      <span class="sec-tag">Plane 05 · 06 · the "inform" job</span>
+    </div>
+    <p class="sec-sub">The hardest and most valuable behavior: telling you something <b>before you ask</b>, at the moment it matters, without becoming noise. Four trigger sources feed one policy-governed delivery pipe.</p>
+    <div class="grid two">
+      <div class="card" style="--c:var(--amber)">
+        <h3>Trigger sources</h3>
+        <ul>
+          <li><b>Time</b> — Temporal schedules: recurring crons (birthdays, rent) + decaying timers (deadlines that escalate as they near)</li>
+          <li><b>Context</b> — prospective triggers that arm until a place/time/situation matches ("remind me at the store")</li>
+          <li><b>Insight</b> — consolidation surfaces patterns ("you've mentioned burnout 4× this month")</li>
+          <li><b>Interrupt</b> — high-salience items that preempt (a genuinely urgent deadline)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--hot)">
+        <h3>Notification policy (anti-spam)</h3>
+        <ul>
+          <li><b>Triage</b> classifier scores urgency × importance per item</li>
+          <li><b>Quiet hours</b> + circadian awareness; nothing at 3&nbsp;a.m. unless interrupt-class</li>
+          <li><b>Backpressure</b> — under load, batch low-priority items into a single digest instead of N pings</li>
+          <li><b>Feedback loop</b> — dismissals lower future salience; engagement raises it</li>
+        </ul>
+      </div>
+    </div>
+    <pre><code><span class="cm"># Temporal: a deadline that gets louder as it approaches (Plane 05 decay timer)</span>
+<span class="k">@workflow.defn</span>
+<span class="k">class</span> <span class="t">DeadlineDecay</span>:
+    <span class="k">async def</span> run(self, memory_id, due_at):
+        <span class="k">for</span> lead <span class="k">in</span> [<span class="n">7*DAY</span>, <span class="n">1*DAY</span>, <span class="n">3*HOUR</span>, <span class="n">30*MIN</span>]:
+            <span class="k">await</span> workflow.sleep_until(due_at - lead)
+            urgency = <span class="n">1.0</span> - (lead / <span class="n">7*DAY</span>)        <span class="cm"># ramps 0 → 1</span>
+            <span class="k">await</span> workflow.execute_activity(
+                notify, <span class="t">NotifyReq</span>(memory_id, urgency),
+                schedule_to_close=<span class="n">30</span>)              <span class="cm"># durable, survives restarts</span></code></pre>
+  </section>
+
+  <!-- ===================== CONSOLIDATION ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 08</span>
+      <h2>Consolidation — the sleep window</h2>
+      <span class="sec-tag">Plane 08 · run it when it's cheap</span>
+    </div>
+    <p class="sec-sub">Maintenance the live system can't afford runs nightly per user (off-peak, batched, on the strong model). This is where raw captures become real knowledge — and where the magic "insights" for proactive notifications are born.</p>
+    <div class="grid">
+      <div class="card" style="--c:var(--cold)"><h3>Compaction &amp; merge</h3><div class="tag">Dedup near-identical captures; merge fragments of the same event into one richer episodic memory.</div></div>
+      <div class="card" style="--c:var(--cool)"><h3>Summarize clusters</h3><div class="tag">Roll up related notes into higher-level semantic memories ("your thinking on X this week"), keeping links to sources.</div></div>
+      <div class="card" style="--c:var(--frozen)"><h3>Decay &amp; tier-migrate</h3><div class="tag">Recompute heat across the corpus; demote the untouched, re-embed anything that changed.</div></div>
+      <div class="card" style="--c:var(--live)"><h3>Strengthen links</h3><div class="tag">Reinforce co-activated edges in the graph; weaken stale ones. The map of how your ideas connect sharpens over time.</div></div>
+      <div class="card" style="--c:var(--amber)"><h3>Belief migration</h3><div class="tag">Detect where new captures contradict old ones; flag for the conflict resolver or a gentle "did your view on X change?"</div></div>
+      <div class="card" style="--c:var(--warm)"><h3>Insight mining</h3><div class="tag">Surface patterns, recurring themes, neglected intentions → candidate proactive notifications for tomorrow.</div></div>
+    </div>
+  </section>
+
+  <!-- ===================== AGENTS ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 09</span>
+      <h2>The multi-agent system</h2>
+      <span class="sec-tag">LangGraph reasons · Temporal endures</span>
+    </div>
+    <p class="sec-sub">Two orchestrators, cleanly divided. <b>Temporal</b> owns execution <em>across time</em> — durability, retries, schedules, the nightly window. <b>LangGraph</b> owns reasoning <em>in the moment</em> — stateful graphs that route between agents within a single job. A Temporal activity simply invokes a LangGraph graph. Keep LangChain thin: use it for loaders/adapters only, call model providers directly through a router.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Agent</th><th>Plane</th><th>Job</th><th>Model class</th></tr></thead>
+        <tbody>
+          <tr><td><span class="nm">Encoder</span></td><td class="plane">P00·03·09</td><td class="why">Raw text → typed, summarized, salience-tagged memory objects with TTL + confidence.</td><td class="choice">fast / cheap</td></tr>
+          <tr><td><span class="nm">Linker</span></td><td class="plane">P04</td><td class="why">Entity resolution; upsert nodes/edges into the knowledge + social graph; find associations.</td><td class="choice">fast / cheap</td></tr>
+          <tr><td><span class="nm">Scheduler</span></td><td class="plane">P05</td><td class="why">Extract temporal &amp; prospective intents → register Temporal schedules/timers.</td><td class="choice">fast / cheap</td></tr>
+          <tr><td><span class="nm">Triage</span></td><td class="plane">P06</td><td class="why">Urgency × importance scoring; decide interrupt vs digest vs silent.</td><td class="choice">fast / cheap</td></tr>
+          <tr><td><span class="nm">Recall</span></td><td class="plane">P07</td><td class="why">Plan → hybrid retrieve → rerank → reconstruct grounded answer + confidence + citations.</td><td class="choice">strong + tools</td></tr>
+          <tr><td><span class="nm">Consolidator</span></td><td class="plane">P08</td><td class="why">Nightly merge, summarize, decay, strengthen links, mine insights.</td><td class="choice">strong / batch</td></tr>
+          <tr><td><span class="nm">Metacognition</span></td><td class="plane">P10</td><td class="why">Knows what it doesn't know; detects contradictions; asks clarifying questions.</td><td class="choice">strong</td></tr>
+          <tr><td><span class="nm">Supervisor</span></td><td class="plane">P10</td><td class="why">LangGraph router; decides which agents run, in what order, with what budget.</td><td class="choice">strong</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== STACK ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 10</span>
+      <h2>The full stack</h2>
+      <span class="sec-tag">opinionated · with the alternative noted</span>
+    </div>
+    <p class="sec-sub">Every choice favors a path a small, strong team can ship fast and still scale: managed-first, swappable, with a clear "graduate to" when you outgrow it. The <span class="alt">grey</span> column is what you'd reach for instead.</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Layer</th><th>Choice</th><th>Why</th><th>Alt</th></tr></thead>
+        <tbody>
+          <tr><td class="why">Mobile / capture</td><td class="choice"><b>Expo</b> (React Native, TS)</td><td class="why">One codebase, native mic + push, fast iteration.</td><td class="alt">Flutter</td></tr>
+          <tr><td class="why">Web</td><td class="choice"><b>Next.js</b> (App Router)</td><td class="why">Dashboard, "ask" surface, marketing — one framework.</td><td class="alt">Remix</td></tr>
+          <tr><td class="why">Desktop quick-capture</td><td class="choice"><b>Tauri</b> / macOS notch</td><td class="why">Global hotkey capture; you've shipped this pattern before.</td><td class="alt">Electron</td></tr>
+          <tr><td class="why">On-device STT</td><td class="choice"><b>whisper.cpp / WhisperKit</b></td><td class="why">Instant local draft; privacy; offline capture.</td><td class="alt">native STT</td></tr>
+          <tr><td class="why">Server STT</td><td class="choice"><b>Deepgram</b> / Whisper-v3 (Groq)</td><td class="why">Accuracy pass, diarization, fast + cheap.</td><td class="alt">AssemblyAI</td></tr>
+          <tr><td class="why">Edge / capture API</td><td class="choice"><b>Cloudflare Workers + Hono</b></td><td class="why">Global low-latency instant-ACK; you know CF.</td><td class="alt">Fly edge</td></tr>
+          <tr><td class="why">Product API</td><td class="choice"><b>NestJS</b> (TS)</td><td class="why">Structured BFF; plays to your frontend strength.</td><td class="alt">Go / Fiber</td></tr>
+          <tr><td class="why">Cognition service</td><td class="choice"><b>FastAPI</b> (Python)</td><td class="why">Home of the agent / embedding / LLM ecosystem.</td><td class="alt">TS + AI SDK</td></tr>
+          <tr><td class="why">Durable orchestration</td><td class="choice"><b>Temporal</b> (Cloud)</td><td class="why">Schedules, timers, retries, nightly jobs — Plane 05/08/10.</td><td class="alt">Inngest</td></tr>
+          <tr><td class="why">Agent graphs</td><td class="choice"><b>LangGraph</b></td><td class="why">Stateful, durable, supervisor pattern for multi-agent.</td><td class="alt">Pydantic-AI</td></tr>
+          <tr><td class="why">Model router</td><td class="choice"><b>LiteLLM</b> / Portkey</td><td class="why">Fallback, cost caps, hot-swap models, one interface.</td><td class="alt">OpenRouter</td></tr>
+          <tr><td class="why">Reasoning LLM</td><td class="choice"><b>Claude</b> (Sonnet / Opus)</td><td class="why">Long context, strong tool use, grounded synthesis.</td><td class="alt">GPT / Gemini</td></tr>
+          <tr><td class="why">Fast LLM</td><td class="choice"><b>Haiku</b> / Llama-3 on Groq</td><td class="why">High-volume ingest classification &amp; triage, cheap.</td><td class="alt">Gemini Flash</td></tr>
+          <tr><td class="why">Embeddings</td><td class="choice"><b>Voyage-3</b> / text-embedding-3</td><td class="why">Quality retrieval; open <span class="alt">bge/nomic</span> for the private tier.</td><td class="alt">Cohere</td></tr>
+          <tr><td class="why">System of record</td><td class="choice"><b>Postgres</b> (Neon)</td><td class="why">Truth, metadata, ACL, JSONB flexibility, branching.</td><td class="alt">Supabase</td></tr>
+          <tr><td class="why">Vector index</td><td class="choice"><b>pgvector → Qdrant</b></td><td class="why">Start in pg; graduate to Qdrant for filtered hybrid search.</td><td class="alt">Turbopuffer</td></tr>
+          <tr><td class="why">Keyword / fuzzy</td><td class="choice"><b>pg FTS + pg_trgm</b></td><td class="why">Tip-of-tongue &amp; phonetic recall; no new infra early.</td><td class="alt">Typesense</td></tr>
+          <tr><td class="why">Graph</td><td class="choice"><b>pg/AGE → Neo4j</b></td><td class="why">Knowledge + social graph; start in pg, graduate to Neo4j.</td><td class="alt">Memgraph</td></tr>
+          <tr><td class="why">Cache / working set</td><td class="choice"><b>Redis</b> (Upstash)</td><td class="why">L2 cache, context window, rate limits, delay queue.</td><td class="alt">Dragonfly</td></tr>
+          <tr><td class="why">Event bus / WAL</td><td class="choice"><b>NATS JetStream</b></td><td class="why">Lightweight, replayable; decouples capture from cognition.</td><td class="alt">Redpanda</td></tr>
+          <tr><td class="why">Object storage</td><td class="choice"><b>Cloudflare R2</b></td><td class="why">Cheap egress for cold/frozen tiers + audio blobs.</td><td class="alt">S3</td></tr>
+          <tr><td class="why">Notifications</td><td class="choice"><b>Expo Push → APNs/FCM</b></td><td class="why">Cross-platform; wrap with your own policy engine.</td><td class="alt">Knock</td></tr>
+          <tr><td class="why">Auth</td><td class="choice"><b>Clerk</b> / WorkOS</td><td class="why">Passkeys, fast setup, org support later.</td><td class="alt">Auth.js</td></tr>
+          <tr><td class="why">LLM observability</td><td class="choice"><b>Langfuse</b></td><td class="why">Trace agents, cost, evals, datasets; self-hostable.</td><td class="alt">LangSmith</td></tr>
+          <tr><td class="why">App observability</td><td class="choice"><b>OTel + Sentry</b></td><td class="why">Errors + traces; you already run Sentry.</td><td class="alt">Datadog</td></tr>
+          <tr><td class="why">Deploy</td><td class="choice"><b>Fly.io / Railway → AWS</b></td><td class="why">Ship in days; graduate to ECS/EKS at scale.</td><td class="alt">GCP</td></tr>
+          <tr><td class="why">CI/CD &amp; IaC</td><td class="choice"><b>GitHub Actions + Pulumi</b></td><td class="why">Familiar; infra-as-code from day one.</td><td class="alt">Terraform</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <div class="lab">On the tools you floated</div>
+      <p><b>Temporal — yes, central.</b> It's the literal control plane + scheduler + background-jobs planes. Don't hand-roll cron.</p>
+      <p><b>LangGraph — yes</b> for the agent graphs; its durability + supervisor pattern fit recall and consolidation well. <b>LangChain — keep it thin.</b> Use it for the odd document loader or tool adapter, but call providers through LiteLLM directly so you aren't fighting an abstraction during prompt tuning. A vector DB is non-negotiable, but start with <b>pgvector</b> and only stand up Qdrant when filtering + scale demand it — don't run five datastores on day one.</p>
+    </div>
+  </section>
+
+  <!-- ===================== DATA MODEL ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 11</span>
+      <h2>The memory object</h2>
+      <span class="sec-tag">Plane 09 · small fields, huge influence</span>
+    </div>
+    <p class="sec-sub">One central record carries the headers that drive tiering, ranking, expiry and trust. Indexes and the graph hang off it; the raw blob lives in object storage.</p>
+    <pre><code><span class="k">create table</span> memory_object (
+  id            <span class="t">uuid</span> primary key,
+  user_id       <span class="t">uuid</span> not null,
+  raw_ref       <span class="t">text</span>,              <span class="cm">-- R2 key for audio / original</span>
+  content       <span class="t">text</span>,              <span class="cm">-- transcribed / written</span>
+  summary       <span class="t">text</span>,              <span class="cm">-- encoder's structured form</span>
+  mem_type      <span class="t">mem_type_enum</span>,     <span class="cm">-- episodic|semantic|prospective|emotional|procedural</span>
+  created_at    <span class="t">timestamptz</span>,
+  accessed_at   <span class="t">timestamptz</span>,       <span class="cm">-- recall bumps this → re-warms</span>
+  access_count  <span class="t">int</span> default <span class="n">0</span>,     <span class="cm">-- LFU input</span>
+  salience      <span class="t">real</span>,              <span class="cm">-- 0–1, emotional/temporal weight</span>
+  confidence    <span class="t">real</span>,              <span class="cm">-- how trustworthy</span>
+  ttl_at        <span class="t">timestamptz</span>,       <span class="cm">-- soft expiry → decay accelerates</span>
+  heat          <span class="t">real</span>,              <span class="cm">-- recomputed; drives tier + rank</span>
+  tier          <span class="t">tier_enum</span>,         <span class="cm">-- hot|warm|cool|cold|frozen</span>
+  version       <span class="t">int</span> default <span class="n">1</span>,     <span class="cm">-- recall rewrites → new version</span>
+  provenance    <span class="t">jsonb</span>,             <span class="cm">-- where/when/from whom</span>
+  status        <span class="t">status_enum</span>        <span class="cm">-- active|tombstoned (never hard-deleted)</span>
+);
+<span class="cm">-- vectors → Qdrant (point id = memory_object.id)
+-- edges  → graph (entity↔entity, memory↔entity, co-activation weights)
+-- triggers → Temporal schedules keyed by memory_object.id</span></code></pre>
+  </section>
+
+  <!-- ===================== CROSS-CUTTING ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 12</span>
+      <h2>Scale, privacy, cost, quality</h2>
+      <span class="sec-tag">Plane 11 + the things that make it a company</span>
+    </div>
+    <div class="grid two">
+      <div class="card" style="--c:var(--cool)">
+        <h3>Scale</h3>
+        <ul>
+          <li>Capture is stateless at the edge → scales horizontally, near-infinite</li>
+          <li>Cognition workers scale on bus lag; per-user partitioning isolates load</li>
+          <li>Consolidation is embarrassingly parallel — one workflow per user, off-peak</li>
+          <li>Cost grows with <em>active</em> users, not stored memories (storage is cheap)</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--hot)">
+        <h3>Privacy &amp; security — the moat &amp; the risk</h3>
+        <ul>
+          <li>Per-user envelope encryption (KMS); a "vault" tier for sensitive memories</li>
+          <li>Zero-retention agreements with model providers; private tier on open models</li>
+          <li>Never hard-delete (Plane 11) — but honor real "delete my data" for compliance</li>
+          <li><b>DPDP Act (India)</b> + GDPR: consent, export, data residency from day one</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--amber)">
+        <h3>Cost control</h3>
+        <ul>
+          <li>Cheap model on the high-volume ingest path; strong model only on recall</li>
+          <li>Cache embeddings; batch consolidation nightly; never re-embed unchanged text</li>
+          <li>LiteLLM budget caps + per-user cost telemetry → unit economics you can see</li>
+        </ul>
+      </div>
+      <div class="card" style="--c:var(--live)">
+        <h3>Quality &amp; evals</h3>
+        <ul>
+          <li>Golden recall set per user-type; regression-test retrieval on every change</li>
+          <li>LLM-as-judge for answer faithfulness; calibrate the confidence score</li>
+          <li>Langfuse traces every agent hop — debug "why did it say that?" cheaply</li>
+          <li>Track the real metric: <em>did the proactive notification land usefully?</em></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== PHASES ===================== -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-code">§ 13</span>
+      <h2>Build sequence</h2>
+      <span class="sec-tag">don't build the whole cluster on day one</span>
+    </div>
+    <p class="sec-sub">The model has 12 planes; the MVP needs about four. Ship the loop — capture, store, ask, remind — then layer in the intelligence that makes it feel alive.</p>
+    <div class="phase" style="--c:var(--hot)">
+      <div class="ph">Phase 0 · weeks 1–6 · prove the loop</div>
+      <h4>Capture → store → ask → one reminder</h4>
+      <p>Expo capture (voice + text), instant ACK, Postgres + pgvector, a single Recall agent, basic Temporal reminders, push notifications. One service (FastAPI monolith) is fine. Goal: <em>you</em> use it daily and it's already useful.</p>
+      <div class="meta">planes: 00 · 02(lite) · 04(vector) · 05(basic) · 07</div>
+    </div>
+    <div class="phase" style="--c:var(--warm)">
+      <div class="ph">Phase 1 · weeks 7–14 · make it a brain</div>
+      <h4>Multi-agent + tiering + proactive</h4>
+      <p>LangGraph supervisor + the agent roster, the heat/tiering engine, nightly consolidation, the knowledge graph, and the full notification policy. This is where it stops being a notes app and starts being a memory OS.</p>
+      <div class="meta">planes: 03 · 04(full) · 06 · 08 · 09 · 10</div>
+    </div>
+    <div class="phase" style="--c:var(--cool)">
+      <div class="ph">Phase 2 · months 4–6 · make it a company</div>
+      <h4>Scale-out, privacy, evals, polish</h4>
+      <p>Split services, dedicated Qdrant/Neo4j, model routing + cost guards, the vault/encryption tier, eval harness, on-device private mode, multi-platform clients. Onboard beyond yourself.</p>
+      <div class="meta">planes: 11 + hardening of all</div>
+    </div>
+  </section>
+
+  <!-- ===================== CLOSER ===================== -->
+  <section class="closer">
+    <h2>What makes it a startup, not a project</h2>
+    <p>The technology is buildable by one strong engineer in a quarter. The <b>company</b> is the compounding asset: the longer someone uses it, the more it knows, the harder it is to leave — a personal memory graph is the ultimate switching cost. The defensibility isn't the agents (everyone has those); it's <b>trust + the accumulated corpus + the recall quality that only your tiering and consolidation produce</b>.</p>
+    <p>Three honest risks to design against from day one: <b>(1) trust</b> — one privacy breach and a memory product is dead; <b>(2) the cold-start</b> — it has to be useful on day one with an empty brain, so lean on capture-and-remind before recall gets rich; <b>(3) notification trust</b> — surface one useless ping too many and people mute you forever, so the triage/backpressure logic is a P0, not a nice-to-have.</p>
+  </section>
+
+  <footer>
+    <div class="mini">captured fast · filed by heat · surfaced on time · <b>nothing truly lost</b></div>
+    <div class="sig">MNEMO://OS · IMPLEMENTS CEREBRUM://CLUSTER · 12 PLANES → 1 PRODUCT · STATUS: SPEC v1.0</div>
+  </footer>
+
+</div>
+
+<script>
+  const io = new IntersectionObserver((entries)=>{
+    entries.forEach(e=>{
+      if(e.isIntersecting){
+        const cards=[...e.target.querySelectorAll('.card:not(.in)')];
+        cards.forEach((c,i)=>setTimeout(()=>c.classList.add('in'), i*55));
+        io.unobserve(e.target);
+      }
+    });
+  },{threshold:.12, rootMargin:'0px 0px -8% 0px'});
+  document.querySelectorAll('.sec').forEach(s=>io.observe(s));
+</script>
+</body>
+</html>
