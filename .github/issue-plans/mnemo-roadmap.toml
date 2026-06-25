@@ -109,6 +109,10 @@ description = "Tooling / maintenance."
 name = "type: epic"
 color = "3e1f92"
 description = "Large multi-issue body of work."
+[[labels]]
+name = "type: bug"
+color = "d73a4a"
+description = "Something is broken and needs fixing."
 
 # ─────────────────────────── Milestones (phases) ───────────────────────────
 [[milestones]]
@@ -543,6 +547,43 @@ regressions.
 - [ ] `pnpm test` runs green locally and in CI.
 - [ ] The auth + four-verb happy path and the 401 path are covered.
 - [ ] `@thebrain/core` heat/tier functions have unit tests.
+'''
+
+[[issues]]
+key = "fix-mobile-babel"
+title = "Fix the Expo mobile build: @babel/core 8 breaks the worklets plugin"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: S", "scope: mobile", "module: platform", "type: bug"]
+blocked_by = []
+body = '''
+**Goal:** Make `pnpm --filter @thebrain/mobile build` (`expo export`) succeed again.
+
+**Why now:** The mobile app can't bundle, so it can't run on a device, ship via
+EAS, or be covered by CI — and it blocks `mobile-capture-wire`. It's a small,
+contained tooling fix.
+
+## The bug
+`apps/mobile/package.json` pins `@babel/core` to `8.0.1`, but Expo SDK 56's
+toolchain is Babel 7. The react-native worklets Babel plugin (pulled in via
+`babel-preset-expo` / `@expo/ui`) hard-requires `^7.0.0-0` and throws during
+`expo export`:
+
+```
+[Worklets] Babel plugin exception: Requires Babel "^7.0.0-0", but was loaded
+with "8.0.1". (While processing: @babel/preset-typescript)
+```
+
+## How to do it
+1. In `apps/mobile/package.json`, change `@babel/core` from `8.0.1` to
+   `^7.29.7` (the current Babel 7 line Expo SDK 56 expects).
+2. `pnpm install` to update the lockfile.
+3. Confirm no other workspace package needs Babel 8 (none does today — only the
+   mobile app references `@babel/core`).
+
+## Acceptance criteria
+- [ ] `pnpm --filter @thebrain/mobile build` completes successfully (`expo export` produces a bundle).
+- [ ] `pnpm build` at the root is green for all workspaces including mobile.
+- [ ] `pnpm --filter @thebrain/mobile type-check` and `lint` still pass.
 '''
 
 # ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
