@@ -1,0 +1,134 @@
+---
+name: fix-issue
+description: >-
+  Autonomously take a GitHub issue from "todo" to an open pull request: pick the
+  work, claim it, implement it test-first (TDD red→green→refactor where it
+  applies), verify, and ship a PR that closes the issue — updating status labels
+  along the way. Use this whenever the user wants to actually *do* a ticket
+  rather than just talk about it: "fix the next issue", "pick up the top
+  priority ticket", "work the backlog", "grab issue #12 and implement it",
+  "start on the highest-priority unblocked task", "knock out a P0", or hands you
+  an issue link and says "do this". If an issue id/URL is given, work that one;
+  otherwise auto-select the most important issue that's ready and unclaimed.
+---
+
+# Fix Issue
+
+Turn an issue into a reviewable PR, end to end, without the human babysitting the
+mechanical parts (which ticket is next, branch hygiene, label bookkeeping). The
+human stays in the loop where it matters — reviewing the PR.
+
+The repo already encodes everything needed to choose well: `priority:` labels,
+`type: epic`, and a **🔗 Sequencing** footer (`Blocked by: #N`) on each issue. The
+skill respects all of it so it never starts work that's blocked or already taken.
+
+## Inputs
+
+- **An explicit issue** (number or URL) → work exactly that one. An explicit ask
+  wins, even over priority/sequencing (the human chose it on purpose).
+- **Nothing** → auto-select: highest `priority:` (P0 > P1 > P2), among issues
+  that are **open, unclaimed, not epics, and ready** (every issue on their
+  `Blocked by:` line is closed).
+
+## Workflow
+
+### 1 · Select
+
+Run the picker — it encodes the rules above and prints the choice plus the
+branch name to use:
+
+```bash
+python .claude/skills/fix-issue/scripts/pick_issue.py [ISSUE] --repo <owner/name>
+# add --json to consume it programmatically; --include-epics to allow epics
+```
+
+If it selects an **epic** (only possible with `--include-epics`), stop and tell
+the user it should be split first — an epic isn't a single-PR unit of work. If an
+explicitly-requested issue is **blocked** (`open_blockers` non-empty) or already
+**picked**, surface that and confirm before proceeding.
+
+### 2 · Claim
+
+Make it visibly owned so no one (human or another agent) double-works it:
+
+1. Ensure the status labels exist (idempotent):
+   ```bash
+   gh label create "status: in-progress" -R <repo> --color d4a72c --description "Picked up, being worked" --force
+   gh label create "status: in-review"   -R <repo> --color 0e8a16 --description "PR open, awaiting merge" --force
+   ```
+2. Label + assign + announce:
+   ```bash
+   gh issue edit <n> -R <repo> --add-label "status: in-progress" --add-assignee @me
+   gh issue comment <n> -R <repo> --body "🤖 Picked up by fix-issue. Working on branch \`<branch>\`."
+   ```
+3. Branch from an up-to-date `main`:
+   ```bash
+   git switch main && git pull --ff-only
+   git switch -c <branch>   # the picker's suggested fix/<n>-<slug>
+   ```
+
+### 3 · Implement (test-first, in an isolated worktree)
+
+Spawn an implementation subagent in a **git worktree** so the work is isolated
+and the main session stays clean. Hand it the full issue body (it already
+contains a *How to do it* section and *acceptance criteria* — those are the
+spec). See `references/implementation-agent.md` for the exact prompt to give it.
+
+The discipline is **TDD red → green → refactor**, applied per acceptance
+criterion, *because* it forces each criterion to become an executable check
+rather than a vibe — and it leaves the PR with tests that prove the issue is
+actually done:
+
+- **Red** — write a test that encodes one acceptance criterion and watch it fail.
+- **Green** — write the minimum code to make it pass.
+- **Refactor** — clean up with the test as a safety net. Repeat for the next criterion.
+
+**When TDD doesn't cleanly apply** (Dockerfiles, CI YAML, config, pure docs, or
+when the repo has no test runner yet), don't force a contrived unit test. Instead
+verify the criterion the way it's actually checked — run the build, bring the
+container up, hit the endpoint — and capture that evidence. Add real tests where
+they're meaningful. Say explicitly in the PR which criteria were proven by tests
+vs. by running it. Honesty about what's verified beats theatre.
+
+> Bootstrapping note: if the chosen issue *is* the test-harness issue, or no
+> runner exists yet, setting up the runner and writing the first failing test IS
+> the red step — that's not an exception, it's the start of TDD for the repo.
+
+### 4 · Verify
+
+Nothing ships until the repo's own gates are green. Run what applies:
+
+```bash
+pnpm type-check && pnpm lint && pnpm build && pnpm test
+```
+
+Map each acceptance-criteria checkbox to the evidence that satisfies it. If
+something can't be made green, stop and report — a red build is not "done".
+
+### 5 · Ship
+
+```bash
+git push -u origin <branch>
+gh pr create -R <repo> --base main --head <branch> \
+  --title "<type>(<scope>): <concise summary> (#<n>)" \
+  --body-file <pr-body.md>
+gh issue edit <n> -R <repo> --remove-label "status: in-progress" --add-label "status: in-review"
+```
+
+The PR body MUST contain `Closes #<n>` (so merging closes the issue — that's how
+it becomes "done"), a short summary of the change, and the acceptance-criteria
+checklist with each item ticked and a one-line note on how it was verified. Use
+Conventional Commits for the title (`feat`, `fix`, `chore`, `test`…).
+
+**"Done" = merge.** The skill takes the issue to `in-review` and opens the PR; a
+human merges, which auto-closes the issue. Only move an issue straight to closed
+if the user explicitly asked for commit-straight-to-main instead of a PR.
+
+## Guardrails
+
+- One issue per run. Don't batch — each issue gets its own branch + PR.
+- Never start a blocked or already-picked issue without the user's say-so.
+- If the work balloons past the issue's scope, stop and tell the user — it may
+  need splitting (see the batch-github-issues skill to file the follow-ups).
+- Leave the issue claimed (`status: in-progress`) if you have to stop midway, and
+  say so, so the state reflects reality.
