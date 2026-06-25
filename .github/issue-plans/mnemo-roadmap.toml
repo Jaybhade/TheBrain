@@ -377,31 +377,62 @@ so it's P1 not P0.
 
 [[issues]]
 key = "mobile-capture-wire"
-title = "Wire the Expo capture screen to the API (auth + instant ACK + voice)"
+title = "Mobile app: minimal voice-first capture (login + hold-to-talk mic, slide-up to type)"
 milestone = "Phase 0 · Prove the loop"
-labels = ["priority: P0", "size: M", "scope: mobile", "module: capture", "type: feature"]
-blocked_by = ["capture-pipeline", "auth-persistence"]
+labels = ["priority: P0", "size: L", "scope: mobile", "module: capture", "type: feature"]
+blocked_by = ["auth-persistence", "capture-pipeline", "transcription"]
 body = '''
-**Goal:** Make the mobile capture screen actually capture — authenticate, POST
-to `/memory/capture`, show the instant ACK, and support a voice record button.
+**Goal:** The whole mobile app is two screens and one gesture. Capture should be
+the fastest possible path from a thought to a stored memory — voice by default,
+typing one slide away — wrapped in a calm, minimal black-and-white UI.
 
-**Why now:** §13 week 1. Today `apps/mobile/app/index.tsx` just clears local
-state; `apps/mobile/src/lib/api.ts` has a `capture()` client but it's unused and
-there's no auth/token storage.
+**Why now:** §13 week 1 — a bad capture experience kills the loop before it
+starts, so capture is the one plane built at *full* fidelity in the MVP. Today
+`apps/mobile/app/index.tsx` is a placeholder that clears local state and
+`apps/mobile/src/lib/api.ts`'s `capture()` is unused.
+
+## The app, exactly
+Just two screens — nothing else:
+
+1. **Login screen.** Email + password → `api.login` → store tokens in
+   `expo-secure-store`; an auth context injects the bearer token. Restored
+   silently on launch (logged-in users land straight on the mic).
+2. **Capture screen** — a single large **mic icon**, centered, on a near-black
+   field. Two interactions:
+   - **Touch & hold the mic → record voice.** While held, show a clear
+     "listening" state (subtle pulse / waveform). On release, the audio goes to
+     the **voice-to-text** path (server STT from the `transcription` issue, or an
+     on-device draft), and the resulting text is sent to the brain via
+     `POST /memory/capture`. A quick "caught it" confirmation, then back to rest.
+   - **Slide the mic up → reveal the keyboard.** A smooth upward drag/swipe on
+     the mic opens a text input; the user types and sends the text **directly**
+     to capture (no voice step). Sliding back down / dismissing returns to the
+     mic-only rest state.
 
 ## How to do it
-1. Add a minimal auth flow: login screen → store tokens in `expo-secure-store`;
-   an auth context that injects the bearer token into `api`.
-2. Generate an `idempotencyKey` (uuid) per capture; call `api.capture()`; show
-   an optimistic "caught it" state the instant the 202 returns.
-3. Add voice: `expo-av`/`expo-audio` record button → upload to the audio path
-   from the transcription issue (degrade gracefully if that ships later).
-4. Empty-state copy that invites the first capture (§13 week 6).
+1. **Design**: minimal **black & white** — near-black background, white mic/text,
+   one restrained accent at most. No chrome, no nav bars. Define the tiny theme
+   centrally so both screens share it.
+2. **Gestures & animation**: use `react-native-gesture-handler` +
+   `react-native-reanimated` (Expo SDK 56 compatible) for a long-press-to-record
+   gesture and an upward pan that interpolates the mic→keyboard transition.
+   Animations must be **smooth (60fps, on the UI thread)** — drive them with
+   reanimated shared values, not `setState` in a loop. Haptics on
+   press-in/release (`expo-haptics`) make hold-to-talk feel physical.
+3. **Voice**: record with `expo-audio`; on release send to the STT path
+   (`transcription` issue). Degrade gracefully if STT is briefly unavailable
+   (queue the audio, still ACK the capture).
+4. **Send**: generate a uuid `idempotencyKey` per capture; call `api.capture()`;
+   show the ACK the instant the 202 returns — never block the UI on processing.
+5. Keep it to these two screens; resist adding lists/settings here (the admin is
+   where browsing/ops live).
 
 ## Acceptance criteria
-- [ ] From a logged-in device, typing a thought and hitting capture creates a memory server-side.
-- [ ] The ACK feels instant (no spinner waiting on processing).
-- [ ] Tokens persist across app restarts via secure storage.
+- [ ] App is exactly two screens: login, and a mic-centered capture screen.
+- [ ] Hold the mic → records; release → voice is transcribed and the text is captured server-side (memory row created).
+- [ ] Slide the mic up → keyboard opens; typed text sends directly to capture.
+- [ ] UI is minimal black & white; the record and slide-up transitions are smooth (UI-thread animated, no jank).
+- [ ] Tokens persist across app restarts; capture ACK feels instant.
 '''
 
 [[issues]]
