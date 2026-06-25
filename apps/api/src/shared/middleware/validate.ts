@@ -21,8 +21,16 @@ export function validate(schemas: Schemas) {
       if (!result.success) {
         throw ApiError.badRequest(`Invalid ${key}`, z.treeifyError(result.error));
       }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (req as any)[key] = result.data;
+      // In Express 5 `req.query` and `req.params` are read-only getters, so a
+      // plain assignment throws. Shadow them with an own data property holding
+      // the parsed (coerced/defaulted) value; `req.body` is writable but we use
+      // the same mechanism uniformly.
+      Object.defineProperty(req, key, {
+        value: result.data,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
     }
     next();
   };
