@@ -113,5 +113,10 @@
     "number": 23,
     "url": "https://github.com/Jaybhade/TheBrain/issues/23",
     "title": "EPIC: Model routing + per-user cost guards (\u00a712)"
+  },
+  "dockerize-stack": {
+    "number": 24,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/24",
+    "title": "Dockerise the stack: containerised dev environment + service images"
   }
 }

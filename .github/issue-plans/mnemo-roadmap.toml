@@ -124,11 +124,68 @@ description = "Scale-out, dedicated stores, vault/privacy, evals, cost guards. (
 # ═══════════════════════════════ PHASE 0 ═══════════════════════════════════
 
 [[issues]]
+key = "dockerize-stack"
+title = "Dockerise the stack: containerised dev environment + service images"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: L", "scope: infra", "module: platform", "type: chore"]
+blocked_by = []
+body = '''
+**Goal:** One command brings up the whole local stack in containers — the
+backing services the architecture needs (Postgres+pgvector, Redis, NATS, object
+storage) plus the app images — so the loop can be built and run reproducibly.
+
+**Why now:** Phase 0 work (persistence, capture queue, embeddings, audio
+storage) all assumes real infra is just *there*. Standing it up ad-hoc per
+machine is the slow, flaky path. Containerising first gives every later issue a
+known-good `docker compose up` to build against, and a clean route to deploy.
+This is the foundation `db-foundation` (and everything downstream) builds on.
+
+## Scope — what to containerise
+**Backing services** (the spec's stack, run locally as containers; managed
+equivalents in prod — Neon, Upstash, etc.):
+- **Postgres 17 + pgvector** (`pgvector/pgvector:pg17`) — the system of record + vector index.
+- **Redis** (`redis:7`) — cache / working set / delay queue (Upstash in prod).
+- **NATS JetStream** (`nats:latest -js`) — event bus / WAL decoupling capture from cognition.
+- **MinIO** (`minio/minio`) — S3-compatible object storage for captured audio blobs (R2/S3 in prod).
+- *(optional dev nicety)* a `pgadmin`/`adminer` for poking at the DB.
+
+**App images** (multi-stage, monorepo-aware):
+- `apps/api` — Express server image.
+- `apps/admin` — Next.js standalone output image.
+- *Mobile (Expo) is intentionally NOT containerised* — it runs via the Expo dev
+  tooling / EAS, not a server container. Note this in the README.
+
+## How to do it
+1. Root `docker-compose.yml` with the four backing services above, each with a
+   healthcheck, named volumes for persistence, and a shared network. Expose
+   ports and seed a `.env`/`.env.example` with `DATABASE_URL`, `REDIS_URL`,
+   `NATS_URL`, and the MinIO/S3 creds + bucket.
+2. Per-app multi-stage `Dockerfile`s. Use **`turbo prune --docker`** to produce a
+   lean build context per app (only that app + its workspace deps), then
+   `pnpm install --frozen-lockfile` and build. For admin set
+   `output: 'standalone'` in `next.config.ts` so the runtime image is small.
+3. Add a `docker-compose.override.yml` (or a `infra` compose profile) so devs can
+   bring up *just the services* (`docker compose up postgres redis nats minio`)
+   while running apps locally via `pnpm dev`, OR the full stack including app
+   images. Wire `depends_on` with `condition: service_healthy`.
+4. Add `.dockerignore` files (exclude `node_modules`, `.next`, `.turbo`, `.git`).
+5. Add root scripts: `pnpm infra:up` / `infra:down` / `infra:logs` (services only)
+   and `pnpm stack:up` (everything). Document the workflow in the README.
+
+## Acceptance criteria
+- [ ] `pnpm infra:up` brings up Postgres+pgvector, Redis, NATS, and MinIO, all reporting healthy.
+- [ ] `pnpm stack:up` additionally builds and runs the `api` and `admin` images; the API connects to the containerised Postgres and serves `/api/health`.
+- [ ] App images build via `turbo prune` (lean context) and the admin image uses Next standalone output.
+- [ ] `.env.example` documents every connection string; no secret is baked into an image.
+- [ ] README explains services-only vs full-stack, and why mobile is excluded.
+'''
+
+[[issues]]
 key = "db-foundation"
 title = "Persist data in Postgres + pgvector (replace in-memory repositories)"
 milestone = "Phase 0 · Prove the loop"
 labels = ["priority: P0", "size: L", "scope: backend", "module: persistence", "type: feature"]
-blocked_by = []
+blocked_by = ["dockerize-stack"]
 body = '''
 **Goal:** Stand up Postgres (with pgvector) as the single store and replace the
 in-memory repositories with a real, migrated schema.
@@ -139,9 +196,8 @@ one and only store for the MVP (§13.2). Today `apps/api/src/modules/*/*.reposit
 are `Map`-backed and lose all data on restart.
 
 ## How to do it
-1. Add a local dev DB: `docker-compose.yml` at the repo root running
-   `pgvector/pgvector:pg17` (Postgres + the `vector` extension), plus a
-   `.env` `DATABASE_URL`. Document `pnpm db:up` in the README.
+1. Use the **Postgres+pgvector service from the `dockerize-stack` issue** (don't
+   add a separate DB) — read its `DATABASE_URL` from `.env`.
 2. Pick an ORM/driver — **Drizzle ORM** (`drizzle-orm` + `drizzle-kit`) fits the
    TS-everywhere goal and gives typed SQL + migrations. Create a
    `apps/api/src/db/` with the client and a `schema.ts`.
