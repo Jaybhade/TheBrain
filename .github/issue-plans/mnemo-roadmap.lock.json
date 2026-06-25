@@ -123,5 +123,10 @@
     "number": 26,
     "url": "https://github.com/Jaybhade/TheBrain/issues/26",
     "title": "Fix the Expo mobile build: @babel/core 8 breaks the worklets plugin"
+  },
+  "fix-express5-query": {
+    "number": 29,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/29",
+    "title": "Fix Express 5 crash: validate middleware reassigns read-only req.query"
   }
 }

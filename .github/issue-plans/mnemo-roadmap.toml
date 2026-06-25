@@ -586,6 +586,39 @@ with "8.0.1". (While processing: @babel/preset-typescript)
 - [ ] `pnpm --filter @thebrain/mobile type-check` and `lint` still pass.
 '''
 
+[[issues]]
+key = "fix-express5-query"
+title = "Fix Express 5 crash: validate middleware reassigns read-only req.query"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: S", "scope: backend", "module: platform", "type: bug"]
+blocked_by = []
+body = '''
+**Goal:** Make request validation work on Express 5 so query-validated routes
+stop crashing.
+
+**Why now:** `GET /api/memory` (and any route validating `query`/`params`)
+throws `TypeError: Cannot set property query of #<IncomingMessage> which has only
+a getter`. In Express 5 `req.query` (and `req.params`) became **read-only
+getters**, but `apps/api/src/shared/middleware/validate.ts` does
+`(req as any)[key] = result.data`. This blocks the memory list endpoint and any
+future query-validated route. Found while implementing #1.
+
+## How to do it
+1. In `apps/api/src/shared/middleware/validate.ts`, stop reassigning `req.query`
+   / `req.params`. Options, pick the cleanest:
+   - Store parsed values on a fresh property, e.g. `req.validated = { query, body, params }`, and read from there in controllers; or
+   - Mutate in place (`Object.assign(req.query, parsed)`) instead of replacing the reference; or
+   - `Object.defineProperty(req, 'query', { value: parsed })` where a replacement is truly needed.
+   `req.body` is still writable, so only `query`/`params` need the change.
+2. Update `memory.controller.ts` (and any others) to read the validated values accordingly.
+3. Add a regression check: `GET /api/memory?limit=5` with auth → 200 + coerced `limit`.
+
+## Acceptance criteria
+- [ ] `GET /api/memory` returns 200 (no `req.query` TypeError) with auth.
+- [ ] Query validation still coerces/defaults (`limit` default 20, max 100) and rejects invalid input with 400.
+- [ ] `pnpm --filter @thebrain/api type-check` + root `lint`/`build` stay green.
+'''
+
 # ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
 
 [[issues]]
