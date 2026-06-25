@@ -1,0 +1,6 @@
+/**
+ * @thebrain/core — framework-free domain logic for TheBrain (MNEMO).
+ * The heat/tiering math lives here so the API, workers and clients all
+ * compute it the same way.
+ */
+export * from './heat.js';

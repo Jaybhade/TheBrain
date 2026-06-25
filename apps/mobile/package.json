@@ -1,0 +1,40 @@
+{
+  "name": "@thebrain/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "dev": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "build": "expo export",
+    "lint": "eslint .",
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~56.0.15",
+    "@thebrain/core": "workspace:*",
+    "@thebrain/types": "workspace:*",
+    "expo": "56.0.12",
+    "expo-constants": "~56.0.18",
+    "expo-linking": "~56.0.14",
+    "expo-router": "~56.2.11",
+    "expo-status-bar": "~56.0.4",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native": "0.85.3",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-screens": "4.25.2",
+    "react-native-web": "~0.21.0"
+  },
+  "devDependencies": {
+    "@babel/core": "8.0.1",
+    "@thebrain/eslint-config": "workspace:*",
+    "@thebrain/typescript-config": "workspace:*",
+    "@types/react": "19.2.17",
+    "babel-preset-expo": "56.0.15",
+    "eslint": "10.5.0",
+    "typescript": "6.0.3"
+  }
+}

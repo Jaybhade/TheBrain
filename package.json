@@ -1,0 +1,24 @@
+{
+  "name": "thebrain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TheBrain (MNEMO) — a personal memory OS. Turborepo monorepo.",
+  "packageManager": "pnpm@10.17.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "type-check": "turbo run type-check",
+    "clean": "turbo run clean && rm -rf node_modules",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md}\""
+  },
+  "devDependencies": {
+    "prettier": "3.8.4",
+    "turbo": "2.10.0",
+    "typescript": "6.0.3"
+  }
+}

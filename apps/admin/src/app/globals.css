@@ -1,0 +1,30 @@
+:root {
+  --void: #080b0f;
+  --panel: #10171f;
+  --ink: #e9f0f6;
+  --muted: #8595a3;
+  --accent: #ff6a3d;
+  --live: #48e5a0;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  background: var(--void);
+  color: var(--ink);
+  font-family:
+    'Hanken Grotesk',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  line-height: 1.6;
+}
+
+a {
+  color: var(--accent);
+}

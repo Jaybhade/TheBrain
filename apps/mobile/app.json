@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "TheBrain",
+    "slug": "thebrain",
+    "scheme": "thebrain",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.thebrain.app"
+    },
+    "android": {
+      "package": "com.thebrain.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static"
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
