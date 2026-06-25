@@ -1,6 +1,9 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { runMigrations } from './db/migrate.js';
 import { logger } from './shared/logger.js';
+
+await runMigrations();
 
 const app = createApp();
 
