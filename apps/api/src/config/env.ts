@@ -16,6 +16,15 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().min(8),
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL: z.coerce.number().int().positive().default(1_209_600),
+
+  // Embeddings (#4). All optional: with no key set, the encoder falls back to
+  // a deterministic local FakeEmbeddingProvider so dev/CI/tests run offline.
+  VOYAGE_API_KEY: z.string().optional(),
+  OPENAI_API_KEY: z.string().optional(),
+  // Force a specific provider; otherwise the factory infers from which key is set.
+  EMBEDDING_PROVIDER: z.enum(['voyage', 'openai', 'fake']).optional(),
+  // Vector width. Must match the `embedding vector(1024)` column for now.
+  EMBEDDING_DIM: z.coerce.number().int().positive().default(1024),
 });
 
 const parsed = envSchema.safeParse(process.env);

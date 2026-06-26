@@ -176,6 +176,50 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(item?.summary).toBe('encode me please');
   });
 
+  it('embeds on encode: stores a non-null 1024-dim vector (fake provider)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    const text = 'embedding determinism check';
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({ text, source: 'text', idempotencyKey: randomUUID() });
+    expect(capture.status).toBe(202);
+    const memoryId: string = capture.body.data.memoryId;
+
+    // Poll until the async encoder finishes (it embeds before marking encoded).
+    const deadline = Date.now() + 5000;
+    let encodeState: string | undefined;
+    while (Date.now() < deadline) {
+      const list = await request(app).get('/api/memory').set('Authorization', auth);
+      encodeState = list.body.data.items[0]?.encodeState;
+      if (encodeState === 'encoded') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(encodeState).toBe('encoded');
+
+    // Read the embedding straight from the DB. pgvector returns the vector as a
+    // text literal like "[0.1,0.2,...]"; parse it and assert the dimension.
+    const [row] = await sql<{ embedding: string | null }[]>`
+      SELECT embedding::text AS embedding FROM memories WHERE id = ${memoryId}
+    `;
+    expect(row?.embedding).toBeTruthy();
+    const vector = JSON.parse(row!.embedding!) as number[];
+    expect(Array.isArray(vector)).toBe(true);
+    expect(vector.length).toBe(1024);
+
+    // Determinism: the fake provider maps the same text → the same vector.
+    const { FakeEmbeddingProvider } = await import('../src/modules/memory/embedding/index.js');
+    const fake = new FakeEmbeddingProvider(1024);
+    const [expected] = await fake.embed([text]);
+    expect(expected!.length).toBe(1024);
+    // Compare with tolerance: stored values round-trip through float4.
+    for (let i = 0; i < 1024; i++) {
+      expect(Math.abs(vector[i]! - expected![i]!)).toBeLessThan(1e-5);
+    }
+  });
+
   it('rejects capture without a token (401)', async () => {
     const res = await request(app)
       .post('/api/memory/capture')

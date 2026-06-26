@@ -1,4 +1,5 @@
 import { logger } from '../../shared/logger.js';
+import { getEmbeddingProvider } from './embedding/index.js';
 import { memoryRepository } from './memory.repository.js';
 
 /**
@@ -21,10 +22,19 @@ async function runEncode(memoryId: string): Promise<void> {
   // pending → encoding (we're now working on it).
   await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
-  // Real classification/transcription/embedding is #6/#4 — out of scope here.
+  // Real classification/transcription is #6 — out of scope here.
   // For now the cleaned `text` doubles as a placeholder structured summary.
   const memory = await memoryRepository.findById(memoryId);
   if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
+
+  // #4: embed the text and persist the vector in pgvector so recall (#5) can
+  // do ANN search. Runs off the request path. The provider is real when an API
+  // key is set, else a deterministic local fake.
+  const provider = getEmbeddingProvider();
+  const [vector] = await provider.embed([memory.text]);
+  if (vector) {
+    await memoryRepository.setEmbedding(memoryId, vector);
+  }
 
   // encoding → encoded (done).
   await memoryRepository.markEncoded(memoryId, memory.text);

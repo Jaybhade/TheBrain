@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -77,6 +78,8 @@ export const memories = pgTable(
     // Capture idempotency: a (user, key) pair maps to exactly one memory, so
     // retries with the same key collide and resolve to the existing row.
     uniqueIndex('memories_user_idempotency_key_idx').on(table.userId, table.idempotencyKey),
+    // ANN index for recall (#5): HNSW over cosine distance on the embedding.
+    index('memories_embedding_hnsw').using('hnsw', table.embedding.op('vector_cosine_ops')),
   ],
 );
 

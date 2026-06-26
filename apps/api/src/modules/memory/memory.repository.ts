@@ -110,6 +110,27 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
+  /**
+   * Persist the embedding vector for a memory (#4). The `embedding` column is
+   * `vector(1024)`; drizzle-orm's pgvector type accepts the number[] directly.
+   */
+  async setEmbedding(id: string, vector: number[]): Promise<void> {
+    await db
+      .update(memories)
+      .set({ embedding: vector, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /** Read just the embedding column for a memory (test/internal accessor). */
+  async getEmbedding(id: string): Promise<number[] | null> {
+    const [row] = await db
+      .select({ embedding: memories.embedding })
+      .from(memories)
+      .where(eq(memories.id, id))
+      .limit(1);
+    return row?.embedding ?? null;
+  }
+
   /** Final encode step: mark `encoded` and record the placeholder summary. */
   async markEncoded(id: string, summary: string): Promise<void> {
     await db
