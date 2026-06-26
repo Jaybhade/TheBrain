@@ -1,0 +1,44 @@
+import { logger } from '../../shared/logger.js';
+import { memoryRepository } from './memory.repository.js';
+
+/**
+ * The async encode seam — "write is instant, thinking is async" (deep-dive § 04).
+ *
+ * Capture performs only the durable write and ACKs. AFTER the row is committed,
+ * the controller hands the memory off here; the real transcription (#6),
+ * embedding (#4) and linking never run on the request path.
+ *
+ * Phase 0 implementation: an in-process, fire-and-forget dispatch via
+ * `queueMicrotask`. This is intentionally a SHALLOW STUB — it only walks the
+ * encode state machine (`pending → encoding → encoded`) and drops a placeholder
+ * summary. PRODUCTION SWAP: replace `enqueueEncode` with a durable queue
+ * producer (pg-boss / NATS JetStream / Temporal) so work survives restarts and
+ * can be retried; the function signature stays the same.
+ */
+
+/** The shallow stub encoder: advance state and set a placeholder summary. */
+async function runEncode(memoryId: string): Promise<void> {
+  // pending → encoding (we're now working on it).
+  await memoryRepository.updateEncodeState(memoryId, 'encoding');
+
+  // Real classification/transcription/embedding is #6/#4 — out of scope here.
+  // For now the cleaned `text` doubles as a placeholder structured summary.
+  const memory = await memoryRepository.findById(memoryId);
+  if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
+
+  // encoding → encoded (done).
+  await memoryRepository.markEncoded(memoryId, memory.text);
+}
+
+/**
+ * Hand a freshly captured memory off to the encoder. Fire-and-forget: this MUST
+ * NOT be awaited on the request path — the ACK has already been sent. Errors are
+ * logged, never surfaced to the (already-responded) caller.
+ */
+export function enqueueEncode(memoryId: string): void {
+  queueMicrotask(() => {
+    runEncode(memoryId).catch((error) => {
+      logger.error({ err: error, memoryId }, 'encode failed');
+    });
+  });
+}

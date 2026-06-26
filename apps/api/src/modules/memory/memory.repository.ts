@@ -2,6 +2,7 @@ import { and, desc, eq, ilike } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
+
   Memory,
   MemoryStatus,
   MemoryType,
@@ -50,12 +51,13 @@ function toMemory(row: MemoryRow): Memory {
 }
 
 class MemoryRepository {
-  async insert(memory: Memory): Promise<Memory> {
+  async insert(memory: Memory, idempotencyKey?: string): Promise<Memory> {
     const [row] = await db
       .insert(memories)
       .values({
         id: memory.id,
         userId: memory.userId,
+        idempotencyKey: idempotencyKey ?? null,
         type: memory.type,
         status: memory.status,
         encodeState: memory.encodeState,
@@ -82,6 +84,38 @@ class MemoryRepository {
       })
       .returning();
     return toMemory(row!);
+  }
+
+  /** Look up a capture by its idempotency key, scoped to the owner. */
+  async findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Memory | null> {
+    const [row] = await db
+      .select()
+      .from(memories)
+      .where(and(eq(memories.userId, userId), eq(memories.idempotencyKey, idempotencyKey)))
+      .limit(1);
+    return row ? toMemory(row) : null;
+  }
+
+  /** Fetch a single memory by id (used by the async encoder). */
+  async findById(id: string): Promise<Memory | null> {
+    const [row] = await db.select().from(memories).where(eq(memories.id, id)).limit(1);
+    return row ? toMemory(row) : null;
+  }
+
+  /** Advance the encode-pipeline state (e.g. pending → encoding). */
+  async updateEncodeState(id: string, encodeState: EncodeState): Promise<void> {
+    await db
+      .update(memories)
+      .set({ encodeState, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /** Final encode step: mark `encoded` and record the placeholder summary. */
+  async markEncoded(id: string, summary: string): Promise<void> {
+    await db
+      .update(memories)
+      .set({ encodeState: 'encoded', summary, updatedAt: new Date() })
+      .where(eq(memories.id, id));
   }
 
   async listByUser(userId: string, limit: number): Promise<Memory[]> {

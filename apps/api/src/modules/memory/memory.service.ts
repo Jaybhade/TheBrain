@@ -31,15 +31,37 @@ function defaultTypeAttrs(type: MemoryType): MemoryTypeAttrs {
   }
 }
 
+/** Postgres unique-constraint violation (SQLSTATE 23505). */
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505';
+}
+
 /**
- * The memory service threads the four verbs through one substrate. The encode
- * pipeline here is deliberately synchronous and shallow — in production the
- * controller would only ACK (capture) and hand off to Temporal/LangGraph for
- * classification, embedding and linking (deep-dive § 04).
+ * The memory service threads the four verbs through one substrate. Capture is
+ * the real write path: it performs ONLY the durable row insert and ACKs — no
+ * transcription/embedding/LLM work runs here. The controller then hands the
+ * committed row off to the async encode seam (`enqueueEncode`), which advances
+ * `encodeState` after the response is sent ("write is instant, thinking is
+ * async" — deep-dive § 04).
  */
 export const memoryService = {
-  /** CAPTURE — accept a thought and file it by heat. */
-  async capture(userId: string, input: CaptureRequest): Promise<CaptureResponse> {
+  /**
+   * CAPTURE — durable write + idempotent ACK. If a row already exists for this
+   * `(userId, idempotencyKey)` pair, returns that existing `memoryId` (retries
+   * are safe — no duplicate row, no error). Returns `enqueue: true` only when a
+   * brand-new row was written, so the controller knows whether to kick the
+   * encoder.
+   */
+  async capture(
+    userId: string,
+    input: CaptureRequest,
+  ): Promise<CaptureResponse & { enqueue: boolean }> {
+    // Idempotency: a retry with the same key resolves to the existing row.
+    const existing = await memoryRepository.findByIdempotencyKey(userId, input.idempotencyKey);
+    if (existing) {
+      return { memoryId: existing.id, accepted: true, enqueue: false };
+    }
+
     const now = new Date().toISOString();
     const capturedAt = input.capturedAt ?? now;
     const salience = 0.6; // a real encoder infers this; fixed for the stub.
@@ -82,8 +104,19 @@ export const memoryService = {
       lastAccessedAt: null,
     };
 
-    await memoryRepository.insert(memory);
-    return { memoryId: memory.id, accepted: true };
+    try {
+      await memoryRepository.insert(memory, input.idempotencyKey);
+    } catch (error) {
+      // Concurrent retry: both requests passed the lookup, the unique
+      // (user_id, idempotency_key) index rejected the loser. Resolve to the
+      // winner's row instead of surfacing the conflict.
+      if (isUniqueViolation(error)) {
+        const winner = await memoryRepository.findByIdempotencyKey(userId, input.idempotencyKey);
+        if (winner) return { memoryId: winner.id, accepted: true, enqueue: false };
+      }
+      throw error;
+    }
+    return { memoryId: memory.id, accepted: true, enqueue: true };
   },
 
   /** REMEMBER — the user's working set, hottest first. */
