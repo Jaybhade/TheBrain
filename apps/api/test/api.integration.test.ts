@@ -97,7 +97,11 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(list.body.ok).toBe(true);
     expect(Array.isArray(list.body.data.items)).toBe(true);
     expect(list.body.data.items.length).toBe(1);
-    expect(list.body.data.items[0].text).toBe('Remember to water the plants on Sunday');
+    const item = list.body.data.items[0];
+    expect(item.text).toBe('Remember to water the plants on Sunday');
+    // § 11 fidelity: the summary contract carries confidence + summary now.
+    expect(item.confidence).toBeTypeOf('number');
+    expect(item).toHaveProperty('summary');
     expect(list.body.data).toHaveProperty('nextCursor', null);
 
     // ASK

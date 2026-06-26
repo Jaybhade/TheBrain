@@ -5,13 +5,23 @@ import { tierSchema } from './heat.js';
 /**
  * The memory object — MNEMO's central record (deep-dive § 11).
  * Small fields, huge influence: a few columns decide tier, ranking and recall.
+ *
+ * ── § 11.5–11.6 one-truth / one-uuid cross-store invariant ──────────────────
+ * Every memory has exactly ONE canonical row keyed by `id` (a UUID). That `id`
+ * addresses the memory in *every* future store — the relational row is the
+ * source of truth; the vector index, the BM25/full-text index, the graph edges
+ * and any object-storage blob (see `rawRef`) are all DERIVED, rebuildable
+ * projections keyed by the same `id`. We never fork the truth across stores and
+ * we never hard-delete: `status` flips to `tombstoned` for visibility, the row
+ * stays. No new stores are introduced here — only the canonical object grows.
  */
 
-/** Memory classification, drawn from the cognitive model. */
+/** Memory classification, drawn from the cognitive model (§ 11.7). */
 export const MEMORY_TYPES = [
   'episodic', // a specific event ("met Priya at the cafe")
   'semantic', // a fact / belief ("Priya is allergic to peanuts")
   'prospective', // an intention / future action ("call the dentist Friday")
+  'emotional', // an affective trace ("felt anxious before the demo")
   'procedural', // a how-to ("the deploy runbook")
 ] as const;
 export const memoryTypeSchema = z.enum(MEMORY_TYPES);
@@ -22,10 +32,23 @@ export const CAPTURE_SOURCES = ['voice', 'text', 'import', 'derived'] as const;
 export const captureSourceSchema = z.enum(CAPTURE_SOURCES);
 export type CaptureSource = z.infer<typeof captureSourceSchema>;
 
-/** Lifecycle of a memory as it moves through the encode pipeline. */
-export const MEMORY_STATUSES = ['captured', 'encoding', 'active', 'archived', 'forgotten'] as const;
+/**
+ * Visibility lifecycle (§ 11). `active` is live; `tombstoned` is soft-deleted
+ * (hidden from recall, never hard-deleted). This is purely about visibility —
+ * it is NOT the encode-pipeline state (see `encodeState`).
+ */
+export const MEMORY_STATUSES = ['active', 'tombstoned'] as const;
 export const memoryStatusSchema = z.enum(MEMORY_STATUSES);
 export type MemoryStatus = z.infer<typeof memoryStatusSchema>;
+
+/**
+ * Encode-pipeline progress, a SEPARATE concern from visibility. A freshly
+ * captured memory is `pending`, moves to `encoding` while the async pipeline
+ * (classify → embed → link) runs, and lands at `encoded`.
+ */
+export const ENCODE_STATES = ['pending', 'encoding', 'encoded'] as const;
+export const encodeStateSchema = z.enum(ENCODE_STATES);
+export type EncodeState = z.infer<typeof encodeStateSchema>;
 
 /** A typed link between two memories in the knowledge graph. */
 export const memoryLinkSchema = z.object({
@@ -35,33 +58,147 @@ export const memoryLinkSchema = z.object({
 });
 export type MemoryLink = z.infer<typeof memoryLinkSchema>;
 
+/* ── Provenance — the trust + version trail (§ 11) ───────────────────────── */
+
+/** Where a memory originally came from. */
+export const provenanceOriginSchema = z.object({
+  source: captureSourceSchema,
+  at: isoDateTime,
+  device: z.string().optional(),
+});
+export type ProvenanceOrigin = z.infer<typeof provenanceOriginSchema>;
+
+/** One entry in the lossy-rewrite version trail. */
+export const provenanceHistoryEntrySchema = z.object({
+  v: z.number().int().positive(),
+  summary: z.string(),
+  cause: z.string(), // why the rewrite happened, e.g. "reconsolidation", "edit"
+  at: isoDateTime,
+});
+export type ProvenanceHistoryEntry = z.infer<typeof provenanceHistoryEntrySchema>;
+
+/**
+ * Provenance: the origin of a memory plus its version history. Versioning is a
+ * lossy rewrite — bumping `summary` increments `version` and appends a
+ * `{ v, summary, cause, at }` entry to `history`.
+ */
+export const provenanceSchema = z.object({
+  origin: provenanceOriginSchema,
+  history: z.array(provenanceHistoryEntrySchema).default([]),
+});
+export type Provenance = z.infer<typeof provenanceSchema>;
+
+/* ── Per-mem_type sub-schemas (§ 11.7) ───────────────────────────────────── */
+
+export const episodicAttrsSchema = z.object({
+  eventTime: isoDateTime.optional(),
+  participants: z.array(z.string()).default([]),
+  location: z.string().optional(),
+});
+export type EpisodicAttrs = z.infer<typeof episodicAttrsSchema>;
+
+/** Lifecycle of a prospective memory's trigger. */
+export const PROSPECTIVE_FIRE_STATES = ['armed', 'fired', 'cancelled'] as const;
+export const prospectiveFireStateSchema = z.enum(PROSPECTIVE_FIRE_STATES);
+export type ProspectiveFireState = z.infer<typeof prospectiveFireStateSchema>;
+
+export const prospectiveAttrsSchema = z.object({
+  /** A free-form trigger spec ("Fri 9am", "when near the pharmacy"). */
+  triggerSpec: z.string(),
+  fireState: prospectiveFireStateSchema.default('armed'),
+  workflowId: z.string().optional(),
+});
+export type ProspectiveAttrs = z.infer<typeof prospectiveAttrsSchema>;
+
+export const semanticAttrsSchema = z.object({
+  sourceMemoryIds: z.array(uuid).default([]),
+  subject: z.string().optional(),
+  predicate: z.string().optional(),
+});
+export type SemanticAttrs = z.infer<typeof semanticAttrsSchema>;
+
+export const emotionalAttrsSchema = z.object({
+  /** Pleasantness in [-1, 1]. */
+  valence: z.number().min(-1).max(1),
+  /** Intensity in [0, 1]. */
+  arousal: z.number().min(0).max(1),
+  triggerTopic: z.string().optional(),
+});
+export type EmotionalAttrs = z.infer<typeof emotionalAttrsSchema>;
+
+export const proceduralAttrsSchema = z.object({
+  steps: z.array(z.string()).default([]),
+  appliesTo: z.string().optional(),
+});
+export type ProceduralAttrs = z.infer<typeof proceduralAttrsSchema>;
+
+/**
+ * `typeAttrs` carries the per-mem_type payload. It is stored as opaque jsonb;
+ * `memoryTypeAttrsFor(type)` returns the matching sub-schema so callers can
+ * validate against the memory's `type`. An empty object `{}` is always valid
+ * (defaults are filled by the encoder over time).
+ */
+export const memoryTypeAttrsSchema = z.record(z.string(), z.unknown());
+export type MemoryTypeAttrs = z.infer<typeof memoryTypeAttrsSchema>;
+
+/** The sub-schema that governs a given memory `type`'s `typeAttrs`. */
+export function memoryTypeAttrsFor(type: MemoryType): z.ZodTypeAny {
+  switch (type) {
+    case 'episodic':
+      return episodicAttrsSchema.partial();
+    case 'prospective':
+      return prospectiveAttrsSchema.partial();
+    case 'semantic':
+      return semanticAttrsSchema.partial();
+    case 'emotional':
+      return emotionalAttrsSchema.partial();
+    case 'procedural':
+      return proceduralAttrsSchema.partial();
+  }
+}
+
 /** The canonical memory object, shared across every surface. */
 export const memorySchema = z.object({
   id: uuid,
   userId: uuid,
   type: memoryTypeSchema,
+  /** Visibility: active | tombstoned (never hard-deleted). */
   status: memoryStatusSchema,
+  /** Encode-pipeline progress, distinct from visibility. */
+  encodeState: encodeStateSchema,
   source: captureSourceSchema,
 
   /** Raw text as captured. */
   rawText: z.string(),
   /** Re-transcribed / cleaned text used for embedding & display. */
   text: z.string(),
+  /** The encoder's structured form — distinct from raw `text`/`content`. */
+  summary: z.string().nullable().default(null),
 
   /** Heat in [0, 1] and the tier it currently buckets into. */
   heat: z.number().min(0).max(1),
   tier: tierSchema,
-  salience: z.number().min(0).max(1),
+  salience: z.number().min(0).max(1).default(0.5),
+  /** Trustworthiness in [0, 1]. */
+  confidence: z.number().min(0).max(1).default(0.7),
   accessCount: z.number().int().nonnegative(),
 
   entities: z.array(z.string()).default([]),
   tags: z.array(z.string()).default([]),
   links: z.array(memoryLinkSchema).default([]),
 
-  /** Optional time-to-live for prospective / decaying memories. */
-  expiresAt: isoDateTime.nullable().default(null),
+  /** Object-storage (MinIO/S3) key for the verbatim audio/original, if any. */
+  rawRef: z.string().nullable().default(null),
 
-  /** Recall is a lossy write: each touch can bump the version. */
+  /** Soft expiry — when the memory becomes eligible for forgetting. */
+  ttlAt: isoDateTime.nullable().default(null),
+
+  /** The trust + version trail (origin + lossy-rewrite history). */
+  provenance: provenanceSchema,
+  /** Per-mem_type payload (see § 11.7 / `memoryTypeAttrsFor`). */
+  typeAttrs: memoryTypeAttrsSchema.default({}),
+
+  /** Recall is a lossy write: each summary rewrite bumps the version. */
   version: z.number().int().nonnegative().default(1),
 
   createdAt: isoDateTime,
@@ -77,6 +214,8 @@ export const memorySummarySchema = memorySchema.pick({
   tier: true,
   heat: true,
   text: true,
+  summary: true,
+  confidence: true,
   tags: true,
   createdAt: true,
 });
