@@ -15,6 +15,13 @@
       "when": 1782495436096,
       "tag": "0001_mushy_groot",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1782497343890,
+      "tag": "0002_conscious_inhumans",
+      "breakpoints": true
     }
   ]
 }

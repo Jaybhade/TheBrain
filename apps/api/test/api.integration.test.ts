@@ -116,6 +116,66 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(Array.isArray(ask.body.data.citations)).toBe(true);
   });
 
+  it('captures idempotently: same key → same memoryId, one row', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+    const idempotencyKey = randomUUID();
+    const payload = { text: 'idempotent thought', source: 'text', idempotencyKey };
+
+    const first = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send(payload);
+    expect(first.status).toBe(202);
+    expect(first.body.data.accepted).toBe(true);
+
+    // A retry with the SAME key must not double-write.
+    const second = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send(payload);
+    expect(second.status).toBe(202);
+    expect(second.body.data.accepted).toBe(true);
+
+    // Same durable id both times…
+    expect(second.body.data.memoryId).toBe(first.body.data.memoryId);
+
+    // …and exactly ONE row exists.
+    const list = await request(app).get('/api/memory').set('Authorization', auth);
+    expect(list.status).toBe(200);
+    expect(list.body.data.items.length).toBe(1);
+  });
+
+  it('encodes asynchronously: capture is fast and encodeState reaches encoded', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    const startedAt = performance.now();
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({ text: 'encode me please', source: 'text', idempotencyKey: randomUUID() });
+    const captureMs = performance.now() - startedAt;
+    expect(capture.status).toBe(202);
+    // The ACK must not block on encode work (generous bound for CI).
+    expect(captureMs).toBeLessThan(400);
+
+    // Poll list until the async encoder advances state to 'encoded'.
+    const deadline = Date.now() + 5000;
+    let encodeState: string | undefined;
+    let item: { encodeState?: string; summary?: string | null } | undefined;
+    while (Date.now() < deadline) {
+      const list = await request(app).get('/api/memory').set('Authorization', auth);
+      item = list.body.data.items[0];
+      encodeState = item?.encodeState;
+      if (encodeState === 'encoded') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(encodeState).toBe('encoded');
+    // The shallow stub drops a placeholder summary.
+    expect(item?.summary).toBe('encode me please');
+  });
+
   it('rejects capture without a token (401)', async () => {
     const res = await request(app)
       .post('/api/memory/capture')

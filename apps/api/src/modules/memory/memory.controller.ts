@@ -1,6 +1,8 @@
 import type { Request, Response } from 'express';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
+import { logger } from '../../shared/logger.js';
+import { enqueueEncode } from './memory.encoder.js';
 import { memoryService } from './memory.service.js';
 
 function userId(req: Request): string {
@@ -10,8 +12,16 @@ function userId(req: Request): string {
 
 export const memoryController = {
   async capture(req: Request, res: Response) {
-    const result = await memoryService.capture(userId(req), req.body);
-    return ok(res, result, 202);
+    const startedAt = performance.now();
+    // The request path does ONLY the durable write — no AI work.
+    const { enqueue, ...result } = await memoryService.capture(userId(req), req.body);
+    const elapsedMs = performance.now() - startedAt;
+    logger.debug({ memoryId: result.memoryId, elapsedMs }, 'capture ACK');
+    // ACK first, then hand off to the async encode seam (never blocks the
+    // response). Only newly-written rows are enqueued; retries no-op.
+    ok(res, result, 202);
+    if (enqueue) enqueueEncode(result.memoryId);
+    return;
   },
 
   async list(req: Request, res: Response) {

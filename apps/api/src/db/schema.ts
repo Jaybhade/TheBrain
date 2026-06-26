@@ -6,6 +6,7 @@ import {
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   vector,
 } from 'drizzle-orm/pg-core';
@@ -27,45 +28,57 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const memories = pgTable('memories', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: uuid('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  type: text('type').notNull(),
-  // Visibility: 'active' | 'tombstoned' (never hard-deleted).
-  status: text('status').notNull(),
-  // Encode-pipeline progress, distinct from visibility: 'pending' | 'encoding' | 'encoded'.
-  encodeState: text('encode_state').notNull().default('pending'),
-  source: text('source').notNull(),
-  rawText: text('raw_text').notNull(),
-  text: text('text').notNull(),
-  // Encoder's structured form — distinct from raw text/content.
-  summary: text('summary'),
-  heat: real('heat').notNull(),
-  tier: text('tier').notNull(),
-  salience: real('salience').notNull().default(0.5),
-  // Trustworthiness in [0, 1].
-  confidence: real('confidence').notNull().default(0.7),
-  accessCount: integer('access_count').notNull().default(0),
-  entities: jsonb('entities').$type<string[]>().notNull().default([]),
-  tags: jsonb('tags').$type<string[]>().notNull().default([]),
-  links: jsonb('links').$type<MemoryLink[]>().notNull().default([]),
-  // Object-storage (MinIO/S3) key for the verbatim audio/original.
-  rawRef: text('raw_ref'),
-  // Soft expiry (was `expires_at`): when the memory becomes eligible for forgetting.
-  ttlAt: timestamp('ttl_at', { withTimezone: true }),
-  // Trust + version trail: { origin: {...}, history: [...] }.
-  provenance: jsonb('provenance').$type<Provenance>().notNull().default({} as Provenance),
-  // Per-mem_type sub-schema payload (§ 11.7).
-  typeAttrs: jsonb('type_attrs').$type<MemoryTypeAttrs>().notNull().default({}),
-  isPrivate: boolean('is_private').notNull().default(false),
-  version: integer('version').notNull().default(1),
-  embedding: vector('embedding', { dimensions: 1024 }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }),
-});
+export const memories = pgTable(
+  'memories',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Client-supplied idempotency key for capture (§ 04 "write is instant").
+    // Nullable: rows created by other paths (e.g. derived memories) need none.
+    // A unique (user_id, idempotency_key) index makes capture retries safe.
+    idempotencyKey: uuid('idempotency_key'),
+    type: text('type').notNull(),
+    // Visibility: 'active' | 'tombstoned' (never hard-deleted).
+    status: text('status').notNull(),
+    // Encode-pipeline progress, distinct from visibility: 'pending' | 'encoding' | 'encoded'.
+    encodeState: text('encode_state').notNull().default('pending'),
+    source: text('source').notNull(),
+    rawText: text('raw_text').notNull(),
+    text: text('text').notNull(),
+    // Encoder's structured form — distinct from raw text/content.
+    summary: text('summary'),
+    heat: real('heat').notNull(),
+    tier: text('tier').notNull(),
+    salience: real('salience').notNull().default(0.5),
+    // Trustworthiness in [0, 1].
+    confidence: real('confidence').notNull().default(0.7),
+    accessCount: integer('access_count').notNull().default(0),
+    entities: jsonb('entities').$type<string[]>().notNull().default([]),
+    tags: jsonb('tags').$type<string[]>().notNull().default([]),
+    links: jsonb('links').$type<MemoryLink[]>().notNull().default([]),
+    // Object-storage (MinIO/S3) key for the verbatim audio/original.
+    rawRef: text('raw_ref'),
+    // Soft expiry (was `expires_at`): when the memory becomes eligible for forgetting.
+    ttlAt: timestamp('ttl_at', { withTimezone: true }),
+    // Trust + version trail: { origin: {...}, history: [...] }.
+    provenance: jsonb('provenance').$type<Provenance>().notNull().default({} as Provenance),
+    // Per-mem_type sub-schema payload (§ 11.7).
+    typeAttrs: jsonb('type_attrs').$type<MemoryTypeAttrs>().notNull().default({}),
+    isPrivate: boolean('is_private').notNull().default(false),
+    version: integer('version').notNull().default(1),
+    embedding: vector('embedding', { dimensions: 1024 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }),
+  },
+  (table) => [
+    // Capture idempotency: a (user, key) pair maps to exactly one memory, so
+    // retries with the same key collide and resolve to the existing row.
+    uniqueIndex('memories_user_idempotency_key_idx').on(table.userId, table.idempotencyKey),
+  ],
+);
 
 export const refreshTokens = pgTable('refresh_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
