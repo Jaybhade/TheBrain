@@ -25,6 +25,12 @@ const envSchema = z.object({
   EMBEDDING_PROVIDER: z.enum(['voyage', 'openai', 'fake']).optional(),
   // Vector width. Must match the `embedding vector(1024)` column for now.
   EMBEDDING_DIM: z.coerce.number().int().positive().default(1024),
+
+  // Recall LLM (#5). Optional: with no key set, the Recall agent falls back to
+  // a deterministic local FakeLlmProvider so dev/CI/tests run offline.
+  ANTHROPIC_API_KEY: z.string().optional(),
+  // Force a specific provider; otherwise the factory infers from the key.
+  LLM_PROVIDER: z.enum(['claude', 'fake']).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

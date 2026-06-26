@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNotNull, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
@@ -156,6 +156,44 @@ class MemoryRepository {
       .where(and(eq(memories.userId, userId), ilike(memories.text, `%${query}%`)))
       .limit(limit);
     return rows.map(toMemory);
+  }
+
+  /**
+   * ANN recall (#5): cosine nearest-neighbour over the pgvector `embedding`
+   * column, scoped to the owner. Only `active`, fully `encoded` rows with a
+   * non-null embedding are eligible (a `pending`/`encoding` row has no vector
+   * yet). The HNSW index `memories_embedding_hnsw` serves the `<=>` ordering.
+   *
+   * Returns a similarity `score` in [0, 1] (`1 - cosine_distance`), highest
+   * first, capped at `k`. The query vector is bound as a pgvector literal.
+   */
+  async searchByVector(
+    userId: string,
+    queryVec: number[],
+    k: number,
+  ): Promise<Array<{ memory: Memory; score: number }>> {
+    // pgvector accepts a bracketed JSON-like literal, e.g. "[0.1,0.2,...]".
+    const vectorLiteral = `[${queryVec.join(',')}]`;
+    const distance = sql<number>`${memories.embedding} <=> ${vectorLiteral}::vector`;
+    const rows = await db
+      .select({ row: memories, distance })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          isNotNull(memories.embedding),
+        ),
+      )
+      .orderBy(distance)
+      .limit(k);
+    return rows.map(({ row, distance: d }) => ({
+      memory: toMemory(row),
+      // Clamp into [0, 1]; cosine distance is in [0, 2] but identical-direction
+      // unit vectors sit at ~0 → score ~1.
+      score: Math.max(0, Math.min(1, 1 - Number(d))),
+    }));
   }
 }
 
