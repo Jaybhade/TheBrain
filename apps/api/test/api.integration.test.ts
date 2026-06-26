@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { drainEncodes } from '../src/modules/memory/memory.encoder.js';
 
 /**
  * End-to-end API integration tests over the product loop:
@@ -46,6 +47,10 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
   });
 
   afterAll(async () => {
+    // Drain any in-flight async encodes before closing the DB connection.
+    // Without this, fire-and-forget encode tasks triggered by tests outlive the
+    // sql client and log CONNECTION_ENDED errors on every captured memory.
+    await drainEncodes();
     if (sql) await sql.end({ timeout: 5 }).catch(() => {});
   });
 
