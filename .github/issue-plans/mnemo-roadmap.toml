@@ -731,6 +731,40 @@ monitor (:8222), and `psql` by hand — fine for a demo, friction for daily use.
 - [ ] Access is gated to an authenticated admin user.
 '''
 
+[[issues]]
+key = "fix-encode-teardown-race"
+title = "Drain in-flight async encodes at test teardown (CONNECTION_ENDED noise)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P2", "size: S", "scope: backend", "module: platform", "type: bug"]
+blocked_by = []
+body = '''
+**Goal:** Stop the async encode/embed step from running after the test suite
+closes its DB connection, which floods the test log with caught
+`CONNECTION_ENDED` errors (a full 1024-dim vector gets dumped on each).
+
+**Why now:** The capture controller fires `enqueueEncode(memoryId)` after the
+202 ACK (correct for prod — "write is instant, thinking is async"). In tests,
+the suite's `globalSetup` teardown calls `sql.end()` while a fire-and-forget
+encode is still mid-flight, so its `UPDATE memories SET embedding=…` fails with
+`write CONNECTION_ENDED`. It's caught + logged (not a test failure), but it's
+loud and can mask a real error. Surfaced while doing #4 and #5.
+
+## How to do it
+Make in-flight encodes drainable so tests can await them before teardown:
+1. In `apps/api/src/modules/memory/memory.encoder.ts`, track the in-flight
+   promises (a `Set<Promise>`), and export a `drainEncodes()` that awaits them.
+   `enqueueEncode` stays fire-and-forget for the request path.
+2. In the API Vitest `globalSetup`/teardown (or an `afterAll`), call
+   `await drainEncodes()` before `sql.end()`.
+3. Optionally lower the encoder's log level for the expected
+   post-shutdown/connection-closed case so it never dumps the vector payload.
+
+## Acceptance criteria
+- [ ] `pnpm test` runs with no `CONNECTION_ENDED` / DrizzleQueryError noise in the output.
+- [ ] No behaviour change on the request path (capture still ACKs before encode).
+- [ ] Tests stay green locally and in CI.
+'''
+
 # ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
 
 [[issues]]
