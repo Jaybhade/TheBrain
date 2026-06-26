@@ -15,6 +15,8 @@ export const captureRequestSchema = z.object({
   /** Client-generated idempotency key so retries never double-write. */
   idempotencyKey: uuid,
   capturedAt: isoDateTime.optional(),
+  /** When true, this memory is never sent to a third-party model (§ 13.7). */
+  isPrivate: z.boolean().default(false),
 });
 export type CaptureRequest = z.infer<typeof captureRequestSchema>;
 

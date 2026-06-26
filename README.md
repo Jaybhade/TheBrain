@@ -111,6 +111,28 @@ profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds t
 > Expo tooling (`pnpm --filter @thebrain/mobile dev`) on the host, not as a server
 > container.
 
+## Privacy & secrets
+
+### Encryption at rest
+- **Managed Postgres (Neon):** AES-256 encryption at rest is on by default — no action needed.
+- **Local dev (Docker):** data is stored unencrypted on the host volume. This is acceptable for development; never run local dev with real personal data.
+- **Object storage (MinIO/S3):** enable server-side encryption in the bucket policy for production. The `rawRef` column stores the S3 key; the object is the source of truth for audio.
+
+### Secrets management
+Never commit a real secret. `.env` is gitignored. `.env.example` holds only placeholder values — copy it and fill in real secrets locally:
+
+```bash
+cp apps/api/.env.example apps/api/.env
+# Generate real JWT secrets:
+openssl rand -hex 32   # paste into JWT_ACCESS_SECRET
+openssl rand -hex 32   # paste into JWT_REFRESH_SECRET
+```
+
+In production, inject secrets via your secret manager (Doppler, AWS Secrets Manager, etc.) rather than `.env` files.
+
+### Private memories (`isPrivate`)
+A memory marked `isPrivate: true` is **never** sent to a third-party model (embedding API or LLM). In Phase 0 this means private memories are excluded from all LLM answer contexts. The Phase 2 roadmap adds on-device embedding so private memories can be recalled without any network call.
+
 ## Workspace tasks
 
 | Command | What it does |
