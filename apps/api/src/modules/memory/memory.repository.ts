@@ -131,6 +131,17 @@ class MemoryRepository {
     return row?.embedding ?? null;
   }
 
+  /**
+   * Update the memory's text and rawText after async transcription (#6).
+   * Called once the STT provider has produced a transcript, before embedding.
+   */
+  async updateText(id: string, text: string): Promise<void> {
+    await db
+      .update(memories)
+      .set({ text, rawText: text, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
   /** Final encode step: mark `encoded` and record the placeholder summary. */
   async markEncoded(id: string, summary: string): Promise<void> {
     await db

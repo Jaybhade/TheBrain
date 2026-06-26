@@ -128,6 +128,70 @@ export const memoryService = {
     return { memoryId: memory.id, accepted: true, enqueue: true };
   },
 
+  /**
+   * CAPTURE VOICE (#6) — durable write for an audio upload + idempotent ACK.
+   * Same idempotency contract as `capture`: a retry with the same key resolves
+   * to the existing row without error. Returns `enqueue: true` only when a new
+   * row was written, so the controller knows whether to start the async STT +
+   * embed pipeline. The `text` placeholder (`'[transcribing…]'`) is replaced
+   * by `runVoiceEncode` once STT completes.
+   */
+  async captureVoice(
+    userId: string,
+    audioPath: string,
+    idempotencyKey: string,
+  ): Promise<CaptureResponse & { enqueue: boolean }> {
+    const existing = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
+    if (existing) {
+      return { memoryId: existing.id, accepted: true, enqueue: false };
+    }
+
+    const now = new Date().toISOString();
+    const salience = 0.6;
+    const confidence = 0.7;
+    const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience });
+
+    const memory: Memory = {
+      id: randomUUID(),
+      userId,
+      type: 'episodic',
+      status: 'active',
+      encodeState: 'pending',
+      source: 'voice',
+      rawText: '[audio]',
+      // Placeholder: the real transcript will be written by runVoiceEncode.
+      text: '[transcribing…]',
+      summary: null,
+      heat,
+      tier: tierForHeat(heat),
+      salience,
+      confidence,
+      accessCount: 0,
+      entities: [],
+      tags: [],
+      links: [],
+      rawRef: audioPath,
+      ttlAt: null,
+      provenance: { origin: { source: 'voice', at: now }, history: [] },
+      typeAttrs: { participants: [] },
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      lastAccessedAt: null,
+    };
+
+    try {
+      await memoryRepository.insert(memory, idempotencyKey);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const winner = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
+        if (winner) return { memoryId: winner.id, accepted: true, enqueue: false };
+      }
+      throw error;
+    }
+    return { memoryId: memory.id, accepted: true, enqueue: true };
+  },
+
   /** REMEMBER — the user's working set, hottest first. */
   async list(userId: string, limit: number): Promise<Memory[]> {
     return memoryRepository.listByUser(userId, limit);

@@ -31,6 +31,14 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: z.string().optional(),
   // Force a specific provider; otherwise the factory infers from the key.
   LLM_PROVIDER: z.enum(['claude', 'fake']).optional(),
+
+  // Voice capture / STT (#6). All optional: with no key set, the encoder falls
+  // back to a deterministic FakeTranscriptionProvider so dev/CI/tests run offline.
+  GROQ_API_KEY: z.string().optional(),
+  // Force a specific provider; otherwise the factory infers from GROQ_API_KEY.
+  TRANSCRIPTION_PROVIDER: z.enum(['groq', 'fake']).optional(),
+  // Directory for uploaded audio files (created on startup if absent).
+  UPLOAD_DIR: z.string().default('/tmp/thebrain-uploads'),
 });
 
 const parsed = envSchema.safeParse(process.env);
