@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS "memories_embedding_hnsw" ON "memories" USING hnsw ("embedding" vector_cosine_ops);
