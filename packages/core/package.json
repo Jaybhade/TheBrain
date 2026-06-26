@@ -15,6 +15,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "type-check": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
     "lint": "eslint .",
     "clean": "rm -rf dist .turbo *.tsbuildinfo"
   },
@@ -25,6 +26,7 @@
     "@thebrain/eslint-config": "workspace:*",
     "@thebrain/typescript-config": "workspace:*",
     "eslint": "10.5.0",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "vitest": "4.1.9"
   }
 }

@@ -1,0 +1,140 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+
+/**
+ * End-to-end API integration tests over the product loop:
+ *   register → login → capture → list → ask, plus the 401 path.
+ *
+ * Gated on a reachable Postgres: when DATABASE_URL is unset or the server is
+ * down, the whole suite is skipped so `pnpm test` stays green. Locally (DB up)
+ * and in CI (Postgres service) it runs for real. The Vitest globalSetup has
+ * already created the `*_test` database and applied migrations.
+ */
+
+const databaseUrl = process.env.DATABASE_URL;
+
+/** Fast connectivity probe so an unreachable DB skips rather than hangs/fails. */
+async function canConnect(url: string | undefined): Promise<boolean> {
+  if (!url) return false;
+  const { default: postgres } = await import('postgres');
+  const probe = postgres(url, { max: 1, connect_timeout: 3 });
+  try {
+    await probe`SELECT 1`;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await probe.end({ timeout: 1 }).catch(() => {});
+  }
+}
+
+const dbReachable = await canConnect(databaseUrl);
+
+describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
+  // Imported lazily so the DB client only connects when the suite runs.
+  let app: import('express').Express;
+  let sql: typeof import('../src/db/client.js')['sql'];
+
+  beforeEach(async () => {
+    const appMod = await import('../src/app.js');
+    const clientMod = await import('../src/db/client.js');
+    app = appMod.createApp();
+    sql = clientMod.sql;
+    // Hermetic state between tests.
+    await sql`TRUNCATE TABLE refresh_tokens, memories, users RESTART IDENTITY CASCADE`;
+  });
+
+  afterAll(async () => {
+    if (sql) await sql.end({ timeout: 5 }).catch(() => {});
+  });
+
+  function uniqueEmail(): string {
+    return `user-${randomUUID()}@test.thebrain.local`;
+  }
+
+  async function registerAndLogin() {
+    const email = uniqueEmail();
+    const password = 'super-secret-pw';
+
+    const reg = await request(app)
+      .post('/api/auth/register')
+      .send({ email, password, displayName: 'Test User' });
+    expect(reg.status).toBe(201);
+    expect(reg.body.ok).toBe(true);
+    expect(reg.body.data.user.email).toBe(email);
+    expect(reg.body.data.tokens.accessToken).toBeTypeOf('string');
+
+    const login = await request(app).post('/api/auth/login').send({ email, password });
+    expect(login.status).toBe(200);
+    expect(login.body.ok).toBe(true);
+    const accessToken: string = login.body.data.tokens.accessToken;
+    expect(accessToken).toBeTypeOf('string');
+    return { email, accessToken };
+  }
+
+  it('runs register → login → capture → list → ask', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // CAPTURE
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({
+        text: 'Remember to water the plants on Sunday',
+        source: 'text',
+        idempotencyKey: randomUUID(),
+      });
+    expect(capture.status).toBe(202);
+    expect(capture.body.ok).toBe(true);
+    expect(capture.body.data.accepted).toBe(true);
+    expect(capture.body.data.memoryId).toBeTypeOf('string');
+
+    // LIST
+    const list = await request(app).get('/api/memory').set('Authorization', auth);
+    expect(list.status).toBe(200);
+    expect(list.body.ok).toBe(true);
+    expect(Array.isArray(list.body.data.items)).toBe(true);
+    expect(list.body.data.items.length).toBe(1);
+    expect(list.body.data.items[0].text).toBe('Remember to water the plants on Sunday');
+    expect(list.body.data).toHaveProperty('nextCursor', null);
+
+    // ASK
+    const ask = await request(app)
+      .post('/api/memory/ask')
+      .set('Authorization', auth)
+      .send({ query: 'plants' });
+    expect(ask.status).toBe(200);
+    expect(ask.body.ok).toBe(true);
+    expect(ask.body.data.answer).toBeTypeOf('string');
+    expect(ask.body.data.confidence).toBeTypeOf('number');
+    expect(Array.isArray(ask.body.data.citations)).toBe(true);
+  });
+
+  it('rejects capture without a token (401)', async () => {
+    const res = await request(app)
+      .post('/api/memory/capture')
+      .send({ text: 'no token here', source: 'text', idempotencyKey: randomUUID() });
+    expect(res.status).toBe(401);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error).toBeTruthy();
+    expect(res.body.error.code).toBeTypeOf('string');
+  });
+
+  it('isolates memories per user (list is owner-scoped)', async () => {
+    const a = await registerAndLogin();
+    const b = await registerAndLogin();
+
+    await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', `Bearer ${a.accessToken}`)
+      .send({ text: 'a-only memory', source: 'text', idempotencyKey: randomUUID() });
+
+    const listB = await request(app)
+      .get('/api/memory')
+      .set('Authorization', `Bearer ${b.accessToken}`);
+    expect(listB.status).toBe(200);
+    expect(listB.body.data.items.length).toBe(0);
+  });
+});
