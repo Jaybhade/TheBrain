@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type {
@@ -11,6 +12,7 @@ import type {
 import { env } from '../../config/env.js';
 import { ApiError } from '../../shared/http/api-error.js';
 import { authRepository } from './auth.repository.js';
+import { refreshTokenRepository } from './refresh-token.repository.js';
 import type { UserRecord } from './auth.types.js';
 
 const SALT_ROUNDS = 12;
@@ -20,11 +22,27 @@ function toPublicUser(record: UserRecord): User {
   return user;
 }
 
-function issueTokens(user: User): AuthTokens {
+/** Deterministic hash of a refresh token — only the hash is ever persisted. */
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Sign a new access + refresh pair and persist the refresh token (by hash) so
+ * it can be rotated/revoked. Refresh tokens are single-use.
+ */
+async function issueTokens(user: User): Promise<AuthTokens> {
   const payload: JwtPayload = { sub: user.id, email: user.email, role: user.role };
   const accessToken = jwt.sign(payload, env.JWT_ACCESS_SECRET, { expiresIn: env.JWT_ACCESS_TTL });
-  const refreshToken = jwt.sign({ sub: user.id }, env.JWT_REFRESH_SECRET, {
+  // `jti` makes every refresh token unique even when issued within the same
+  // second for the same user, so rotation always swaps to a distinct hash.
+  const refreshToken = jwt.sign({ sub: user.id, jti: randomUUID() }, env.JWT_REFRESH_SECRET, {
     expiresIn: env.JWT_REFRESH_TTL,
+  });
+  await refreshTokenRepository.create({
+    userId: user.id,
+    tokenHash: hashToken(refreshToken),
+    expiresAt: new Date(Date.now() + env.JWT_REFRESH_TTL * 1000),
   });
   return { accessToken, refreshToken, expiresIn: env.JWT_ACCESS_TTL };
 }
@@ -42,7 +60,7 @@ export const authService = {
     });
 
     const user = toPublicUser(record);
-    return { user, tokens: issueTokens(user) };
+    return { user, tokens: await issueTokens(user) };
   },
 
   async login(input: LoginRequest): Promise<AuthResult> {
@@ -53,7 +71,7 @@ export const authService = {
     if (!valid) throw ApiError.unauthorized('Invalid credentials');
 
     const user = toPublicUser(record);
-    return { user, tokens: issueTokens(user) };
+    return { user, tokens: await issueTokens(user) };
   },
 
   async refresh(refreshToken: string): Promise<AuthResult> {
@@ -65,11 +83,25 @@ export const authService = {
       throw ApiError.unauthorized('Invalid refresh token');
     }
 
+    // The token must still be live in the store — single-use rotation means a
+    // replayed (already-rotated), revoked, or expired token is rejected.
+    const tokenHash = hashToken(refreshToken);
+    const stored = await refreshTokenRepository.findActiveByHash(tokenHash);
+    if (!stored || stored.userId !== sub) throw ApiError.unauthorized('Invalid refresh token');
+
     const record = await authRepository.findById(sub);
     if (!record) throw ApiError.unauthorized('Invalid refresh token');
 
+    // Rotate: revoke the presented token, then issue + persist a fresh pair.
+    await refreshTokenRepository.revokeByHash(tokenHash);
+
     const user = toPublicUser(record);
-    return { user, tokens: issueTokens(user) };
+    return { user, tokens: await issueTokens(user) };
+  },
+
+  async logout(refreshToken: string): Promise<void> {
+    // Best-effort revocation; an invalid/unknown token is a no-op.
+    await refreshTokenRepository.revokeByHash(hashToken(refreshToken));
   },
 
   verifyAccessToken(token: string): JwtPayload {

@@ -21,4 +21,10 @@ authRouter.post(
   asyncHandler(authController.refresh),
 );
 
+authRouter.post(
+  '/logout',
+  validate({ body: refreshRequestSchema }),
+  asyncHandler(authController.logout),
+);
+
 authRouter.get('/me', requireAuth, asyncHandler(authController.me));

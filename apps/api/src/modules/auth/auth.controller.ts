@@ -19,6 +19,11 @@ export const authController = {
     return ok(res, result);
   },
 
+  async logout(req: Request, res: Response) {
+    await authService.logout(req.body.refreshToken);
+    return ok(res, { success: true });
+  },
+
   async me(req: Request, res: Response) {
     if (!req.user) throw ApiError.unauthorized();
     const user = await authService.me(req.user.sub);
