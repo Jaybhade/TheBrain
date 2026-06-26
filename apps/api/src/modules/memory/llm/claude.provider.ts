@@ -1,0 +1,108 @@
+import type { LlmProvider } from './provider.js';
+
+const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
+const ANTHROPIC_VERSION = '2023-06-01';
+
+/**
+ * Real Recall answerer backed by the Anthropic Messages API (#5). Uses a FAST
+ * model (Claude Haiku) via global `fetch` — no SDK dependency. Key from
+ * `env.ANTHROPIC_API_KEY`. Selected by the factory only when a key is present;
+ * absent → fake fallback.
+ *
+ * The system prompt forces grounding: answer ONLY from the provided memories,
+ * cite which memory ids were used, and say you don't know if they don't contain
+ * the answer. The model is asked to return strict JSON `{answer, usedIds}` so we
+ * can recover exactly which contexts it leaned on; `usedIds` is intersected with
+ * the provided ids by the caller so a hallucinated id can never become a
+ * citation (§ 13.5).
+ */
+export class ClaudeProvider implements LlmProvider {
+  private readonly apiKey: string;
+  private readonly model: string;
+
+  constructor(apiKey: string, model = 'claude-haiku-4-5') {
+    this.apiKey = apiKey;
+    this.model = model;
+  }
+
+  async answer(
+    query: string,
+    contexts: { id: string; text: string }[],
+  ): Promise<{ answer: string; usedIds: string[] }> {
+    if (contexts.length === 0) {
+      return { answer: `I don't have a memory about "${query}".`, usedIds: [] };
+    }
+
+    const system =
+      'You are a personal-memory recall assistant. Answer the user question using ONLY ' +
+      'the provided memories. Each memory is tagged with an id. If the memories do not ' +
+      'contain the answer, say you do not know — never invent facts. Cite the ids of the ' +
+      'memories you actually used. Respond with STRICT JSON only, no prose outside it, of ' +
+      'the form {"answer": string, "usedIds": string[]}. usedIds MUST be a subset of the ' +
+      'provided memory ids.';
+
+    const memoryBlock = contexts.map((c) => `[id: ${c.id}]\n${c.text}`).join('\n\n');
+    const userContent = `Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 1024,
+        system,
+        messages: [{ role: 'user', content: userContent }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic recall failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      content?: { type: string; text?: string }[];
+    };
+    const text = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    const providedIds = new Set(contexts.map((c) => c.id));
+    const parsed = this.tryParse(text);
+    if (parsed) {
+      // Citations are never fakeable: keep only ids we actually retrieved.
+      const usedIds = parsed.usedIds.filter((id) => providedIds.has(id));
+      return { answer: parsed.answer, usedIds };
+    }
+
+    // Couldn't parse JSON — fall back to the raw text and treat all provided
+    // contexts as cited (the answer was grounded in them by construction).
+    return { answer: text || `I don't have a memory about "${query}".`, usedIds: [...providedIds] };
+  }
+
+  private tryParse(text: string): { answer: string; usedIds: string[] } | null {
+    // Tolerate a fenced code block or surrounding prose by extracting the JSON object.
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start === -1 || end === -1 || end <= start) return null;
+    try {
+      const obj = JSON.parse(text.slice(start, end + 1)) as {
+        answer?: unknown;
+        usedIds?: unknown;
+      };
+      if (typeof obj.answer !== 'string') return null;
+      const usedIds = Array.isArray(obj.usedIds)
+        ? obj.usedIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      return { answer: obj.answer, usedIds };
+    } catch {
+      return null;
+    }
+  }
+}

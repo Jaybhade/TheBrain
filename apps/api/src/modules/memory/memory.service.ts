@@ -10,6 +10,15 @@ import type {
 } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
+import { getEmbeddingProvider } from './embedding/index.js';
+import { getLlmProvider } from './llm/index.js';
+
+/**
+ * Below this top-similarity, we treat recall as a miss: the closest memory is
+ * too far from the query to ground an answer, so we return low confidence with
+ * NO citations rather than fabricate (§ 13.5).
+ */
+const RECALL_MIN_SCORE = 0.2;
 
 /**
  * A sensible default `typeAttrs` payload for a freshly captured memory of the
@@ -124,15 +133,58 @@ export const memoryService = {
     return memoryRepository.listByUser(userId, limit);
   },
 
-  /** ASK — query the past with citations (retrieval stub). */
+  /**
+   * ASK — the single Recall agent (§ 13.5): embed the query, ANN top-k over
+   * pgvector, hand the hits to a fast LLM, and return a GROUNDED answer with
+   * citations to the source memories + a calibrated confidence.
+   *
+   * Citations are never fakeable: every citation points at a real retrieved
+   * memory id, and the answer is composed ONLY from those hits. If nothing is
+   * close enough, we return low confidence with empty citations — never invent.
+   */
   async ask(userId: string, input: AskRequest): Promise<AskResponse> {
-    const hits = await memoryRepository.search(userId, input.query, input.limit);
+    const embedder = getEmbeddingProvider();
+    const [queryVec] = await embedder.embed([input.query]);
+
+    const retrieved = queryVec
+      ? await memoryRepository.searchByVector(userId, queryVec, input.limit)
+      : [];
+
+    const topScore = retrieved[0]?.score ?? 0;
+
+    // Only memories at/above the threshold are close enough to ground an
+    // answer; weaker neighbours are noise and must not become context or
+    // citations. ANN returns them distance-ascending, so a single pass holds.
+    const hits = retrieved.filter((h) => h.score >= RECALL_MIN_SCORE);
+
+    // No close memory → don't fabricate; low confidence, no citations.
+    if (hits.length === 0) {
+      return {
+        answer: `I don't have a memory about "${input.query}".`,
+        confidence: Math.max(0, Math.min(0.1, topScore)),
+        citations: [],
+      };
+    }
+
+    // Ground the answer in the close retrieved memories only.
+    const llm = getLlmProvider();
+    const { answer, usedIds } = await llm.answer(
+      input.query,
+      hits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
+    );
+
+    // Cite the memories the answer was grounded in. Prefer the LLM's reported
+    // usedIds (intersected with retrieved hits); if it reported none, fall back
+    // to all retrieved hits — they were the answer's only source material.
+    const usedSet = new Set(usedIds);
+    const cited = hits.filter((h) => usedSet.has(h.memory.id));
+    const citationHits = cited.length > 0 ? cited : hits;
+
     return {
-      answer: hits.length
-        ? `Found ${hits.length} memory(ies) related to "${input.query}".`
-        : `I don't have any memory about "${input.query}" yet.`,
-      confidence: hits.length ? Math.min(0.5 + hits.length * 0.1, 0.95) : 0.1,
-      citations: hits.map((m) => ({
+      answer,
+      // Calibrate from the top similarity, clamped to [0, 1].
+      confidence: Math.max(0, Math.min(1, topScore)),
+      citations: citationHits.map(({ memory: m, score }) => ({
         memory: {
           id: m.id,
           type: m.type,
@@ -144,7 +196,7 @@ export const memoryService = {
           tags: m.tags,
           createdAt: m.createdAt,
         },
-        score: m.heat,
+        score,
       })),
     };
   },

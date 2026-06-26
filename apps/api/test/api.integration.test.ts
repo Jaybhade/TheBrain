@@ -220,6 +220,83 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     }
   });
 
+  /** Capture a memory and poll until the async encoder marks it `encoded`. */
+  async function captureEncoded(auth: string, text: string): Promise<string> {
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({ text, source: 'text', idempotencyKey: randomUUID() });
+    expect(capture.status).toBe(202);
+    const memoryId: string = capture.body.data.memoryId;
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const [row] = await sql<{ encode_state: string }[]>`
+        SELECT encode_state FROM memories WHERE id = ${memoryId}
+      `;
+      if (row?.encode_state === 'encoded') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const [row] = await sql<{ encode_state: string }[]>`
+      SELECT encode_state FROM memories WHERE id = ${memoryId}
+    `;
+    expect(row?.encode_state).toBe('encoded');
+    return memoryId;
+  }
+
+  it('recall: ANN retrieval cites the matching memory with high confidence (fake providers)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // Fake embeddings are hash-based, so ANN only matches (near-)identical text.
+    const matchText = 'Priya is allergic to peanuts';
+    const matchId = await captureEncoded(auth, matchText);
+    // A second, distinct memory that must NOT be mis-cited.
+    const otherId = await captureEncoded(auth, 'The deploy runbook lives in the wiki');
+
+    const ask = await request(app)
+      .post('/api/memory/ask')
+      .set('Authorization', auth)
+      .send({ query: matchText });
+    expect(ask.status).toBe(200);
+    expect(ask.body.ok).toBe(true);
+
+    const { answer, confidence, citations } = ask.body.data;
+    expect(answer).toBeTypeOf('string');
+    // Grounded: the fake answerer composes from the retrieved text.
+    expect(answer).toContain('peanuts');
+
+    // The matching memory is cited; the distinct one is not mis-cited.
+    const citedIds: string[] = citations.map((c: { memory: { id: string } }) => c.memory.id);
+    expect(citedIds).toContain(matchId);
+    expect(citedIds).not.toContain(otherId);
+
+    // Identical text → cosine distance ~0 → similarity ~1 → high confidence.
+    expect(confidence).toBeGreaterThan(0.8);
+    const topCitation = citations.find(
+      (c: { memory: { id: string } }) => c.memory.id === matchId,
+    );
+    expect(topCitation.score).toBeGreaterThan(0.8);
+  });
+
+  it('recall: unrelated query returns low confidence and no fabricated citations', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    await captureEncoded(auth, 'Priya is allergic to peanuts');
+
+    const ask = await request(app)
+      .post('/api/memory/ask')
+      .set('Authorization', auth)
+      .send({ query: 'What is the airspeed velocity of an unladen swallow?' });
+    expect(ask.status).toBe(200);
+    expect(ask.body.ok).toBe(true);
+
+    // No close memory (hash-based fake embeddings won't match) → don't fabricate.
+    expect(ask.body.data.citations).toEqual([]);
+    expect(ask.body.data.confidence).toBeLessThan(0.2);
+  });
+
   it('rejects capture without a token (401)', async () => {
     const res = await request(app)
       .post('/api/memory/capture')

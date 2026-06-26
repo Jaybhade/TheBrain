@@ -10,7 +10,9 @@
     "VOYAGE_API_KEY",
     "OPENAI_API_KEY",
     "EMBEDDING_PROVIDER",
-    "EMBEDDING_DIM"
+    "EMBEDDING_DIM",
+    "ANTHROPIC_API_KEY",
+    "LLM_PROVIDER"
   ],
   "tasks": {
     "build": {
