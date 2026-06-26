@@ -12,6 +12,20 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: thebrain
+          POSTGRES_PASSWORD: thebrain
+          POSTGRES_DB: thebrain
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U thebrain"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -40,3 +54,7 @@ jobs:
 
       - name: Test
         run: pnpm test
+        env:
+          DATABASE_URL: postgres://thebrain:thebrain@localhost:5432/thebrain
+          JWT_ACCESS_SECRET: ci-access-secret
+          JWT_REFRESH_SECRET: ci-refresh-secret
