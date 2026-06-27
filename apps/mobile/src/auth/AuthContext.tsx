@@ -11,6 +11,7 @@ import {
 import * as SecureStore from 'expo-secure-store';
 import type { AuthTokens, LoginRequest } from '@thebrain/types';
 import { api, setTokenProvider } from '../lib/api';
+import { registerForPushNotifications } from '../lib/push';
 
 const ACCESS_KEY = 'thebrain.accessToken';
 const REFRESH_KEY = 'thebrain.refreshToken';
@@ -45,6 +46,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       SecureStore.setItemAsync(REFRESH_KEY, tokens.refreshToken),
     ]);
     setIsAuthenticated(true);
+    // Register this device for reminder pushes (#9). Best-effort — never blocks
+    // login, and is a no-op without a real device / notification permission.
+    void registerForPushNotifications();
   }, []);
 
   // Restore silently on launch so logged-in users skip straight to capture.
@@ -56,6 +60,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled && access) {
           accessTokenRef.current = access;
           setIsAuthenticated(true);
+          // Refresh the registered push token for already-logged-in users (#9).
+          void registerForPushNotifications();
         }
       } catch {
         // Storage failure → treat as logged out; the login screen still works.

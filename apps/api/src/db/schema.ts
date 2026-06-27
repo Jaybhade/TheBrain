@@ -85,6 +85,57 @@ export const memories = pgTable(
   ],
 );
 
+/**
+ * Notifications (#9, INFORM verb). One row per proactive surface. Phase 0 is the
+ * "one dumb rule": a time-triggered reminder parsed from a prospective memory.
+ * Modeled on the `@thebrain/types` `Notification` contract.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // What caused this surface: 'time' | 'place' | 'pattern' | 'insight'. #9 only fires 'time'.
+    trigger: text('trigger').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    // The memory that triggered this (nullable for non-memory-backed insights).
+    memoryId: uuid('memory_id').references(() => memories.id, { onDelete: 'cascade' }),
+    // When the reminder is due to fire.
+    deliverAt: timestamp('deliver_at', { withTimezone: true }).notNull(),
+    // Set when the push has been sent.
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    // Set when the user dismisses it.
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('notifications_user_idx').on(table.userId)],
+);
+
+/**
+ * Device push tokens (#9). Stores each user's Expo push token(s) so the
+ * reminders worker can deliver a push when a notification fires. A user may
+ * have several devices; `(user_id, token)` is unique so re-registering the same
+ * device updates in place rather than duplicating.
+ */
+export const deviceTokens = pgTable(
+  'device_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // The Expo push token, e.g. "ExponentPushToken[xxxxxxxx]".
+    token: text('token').notNull(),
+    platform: text('platform'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('device_tokens_user_token_idx').on(table.userId, table.token)],
+);
+
 export const refreshTokens = pgTable('refresh_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id')
@@ -99,3 +150,5 @@ export const refreshTokens = pgTable('refresh_tokens', {
 export type UserRow = typeof users.$inferSelect;
 export type MemoryRow = typeof memories.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
+export type NotificationRow = typeof notifications.$inferSelect;
+export type DeviceTokenRow = typeof deviceTokens.$inferSelect;

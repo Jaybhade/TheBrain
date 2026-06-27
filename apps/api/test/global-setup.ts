@@ -63,12 +63,20 @@ export default async function setup(): Promise<void | (() => Promise<void>)> {
   process.env.EMBEDDING_PROVIDER = 'fake';
   process.env.LLM_PROVIDER = 'fake';
   process.env.TRANSCRIPTION_PROVIDER = 'fake';
+  process.env.PUSH_PROVIDER = 'fake';
   process.env.ENCODE_POLL_INTERVAL_SECONDS ??= '0.5';
+  process.env.REMINDER_POLL_INTERVAL_SECONDS ??= '0.5';
 
   const { startEncodeWorker, stopEncodeQueue } = await import(
     '../src/modules/memory/encode-queue.js'
   );
   await startEncodeWorker();
+
+  // Reminders worker (#9): runs in this global-setup process against the TEST
+  // DB so the integration suite's near-future reminder fires and the worker
+  // creates the notification row + records a FakePushSender send.
+  const { startRemindersWorker } = await import('../src/modules/notifications/reminders-queue.js');
+  await startRemindersWorker();
 
   // Vitest teardown: stop pg-boss so no open handles outlive the run.
   return async () => {

@@ -51,6 +51,15 @@ export const notificationSchema = z.object({
 });
 export type Notification = z.infer<typeof notificationSchema>;
 
+/** Register a device's Expo push token so reminders can be delivered (#9). */
+export const registerTokenRequestSchema = z.object({
+  /** The Expo push token, e.g. "ExponentPushToken[xxxxxxxx]". */
+  token: z.string().min(1),
+  /** Optional platform hint ("ios" | "android" | …) for diagnostics. */
+  platform: z.string().optional(),
+});
+export type RegisterTokenRequest = z.infer<typeof registerTokenRequestSchema>;
+
 /* ── ASK — query the past, with citations to your own memories ───────────── */
 export const askRequestSchema = z.object({
   query: z.string().min(1),

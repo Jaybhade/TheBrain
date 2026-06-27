@@ -29,6 +29,13 @@
       "when": 1782498327607,
       "tag": "0003_chunky_luke_cage",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1782601778842,
+      "tag": "0004_sturdy_maggott",
+      "breakpoints": true
     }
   ]
 }
