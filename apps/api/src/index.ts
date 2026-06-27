@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { startEncodeWorker, stopEncodeQueue } from './modules/memory/encode-queue.js';
+import { startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
 
 await runMigrations();
@@ -10,6 +11,10 @@ await runMigrations();
 // queues. pg-boss creates its own `pgboss` schema on first start. Jobs enqueued
 // by capture survive restarts/crashes and are retried with backoff.
 await startEncodeWorker();
+
+// Start the durable reminders worker (#9) — reuses the same pg-boss instance.
+// Delayed reminder jobs persist in Postgres and fire (push notification) when due.
+await startRemindersWorker();
 
 const app = createApp();
 

@@ -1,0 +1,10 @@
+import type { AppModule } from '../../shared/module.js';
+import { notificationsRouter } from './notifications.routes.js';
+
+export const notificationsModule: AppModule = {
+  name: 'notifications',
+  basePath: '/notifications',
+  router: notificationsRouter,
+};
+
+export { startRemindersWorker, scheduleReminder } from './reminders-queue.js';

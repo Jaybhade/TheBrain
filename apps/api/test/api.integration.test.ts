@@ -43,7 +43,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     app = appMod.createApp();
     sql = clientMod.sql;
     // Hermetic state between tests.
-    await sql`TRUNCATE TABLE refresh_tokens, memories, users RESTART IDENTITY CASCADE`;
+    await sql`TRUNCATE TABLE refresh_tokens, notifications, device_tokens, memories, users RESTART IDENTITY CASCADE`;
   });
 
   afterAll(async () => {
@@ -358,6 +358,138 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     // No close memory (hash-based fake embeddings won't match) → don't fabricate.
     expect(ask.body.data.citations).toEqual([]);
     expect(ask.body.data.confidence).toBeLessThan(0.2);
+  });
+
+  it('reminders: a near-future "remind me" capture fires a delivered notification (#9)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // Register a device token so the worker has somewhere to deliver.
+    const reg = await request(app)
+      .post('/api/notifications/register-token')
+      .set('Authorization', auth)
+      .send({ token: `ExponentPushToken[${randomUUID()}]`, platform: 'ios' });
+    expect(reg.status).toBe(201);
+    expect(reg.body.data.registered).toBe(true);
+
+    // An intention with a near-future time → becomes prospective + scheduled.
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({
+        text: 'remind me to call Sam in 1 second',
+        source: 'text',
+        idempotencyKey: randomUUID(),
+      });
+    expect(capture.status).toBe(202);
+    const memoryId: string = capture.body.data.memoryId;
+
+    // The encoder classifies it prospective + armed.
+    {
+      const deadline = Date.now() + 10000;
+      let type: string | undefined;
+      while (Date.now() < deadline) {
+        const [row] = await sql<{ type: string; type_attrs: { fireState?: string } }[]>`
+          SELECT type, type_attrs FROM memories WHERE id = ${memoryId}
+        `;
+        type = row?.type;
+        if (type === 'prospective') break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(type).toBe('prospective');
+    }
+
+    // After the (durable, pg-boss-delayed) reminder fires, a notification row
+    // exists with delivered_at set — proving the worker created the row and the
+    // FakePushSender recorded the send before markDelivered.
+    const deadline = Date.now() + 15000;
+    let notif: { id: string; delivered_at: string | null; trigger: string } | undefined;
+    while (Date.now() < deadline) {
+      const [row] = await sql<{ id: string; delivered_at: string | null; trigger: string }[]>`
+        SELECT id, delivered_at, trigger FROM notifications WHERE memory_id = ${memoryId}
+      `;
+      notif = row;
+      if (notif?.delivered_at) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(notif).toBeTruthy();
+    expect(notif?.trigger).toBe('time');
+    expect(notif?.delivered_at).toBeTruthy();
+
+    // The memory's prospective fireState advanced to 'fired'.
+    const [mem] = await sql<{ type_attrs: { fireState?: string } }[]>`
+      SELECT type_attrs FROM memories WHERE id = ${memoryId}
+    `;
+    expect(mem?.type_attrs.fireState).toBe('fired');
+
+    // It also surfaces via GET /notifications.
+    const list = await request(app).get('/api/notifications').set('Authorization', auth);
+    expect(list.status).toBe(200);
+    expect(list.body.data.items.length).toBe(1);
+    expect(list.body.data.items[0].memoryId).toBe(memoryId);
+  });
+
+  it('reminders: a normal capture does NOT create a reminder (#9)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    const memoryId = await captureEncoded(auth, 'The deploy runbook lives in the wiki');
+
+    // It stays episodic — no prospective classification, no notification.
+    const [mem] = await sql<{ type: string }[]>`
+      SELECT type FROM memories WHERE id = ${memoryId}
+    `;
+    expect(mem?.type).toBe('episodic');
+
+    const [count] = await sql<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM notifications WHERE memory_id = ${memoryId}
+    `;
+    expect(count?.n).toBe(0);
+  });
+
+  it('reminders: POST /notifications/:id/dismiss sets dismissed_at (#9)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // Create a delivered reminder via the worker, then dismiss it.
+    await request(app)
+      .post('/api/notifications/register-token')
+      .set('Authorization', auth)
+      .send({ token: `ExponentPushToken[${randomUUID()}]` });
+    const capture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({
+        text: 'remind me to stretch in 1 second',
+        source: 'text',
+        idempotencyKey: randomUUID(),
+      });
+    const memoryId: string = capture.body.data.memoryId;
+
+    const deadline = Date.now() + 15000;
+    let notifId: string | undefined;
+    while (Date.now() < deadline) {
+      const [row] = await sql<{ id: string; delivered_at: string | null }[]>`
+        SELECT id, delivered_at FROM notifications WHERE memory_id = ${memoryId}
+      `;
+      if (row?.delivered_at) {
+        notifId = row.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(notifId).toBeTruthy();
+
+    const dismiss = await request(app)
+      .post(`/api/notifications/${notifId}/dismiss`)
+      .set('Authorization', auth);
+    expect(dismiss.status).toBe(200);
+    expect(dismiss.body.data.dismissedAt).toBeTruthy();
+
+    const [row] = await sql<{ dismissed_at: string | null }[]>`
+      SELECT dismissed_at FROM notifications WHERE id = ${notifId}
+    `;
+    expect(row?.dismissed_at).toBeTruthy();
   });
 
   it('rejects capture without a token (401)', async () => {

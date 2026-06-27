@@ -5,6 +5,7 @@ import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
+import { maybeArmReminder } from './reminder-arm.js';
 
 /**
  * Durable encode queue (#49). Replaces the Phase-0 fire-and-forget
@@ -56,7 +57,7 @@ let bossPromise: Promise<PgBoss> | null = null;
  * It creates its own `pgboss` schema on first start and declares both queues so
  * `send()` and `work()` can address them.
  */
-async function getBoss(): Promise<PgBoss> {
+export async function getBoss(): Promise<PgBoss> {
   if (!bossPromise) {
     bossPromise = (async () => {
       const boss = new PgBoss({
@@ -131,6 +132,10 @@ async function runEncode(memoryId: string): Promise<void> {
     await memoryRepository.setEmbedding(memoryId, vector);
   }
 
+  // #9 "one dumb rule": if this reads like an intention with a future time,
+  // classify it prospective, arm the trigger, and schedule a durable reminder.
+  await maybeArmReminder(memory);
+
   // encoding → encoded (done). The cleaned text doubles as the placeholder
   // structured summary until #6 classification lands.
   await memoryRepository.markEncoded(memoryId, memory.text);
@@ -174,6 +179,11 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     if (vector) {
       await memoryRepository.setEmbedding(memoryId, vector);
     }
+
+    // #9 "one dumb rule": arm a reminder if the transcript reads like an
+    // intention with a future time. `memory.text` is stale here (placeholder),
+    // so reuse the fetched row but with the fresh transcript.
+    await maybeArmReminder({ ...memory, text: transcript });
 
     // encoding → encoded (done).
     await memoryRepository.markEncoded(memoryId, transcript);

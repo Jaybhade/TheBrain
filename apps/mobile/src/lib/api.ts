@@ -4,6 +4,7 @@ import type {
   CaptureRequest,
   CaptureResponse,
   LoginRequest,
+  RegisterTokenRequest,
 } from '@thebrain/types';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:4000/api';
@@ -45,6 +46,17 @@ export const api = {
   /** Email + password → access/refresh tokens. */
   login(input: LoginRequest) {
     return request<AuthResult>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  /**
+   * Register this device's Expo push token so the backend can deliver reminders
+   * (#9). Called after login once we have a token + notification permission.
+   */
+  registerPushToken(input: RegisterTokenRequest) {
+    return request<{ registered: boolean }>('/notifications/register-token', {
       method: 'POST',
       body: JSON.stringify(input),
     });

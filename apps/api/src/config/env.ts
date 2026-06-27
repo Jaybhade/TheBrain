@@ -49,6 +49,19 @@ const envSchema = z.object({
   // defaults to 2s; tests set this low so the "poll until encoded" loops see
   // jobs run promptly. Connects via DATABASE_URL — no other queue env needed.
   ENCODE_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(2),
+
+  // Reminders worker (#9, pg-boss). Same role as the encode poll cadence but for
+  // the `reminders` queue. Tests set this low so a near-future reminder fires
+  // promptly. pg-boss requires >= 0.5s.
+  REMINDER_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(2),
+
+  // Push delivery (#9, Expo Push). Optional: with no key set, delivery falls
+  // back to a deterministic FakePushSender that records sends in-process so
+  // dev/CI/tests assert delivery without network. Set EXPO_ACCESS_TOKEN to
+  // authenticate (optional for Expo) and PUSH_PROVIDER=expo to force the real
+  // sender; otherwise the factory infers (expo when a token is present, else fake).
+  EXPO_ACCESS_TOKEN: z.string().optional(),
+  PUSH_PROVIDER: z.enum(['expo', 'fake']).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

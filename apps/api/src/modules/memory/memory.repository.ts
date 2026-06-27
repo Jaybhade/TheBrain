@@ -144,6 +144,30 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
+  /**
+   * Classify a memory as prospective with a parsed time trigger (#9). Sets the
+   * `type`, the `typeAttrs` payload ({ triggerSpec, fireState }) and the soft
+   * `ttlAt`/deliver time. Used by the encoder when the "one dumb rule" matches.
+   */
+  async armProspective(
+    id: string,
+    deliverAt: Date,
+    typeAttrs: MemoryTypeAttrs,
+  ): Promise<void> {
+    await db
+      .update(memories)
+      .set({ type: 'prospective', typeAttrs, ttlAt: deliverAt, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /** Merge a partial `typeAttrs` patch (e.g. flip fireState → 'fired') (#9). */
+  async setTypeAttrs(id: string, typeAttrs: MemoryTypeAttrs): Promise<void> {
+    await db
+      .update(memories)
+      .set({ typeAttrs, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
   /** Final encode step: mark `encoded` and record the placeholder summary. */
   async markEncoded(id: string, summary: string): Promise<void> {
     await db

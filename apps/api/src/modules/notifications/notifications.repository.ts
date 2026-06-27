@@ -1,0 +1,101 @@
+import { and, desc, eq } from 'drizzle-orm';
+import type { Notification, NotificationTrigger } from '@thebrain/types';
+import { db } from '../../db/client.js';
+import {
+  deviceTokens,
+  notifications,
+  type DeviceTokenRow,
+  type NotificationRow,
+} from '../../db/schema.js';
+
+/**
+ * Postgres-backed notifications + device-token store (#9). Scoped by user on
+ * every query, like the memory repository. Maps snake_case rows to the camelCase
+ * `@thebrain/types` `Notification` contract (timestamps → ISO).
+ */
+
+function toNotification(row: NotificationRow): Notification {
+  return {
+    id: row.id,
+    userId: row.userId,
+    trigger: row.trigger as NotificationTrigger,
+    title: row.title,
+    body: row.body,
+    memoryId: row.memoryId,
+    deliverAt: row.deliverAt.toISOString(),
+    deliveredAt: row.deliveredAt ? row.deliveredAt.toISOString() : null,
+    dismissedAt: row.dismissedAt ? row.dismissedAt.toISOString() : null,
+  };
+}
+
+class NotificationsRepository {
+  /** Create a notification row (the INFORM surface). */
+  async create(input: {
+    userId: string;
+    trigger: NotificationTrigger;
+    title: string;
+    body: string;
+    memoryId: string | null;
+    deliverAt: Date;
+  }): Promise<Notification> {
+    const [row] = await db
+      .insert(notifications)
+      .values({
+        userId: input.userId,
+        trigger: input.trigger,
+        title: input.title,
+        body: input.body,
+        memoryId: input.memoryId,
+        deliverAt: input.deliverAt,
+      })
+      .returning();
+    return toNotification(row!);
+  }
+
+  /** Mark a notification delivered (push sent). */
+  async markDelivered(id: string, at: Date = new Date()): Promise<void> {
+    await db.update(notifications).set({ deliveredAt: at }).where(eq(notifications.id, id));
+  }
+
+  /** Mark a notification dismissed by its owner. Returns the updated row or null. */
+  async markDismissed(userId: string, id: string): Promise<Notification | null> {
+    const [row] = await db
+      .update(notifications)
+      .set({ dismissedAt: new Date() })
+      .where(and(eq(notifications.id, id), eq(notifications.userId, userId)))
+      .returning();
+    return row ? toNotification(row) : null;
+  }
+
+  /** A user's notifications, newest deliver time first. */
+  async listByUser(userId: string, limit = 50): Promise<Notification[]> {
+    const rows = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, userId))
+      .orderBy(desc(notifications.deliverAt))
+      .limit(limit);
+    return rows.map(toNotification);
+  }
+
+  /**
+   * Register (upsert) a device's Expo push token for a user. Re-registering the
+   * same `(user, token)` pair refreshes `updatedAt` rather than duplicating.
+   */
+  async registerToken(userId: string, token: string, platform?: string): Promise<void> {
+    await db
+      .insert(deviceTokens)
+      .values({ userId, token, platform: platform ?? null })
+      .onConflictDoUpdate({
+        target: [deviceTokens.userId, deviceTokens.token],
+        set: { platform: platform ?? null, updatedAt: new Date() },
+      });
+  }
+
+  /** Every registered device token for a user (delivery targets). */
+  async tokensForUser(userId: string): Promise<DeviceTokenRow[]> {
+    return db.select().from(deviceTokens).where(eq(deviceTokens.userId, userId));
+  }
+}
+
+export const notificationsRepository = new NotificationsRepository();
