@@ -44,6 +44,11 @@ const envSchema = z.object({
   // absent). The audio is read by STT then deleted — nothing is persisted to
   // object storage (text-only storage, #46).
   UPLOAD_DIR: z.string().default('/tmp/thebrain-uploads'),
+
+  // Durable encode queue (#49, pg-boss). Worker poll cadence in seconds. pg-boss
+  // defaults to 2s; tests set this low so the "poll until encoded" loops see
+  // jobs run promptly. Connects via DATABASE_URL — no other queue env needed.
+  ENCODE_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(2),
 });
 
 const parsed = envSchema.safeParse(process.env);

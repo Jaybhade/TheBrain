@@ -16,7 +16,8 @@
     "LLM_PROVIDER",
     "GROQ_API_KEY",
     "TRANSCRIPTION_PROVIDER",
-    "UPLOAD_DIR"
+    "UPLOAD_DIR",
+    "ENCODE_POLL_INTERVAL_SECONDS"
   ],
   "tasks": {
     "build": {
