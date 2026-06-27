@@ -31,6 +31,18 @@ export const api = {
   listMemories(token: string, limit = 20) {
     return request<Paginated<Memory>>(`/memory?limit=${limit}`, undefined, token);
   },
+  getAdminStats(token: string) {
+    return request<{
+      userCount: number;
+      memoryCount: number;
+      memoriesByTier: Record<string, number>;
+    }>('/admin/stats', undefined, token);
+  },
+  getAdminHealth(token: string) {
+    return request<{
+      services: Record<string, { status: string }>;
+    }>('/admin/health', undefined, token);
+  },
   ask(input: AskRequest, token: string) {
     return request<AskResponse>('/memory/ask', {
       method: 'POST',

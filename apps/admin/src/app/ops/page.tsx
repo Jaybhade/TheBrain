@@ -1,0 +1,289 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/lib/auth-context';
+import { api } from '@/lib/api';
+
+type HealthData = {
+  services: Record<string, { status: string }>;
+};
+
+type StatsData = {
+  userCount: number;
+  memoryCount: number;
+  memoriesByTier: Record<string, number>;
+};
+
+const MINIO_URL = process.env.NEXT_PUBLIC_MINIO_URL ?? 'http://localhost:9001';
+const NATS_URL = process.env.NEXT_PUBLIC_NATS_URL ?? 'http://localhost:8222';
+
+const SERVICE_META: Record<string, { label: string; description: string; dashboardUrl: string }> = {
+  postgres: {
+    label: 'Postgres',
+    description: 'Primary relational store — users, memories, refresh tokens.',
+    dashboardUrl: 'http://localhost:5432',
+  },
+  redis: {
+    label: 'Redis',
+    description: 'Cache layer and session store.',
+    dashboardUrl: 'http://localhost:6379',
+  },
+  nats: {
+    label: 'NATS',
+    description: 'Async messaging backbone for encode pipeline jobs.',
+    dashboardUrl: NATS_URL,
+  },
+  minio: {
+    label: 'MinIO',
+    description: 'Object storage for raw audio and binary attachments.',
+    dashboardUrl: MINIO_URL,
+  },
+};
+
+function statusDotColor(status: string): string {
+  if (status === 'ok') return 'var(--live)';
+  if (status === 'error') return '#ff4d4d';
+  return 'var(--muted)'; // unconfigured or unknown
+}
+
+function tierColor(tier: string): string {
+  if (tier === 'hot') return 'var(--accent)';
+  if (tier === 'warm') return 'var(--live)';
+  return 'var(--muted)'; // cool
+}
+
+export default function OpsPage() {
+  const { token } = useAuth();
+  const router = useRouter();
+  const [health, setHealth] = useState<HealthData | null>(null);
+  const [stats, setStats] = useState<StatsData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+
+    let cancelled = false;
+
+    async function fetchData() {
+      if (!token) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const [healthData, statsData] = await Promise.all([
+          api.getAdminHealth(token),
+          api.getAdminStats(token),
+        ]);
+        if (!cancelled) {
+          setHealth(healthData);
+          setStats(statsData);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load ops data');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void fetchData();
+    return () => { cancelled = true; };
+  }, [token, router]);
+
+  if (!token) return null;
+
+  const serviceOrder = ['postgres', 'redis', 'nats', 'minio'];
+
+  return (
+    <main style={{ maxWidth: 960, margin: '0 auto', padding: '48px 24px' }}>
+      <p style={{ color: 'var(--accent)', fontSize: 11, letterSpacing: '.2em', marginBottom: 8 }}>
+        MNEMO://OPS
+      </p>
+      <h1 style={{ fontSize: 36, lineHeight: 1, marginBottom: 8 }}>Operations Console</h1>
+      <p style={{ color: 'var(--muted)', marginBottom: 40 }}>
+        Service health and live system statistics.
+      </p>
+
+      {error && (
+        <div
+          style={{
+            background: 'rgba(255,77,77,0.1)',
+            border: '1px solid rgba(255,77,77,0.4)',
+            borderRadius: 6,
+            padding: '12px 16px',
+            color: '#ff4d4d',
+            marginBottom: 32,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Service Health */}
+      <section style={{ marginBottom: 48 }}>
+        <h2
+          style={{
+            fontSize: 11,
+            color: 'var(--muted)',
+            textTransform: 'uppercase',
+            letterSpacing: '.15em',
+            marginBottom: 16,
+          }}
+        >
+          Service Health
+        </h2>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+            gap: 16,
+          }}
+        >
+          {serviceOrder.map((key) => {
+            const meta = SERVICE_META[key];
+            const svc = health?.services[key];
+            const status = svc?.status ?? (loading ? '…' : 'unknown');
+            return (
+              <div
+                key={key}
+                style={{
+                  background: 'var(--panel)',
+                  border: '1px solid rgba(133,149,163,0.2)',
+                  borderRadius: 8,
+                  padding: '20px 20px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: loading ? 'var(--muted)' : statusDotColor(status),
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span style={{ fontWeight: 600, fontSize: 15 }}>{meta?.label ?? key}</span>
+                </div>
+                <p style={{ color: 'var(--muted)', fontSize: 12, margin: 0 }}>
+                  {meta?.description ?? ''}
+                </p>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: loading ? 'var(--muted)' : statusDotColor(status),
+                      textTransform: 'uppercase',
+                      letterSpacing: '.1em',
+                    }}
+                  >
+                    {loading ? 'checking…' : status}
+                  </span>
+                  {meta?.dashboardUrl && (
+                    <a
+                      href={meta.dashboardUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--muted)',
+                        textDecoration: 'none',
+                        border: '1px solid rgba(133,149,163,0.3)',
+                        borderRadius: 3,
+                        padding: '2px 8px',
+                      }}
+                    >
+                      Dashboard →
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Stats */}
+      <section>
+        <h2
+          style={{
+            fontSize: 11,
+            color: 'var(--muted)',
+            textTransform: 'uppercase',
+            letterSpacing: '.15em',
+            marginBottom: 16,
+          }}
+        >
+          Live Statistics
+        </h2>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 16, marginBottom: 24 }}>
+          <StatCard
+            label="Total Users"
+            value={loading ? '…' : String(stats?.userCount ?? 0)}
+          />
+          <StatCard
+            label="Total Memories"
+            value={loading ? '…' : String(stats?.memoryCount ?? 0)}
+          />
+        </div>
+
+        {/* Tier breakdown */}
+        <div
+          style={{
+            background: 'var(--panel)',
+            border: '1px solid rgba(133,149,163,0.2)',
+            borderRadius: 8,
+            padding: '20px 24px',
+          }}
+        >
+          <p style={{ fontSize: 12, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.1em', marginBottom: 16 }}>
+            Memories by Tier
+          </p>
+          {loading ? (
+            <p style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
+          ) : (
+            <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
+              {['hot', 'warm', 'cool'].map((tier) => (
+                <div key={tier} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11, color: tierColor(tier), textTransform: 'uppercase', letterSpacing: '.12em' }}>
+                    {tier}
+                  </span>
+                  <span style={{ fontSize: 28, fontWeight: 700, color: tierColor(tier) }}>
+                    {stats?.memoriesByTier[tier] ?? 0}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function StatCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div
+      style={{
+        background: 'var(--panel)',
+        border: '1px solid rgba(133,149,163,0.2)',
+        borderRadius: 8,
+        padding: '20px 24px',
+      }}
+    >
+      <p style={{ fontSize: 11, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.1em', marginBottom: 8 }}>
+        {label}
+      </p>
+      <p style={{ fontSize: 32, fontWeight: 700 }}>{value}</p>
+    </div>
+  );
+}

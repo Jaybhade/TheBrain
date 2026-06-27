@@ -9,9 +9,10 @@ import { errorHandler, notFoundHandler } from './shared/middleware/error-handler
 import { authModule } from './modules/auth/index.js';
 import { memoryModule } from './modules/memory/index.js';
 import { healthModule } from './modules/health/index.js';
+import { adminModule } from './modules/admin/index.js';
 
 /** The ordered list of feature modules that make up the monolith. */
-const modules: AppModule[] = [healthModule, authModule, memoryModule];
+const modules: AppModule[] = [healthModule, authModule, memoryModule, adminModule];
 
 const API_PREFIX = '/api';
 

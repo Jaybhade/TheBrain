@@ -36,12 +36,22 @@ function Nav() {
         background: 'var(--panel)',
       }}
     >
-      <Link href="/" style={{ color: 'var(--accent)', fontWeight: 700, fontSize: 14, textDecoration: 'none', letterSpacing: '.1em' }}>
+      <Link
+        href="/"
+        style={{
+          color: 'var(--accent)',
+          fontWeight: 700,
+          fontSize: 14,
+          textDecoration: 'none',
+          letterSpacing: '.1em',
+        }}
+      >
         TheBrain
       </Link>
       <span style={{ flex: 1 }} />
       <Link href="/ask" style={linkStyle('/ask')}>Ask</Link>
       <Link href="/memories" style={linkStyle('/memories')}>Memories</Link>
+      <Link href="/ops" style={linkStyle('/ops')}>Ops</Link>
       {token && (
         <button
           onClick={handleLogout}

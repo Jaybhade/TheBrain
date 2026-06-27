@@ -1,43 +1,53 @@
 'use client';
 
-import { createContext, useContext, useState } from 'react';
-import type { ReactNode } from 'react';
-import type { User } from '@thebrain/types';
+import { createContext, useContext, useState, useCallback, type ReactNode } from 'react';
+import type { AuthResult, LoginRequest, User } from '@thebrain/types';
 import { api } from './api';
 
-const TOKEN_KEY = 'thebrain_token';
-
-interface AuthState {
+interface AuthContextValue {
   token: string | null;
   user: User | null;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
 }
 
-const AuthContext = createContext<AuthState | null>(null);
+const AuthContext = createContext<AuthContextValue | null>(null);
 
 function readStoredToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem(TOKEN_KEY);
+  return localStorage.getItem('thebrain_token');
+}
+
+function readStoredUser(): User | null {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem('thebrain_user');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as User;
+  } catch {
+    return null;
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(readStoredToken);
-  const [user, setUser] = useState<User | null>(null);
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
+  const [user, setUser] = useState<User | null>(() => readStoredUser());
 
-  async function login(email: string, password: string) {
-    const result = await api.login({ email, password });
-    const accessToken = result.tokens.accessToken;
-    localStorage.setItem(TOKEN_KEY, accessToken);
-    setToken(accessToken);
-    setUser(result.user);
-  }
+  const login = useCallback(async (email: string, password: string) => {
+    const result = await api.login({ email, password } satisfies LoginRequest);
+    const { tokens, user: authUser } = result as AuthResult;
+    setToken(tokens.accessToken);
+    setUser(authUser);
+    localStorage.setItem('thebrain_token', tokens.accessToken);
+    localStorage.setItem('thebrain_user', JSON.stringify(authUser));
+  }, []);
 
-  function logout() {
-    localStorage.removeItem(TOKEN_KEY);
+  const logout = useCallback(() => {
     setToken(null);
     setUser(null);
-  }
+    localStorage.removeItem('thebrain_token');
+    localStorage.removeItem('thebrain_user');
+  }, []);
 
   return (
     <AuthContext.Provider value={{ token, user, login, logout }}>
@@ -46,10 +56,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useAuth(): AuthState {
+export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used within AuthProvider');
-  }
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
 }
