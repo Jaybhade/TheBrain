@@ -59,7 +59,9 @@ export const memories = pgTable(
     entities: jsonb('entities').$type<string[]>().notNull().default([]),
     tags: jsonb('tags').$type<string[]>().notNull().default([]),
     links: jsonb('links').$type<MemoryLink[]>().notNull().default([]),
-    // Object-storage (MinIO/S3) key for the verbatim audio/original.
+    // Reserved object-storage key for the verbatim audio/original. UNUSED while
+    // object storage is off (#46): always null (voice transcribes then discards
+    // the audio). Column kept as a reversible seam — no migration to drop it.
     rawRef: text('raw_ref'),
     // Soft expiry (was `expires_at`): when the memory becomes eligible for forgetting.
     ttlAt: timestamp('ttl_at', { withTimezone: true }),

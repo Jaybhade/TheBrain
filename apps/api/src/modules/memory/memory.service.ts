@@ -136,10 +136,13 @@ export const memoryService = {
    * row was written, so the controller knows whether to start the async STT +
    * embed pipeline. The `text` placeholder (`'[transcribing…]'`) is replaced
    * by `runVoiceEncode` once STT completes.
+   *
+   * Text-only storage (#46): the durable write stores no blob reference; the
+   * audio path is owned solely by the encode seam, which transcribes then
+   * deletes the temp file.
    */
   async captureVoice(
     userId: string,
-    audioPath: string,
     idempotencyKey: string,
   ): Promise<CaptureResponse & { enqueue: boolean }> {
     const existing = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
@@ -171,7 +174,10 @@ export const memoryService = {
       entities: [],
       tags: [],
       links: [],
-      rawRef: audioPath,
+      // Text-only storage (#46): the audio blob is never persisted — the temp
+      // upload is transcribed then discarded by runVoiceEncode. `rawRef` is
+      // reserved (always null) until object storage returns.
+      rawRef: null,
       ttlAt: null,
       provenance: { origin: { source: 'voice', at: now }, history: [] },
       typeAttrs: { participants: [] },

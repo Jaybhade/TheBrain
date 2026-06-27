@@ -30,7 +30,6 @@ export const adminService = {
         postgres: { status: dbOk ? 'ok' : 'error' },
         redis:    { status: 'unconfigured' },
         nats:     { status: 'unconfigured' },
-        minio:    { status: 'unconfigured' },
       },
     };
   },
