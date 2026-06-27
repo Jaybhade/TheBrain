@@ -1,11 +1,28 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { AuthProvider, useAuth } from '../lib/auth-context';
+import { AuthProvider, useAuth } from '@/lib/auth-context';
 
 function Nav() {
-  const { user, logout } = useAuth();
+  const { token, logout } = useAuth();
+  const pathname = usePathname();
+  const router = useRouter();
+
+  function handleLogout() {
+    logout();
+    router.replace('/login');
+  }
+
+  const linkStyle = (href: string): React.CSSProperties => ({
+    color: pathname === href ? 'var(--ink)' : 'var(--muted)',
+    textDecoration: 'none',
+    fontSize: 14,
+    fontWeight: pathname === href ? 600 : 400,
+    letterSpacing: '.04em',
+    transition: 'color 0.15s',
+  });
 
   return (
     <nav
@@ -13,39 +30,39 @@ function Nav() {
         display: 'flex',
         alignItems: 'center',
         gap: 24,
-        padding: '12px 24px',
-        borderBottom: '1px solid rgba(133,149,163,0.2)',
+        padding: '0 24px',
+        height: 52,
+        borderBottom: '1px solid rgba(255,255,255,0.06)',
         background: 'var(--panel)',
-        fontSize: 13,
       }}
     >
-      <span style={{ color: 'var(--accent)', letterSpacing: '.2em', fontWeight: 600 }}>
-        MNEMO://ADMIN
-      </span>
-      <Link href="/" style={{ color: 'var(--muted)', textDecoration: 'none' }}>
-        Home
+      <Link
+        href="/"
+        style={{
+          color: 'var(--accent)',
+          fontWeight: 700,
+          fontSize: 14,
+          textDecoration: 'none',
+          letterSpacing: '.1em',
+        }}
+      >
+        TheBrain
       </Link>
-      <Link href="/ask" style={{ color: 'var(--muted)', textDecoration: 'none' }}>
-        Ask
-      </Link>
-      <Link href="/memories" style={{ color: 'var(--muted)', textDecoration: 'none' }}>
-        Memories
-      </Link>
-      <Link href="/ops" style={{ color: 'var(--muted)', textDecoration: 'none' }}>
-        Ops
-      </Link>
-      {user && (
+      <span style={{ flex: 1 }} />
+      <Link href="/ask" style={linkStyle('/ask')}>Ask</Link>
+      <Link href="/memories" style={linkStyle('/memories')}>Memories</Link>
+      <Link href="/ops" style={linkStyle('/ops')}>Ops</Link>
+      {token && (
         <button
-          onClick={logout}
+          onClick={handleLogout}
           style={{
-            marginLeft: 'auto',
             background: 'none',
-            border: '1px solid rgba(133,149,163,0.4)',
+            border: '1px solid rgba(255,255,255,0.12)',
             color: 'var(--muted)',
+            cursor: 'pointer',
+            fontSize: 13,
             padding: '4px 12px',
             borderRadius: 4,
-            cursor: 'pointer',
-            fontSize: 12,
           }}
         >
           Logout

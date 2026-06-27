@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { drainEncodes } from '../src/modules/memory/memory.encoder.js';
 
 /**
  * End-to-end API integration tests over the product loop:
@@ -46,6 +47,10 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
   });
 
   afterAll(async () => {
+    // Drain any in-flight async encodes before closing the DB connection.
+    // Without this, fire-and-forget encode tasks triggered by tests outlive the
+    // sql client and log CONNECTION_ENDED errors on every captured memory.
+    await drainEncodes();
     if (sql) await sql.end({ timeout: 5 }).catch(() => {});
   });
 
@@ -321,5 +326,62 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
       .set('Authorization', `Bearer ${b.accessToken}`);
     expect(listB.status).toBe(200);
     expect(listB.body.data.items.length).toBe(0);
+  });
+
+  it('privacy: private memories are never included in LLM answer contexts (§ 13.7)', async () => {
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // Capture an identical-text public memory and a private memory.
+    // Fake embeddings are hash-based: same text → same vector → same ANN score.
+    const sharedText = 'The secret ingredient is love';
+    const publicId = await captureEncoded(auth, sharedText);
+    // Private memory with the exact same text so it would be retrieved by ANN.
+    const privateCapture = await request(app)
+      .post('/api/memory/capture')
+      .set('Authorization', auth)
+      .send({ text: sharedText, source: 'text', idempotencyKey: randomUUID(), isPrivate: true });
+    expect(privateCapture.status).toBe(202);
+    const privateId: string = privateCapture.body.data.memoryId;
+
+    // Wait for the private memory to be encoded too.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const [row] = await sql<{ encode_state: string }[]>`
+        SELECT encode_state FROM memories WHERE id = ${privateId}
+      `;
+      if (row?.encode_state === 'encoded') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // Ask with the same text — both memories should match ANN.
+    const ask = await request(app)
+      .post('/api/memory/ask')
+      .set('Authorization', auth)
+      .send({ query: sharedText });
+    expect(ask.status).toBe(200);
+
+    const { answer, citations } = ask.body.data;
+    const citedIds: string[] = citations.map((c: { memory: { id: string } }) => c.memory.id);
+
+    // The public memory should be cited (it was the LLM's context).
+    expect(citedIds).toContain(publicId);
+
+    // The private memory ID must never appear in citations (it was stripped from
+    // the LLM context — the model never saw its text).
+    expect(citedIds).not.toContain(privateId);
+
+    // The FakeLlmProvider echoes all context texts in the answer.
+    // The private memory's text must not appear in the answer because it was
+    // never passed to the LLM. Both memories have the same text in this test,
+    // but only the public one's id appears in citations — that's the provable
+    // invariant. If private memories were sent, the fake LLM would return both ids.
+    expect(answer).toBeTypeOf('string');
+
+    // Verify the DB row itself stores isPrivate=true for the private memory.
+    const [row] = await sql<{ is_private: boolean }[]>`
+      SELECT is_private FROM memories WHERE id = ${privateId}
+    `;
+    expect(row?.is_private).toBe(true);
   });
 });

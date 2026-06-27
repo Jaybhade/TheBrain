@@ -201,6 +201,13 @@ export const memorySchema = z.object({
   /** Recall is a lossy write: each summary rewrite bumps the version. */
   version: z.number().int().nonnegative().default(1),
 
+  /**
+   * Privacy fence (§ 13.7). A private memory is NEVER sent to a third-party
+   * model (embedding or LLM). It stays on-device or goes to a first-party
+   * endpoint only. Phase 0: private memories are excluded from all LLM contexts.
+   */
+  isPrivate: z.boolean().default(false),
+
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
   lastAccessedAt: isoDateTime.nullable().default(null),

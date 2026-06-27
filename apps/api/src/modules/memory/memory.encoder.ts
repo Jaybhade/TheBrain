@@ -17,6 +17,21 @@ import { memoryRepository } from './memory.repository.js';
  * can be retried; the function signature stays the same.
  */
 
+/**
+ * Tracks every in-flight encode promise so tests can drain them before tearing
+ * down the DB connection. Entries are removed when the promise settles.
+ */
+const inFlight = new Set<Promise<void>>();
+
+/**
+ * Await all in-flight encodes. Call this in test teardown before closing the
+ * DB connection to prevent CONNECTION_ENDED errors from async encode tasks that
+ * were triggered by the test but haven't finished yet.
+ */
+export async function drainEncodes(): Promise<void> {
+  await Promise.allSettled([...inFlight]);
+}
+
 /** The shallow stub encoder: advance state and set a placeholder summary. */
 async function runEncode(memoryId: string): Promise<void> {
   // pending → encoding (we're now working on it).
@@ -47,8 +62,10 @@ async function runEncode(memoryId: string): Promise<void> {
  */
 export function enqueueEncode(memoryId: string): void {
   queueMicrotask(() => {
-    runEncode(memoryId).catch((error) => {
+    const p = runEncode(memoryId).catch((error) => {
       logger.error({ err: error, memoryId }, 'encode failed');
     });
+    inFlight.add(p);
+    p.finally(() => inFlight.delete(p));
   });
 }

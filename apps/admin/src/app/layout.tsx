@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
-import { Shell } from '../components/shell';
+import { Shell } from '@/components/shell';
 
 export const metadata: Metadata = {
   title: 'TheBrain — Admin',
