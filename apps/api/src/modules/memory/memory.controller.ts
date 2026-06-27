@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
-import { enqueueEncode } from './memory.encoder.js';
+import { enqueueEncode, enqueueVoiceEncode } from './memory.encoder.js';
 import { memoryService } from './memory.service.js';
 
 function userId(req: Request): string {
@@ -32,5 +33,25 @@ export const memoryController = {
   async ask(req: Request, res: Response) {
     const result = await memoryService.ask(userId(req), req.body);
     return ok(res, result);
+  },
+
+  /**
+   * POST /memories/capture-voice
+   * Accepts a multipart/form-data upload with an `audio` file field and an
+   * optional `idempotencyKey` text field. ACKs immediately (202); STT + embed
+   * runs asynchronously. Retries with the same key are idempotent.
+   */
+  async captureVoice(req: Request, res: Response) {
+    if (!req.file) throw ApiError.badRequest('No audio file uploaded');
+    const idempotencyKey =
+      (req.body.idempotencyKey as string | undefined) ?? randomUUID();
+    const { enqueue, ...result } = await memoryService.captureVoice(
+      userId(req),
+      req.file.path,
+      idempotencyKey,
+    );
+    ok(res, result, 202);
+    if (enqueue) enqueueVoiceEncode(result.memoryId, req.file.path);
+    return;
   },
 };

@@ -1,5 +1,6 @@
 import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider } from './embedding/index.js';
+import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 
 /**
@@ -65,6 +66,60 @@ export function enqueueEncode(memoryId: string): void {
     const p = runEncode(memoryId).catch((error) => {
       logger.error({ err: error, memoryId }, 'encode failed');
     });
+    inFlight.add(p);
+    p.finally(() => inFlight.delete(p));
+  });
+}
+
+/**
+ * Voice encode pipeline (#6): transcribe the uploaded audio, update the memory
+ * text, then run the same embed + markEncoded flow as text capture.
+ *
+ * Runs entirely off the request path (fire-and-forget via enqueueVoiceEncode).
+ * If STT fails the row is left in `encoding` so a future retry can pick it up.
+ */
+async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void> {
+  // pending → encoding (we're now working on it).
+  await memoryRepository.updateEncodeState(memoryId, 'encoding');
+
+  // #6: transcribe the audio. The provider is real when GROQ_API_KEY is set,
+  // else a deterministic local fake so dev/CI/tests run offline.
+  const transcriber = getTranscriptionProvider();
+  const transcript = await transcriber.transcribe(audioPath);
+  await memoryRepository.updateText(memoryId, transcript);
+
+  // Re-fetch to get the updated text (same pattern as runEncode).
+  const memory = await memoryRepository.findById(memoryId);
+  if (!memory) return; // tombstoned before encode completed.
+
+  // Embed the transcript and persist the vector.
+  const provider = getEmbeddingProvider();
+  const [vector] = await provider.embed([transcript]);
+  if (vector) {
+    await memoryRepository.setEmbedding(memoryId, vector);
+  }
+
+  // encoding → encoded (done).
+  await memoryRepository.markEncoded(memoryId, transcript);
+}
+
+/**
+ * Hand a freshly uploaded audio memory off to the voice encoder. Fire-and-forget:
+ * this MUST NOT be awaited on the request path — the ACK has already been sent.
+ * On STT error the row stays in `encoding` (not `failed`) so a retry can pick it
+ * up without losing the durable capture.
+ */
+export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
+  queueMicrotask(() => {
+    const p = runVoiceEncode(memoryId, audioPath).catch((error) => {
+      logger.error({ err: error, memoryId, audioPath }, 'voice encode failed');
+      // Intentionally NOT marking encodeState as failed — leave it as 'encoding'
+      // so a retry job (pg-boss / Temporal) can pick it up when the real queue
+      // replaces this in-process stub.
+    });
+    // Register in the SAME in-flight set as text encodes so test teardown's
+    // drainEncodes() awaits the voice pipeline too — otherwise the STT path
+    // races the DB close and reintroduces the CONNECTION_ENDED noise (#45).
     inFlight.add(p);
     p.finally(() => inFlight.delete(p));
   });
