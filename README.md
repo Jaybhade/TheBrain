@@ -72,7 +72,11 @@ pnpm --filter @thebrain/mobile dev   # Expo dev server
 ## Running with Docker
 
 A single command brings up the whole local stack in containers: the backing services
-(Postgres + pgvector, Redis, NATS JetStream, MinIO object storage) plus the app images.
+(Postgres + pgvector, Redis, NATS JetStream) plus the app images.
+
+> **Storage is text-only for now (#46).** Voice capture still records and transcribes
+> audio, but the audio blob is never persisted — it's read by speech-to-text, written
+> as the transcript `text`, then discarded. There is no object-storage service.
 
 ```bash
 cp .env.example .env   # connection strings + placeholder secrets for the stack
@@ -82,7 +86,7 @@ cp .env.example .env   # connection strings + placeholder secrets for the stack
 (fastest inner loop, hot reload):
 
 ```bash
-pnpm infra:up   # postgres, redis, nats, minio (detached, each with a healthcheck)
+pnpm infra:up   # postgres, redis, nats (detached, each with a healthcheck)
 pnpm dev        # api + admin from source, pointed at the containers via apps/api/.env
 
 pnpm infra:logs # tail service logs
@@ -104,7 +108,6 @@ profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds t
 | --- | --- |
 | API | http://localhost:4000/api/health |
 | Admin | http://localhost:3000 |
-| MinIO console | http://localhost:9001 |
 | NATS monitoring | http://localhost:8222 |
 
 > **Mobile (Expo) is intentionally excluded** from the containerised stack — it runs via
@@ -116,7 +119,7 @@ profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds t
 ### Encryption at rest
 - **Managed Postgres (Neon):** AES-256 encryption at rest is on by default — no action needed.
 - **Local dev (Docker):** data is stored unencrypted on the host volume. This is acceptable for development; never run local dev with real personal data.
-- **Object storage (MinIO/S3):** enable server-side encryption in the bucket policy for production. The `rawRef` column stores the S3 key; the object is the source of truth for audio.
+- **Audio (voice capture):** text-only storage for now (#46) — uploaded audio is transcribed then discarded, never persisted. The `rawRef` column is reserved (always null) for when object storage returns.
 
 ### Secrets management
 Never commit a real secret. `.env` is gitignored. `.env.example` holds only placeholder values — copy it and fill in real secrets locally:

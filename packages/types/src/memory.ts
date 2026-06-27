@@ -187,7 +187,12 @@ export const memorySchema = z.object({
   tags: z.array(z.string()).default([]),
   links: z.array(memoryLinkSchema).default([]),
 
-  /** Object-storage (MinIO/S3) key for the verbatim audio/original, if any. */
+  /**
+   * Reserved object-storage key for the verbatim audio/original. UNUSED while
+   * object storage is off (#46): voice captures transcribe then discard the
+   * audio, so this is always null. Kept as a reversible seam for when blob
+   * storage returns — do not repurpose.
+   */
   rawRef: z.string().nullable().default(null),
 
   /** Soft expiry — when the memory becomes eligible for forgetting. */

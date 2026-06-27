@@ -47,7 +47,6 @@ export const memoryController = {
       (req.body.idempotencyKey as string | undefined) ?? randomUUID();
     const { enqueue, ...result } = await memoryService.captureVoice(
       userId(req),
-      req.file.path,
       idempotencyKey,
     );
     ok(res, result, 202);

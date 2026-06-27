@@ -15,7 +15,6 @@ type StatsData = {
   memoriesByTier: Record<string, number>;
 };
 
-const MINIO_URL = process.env.NEXT_PUBLIC_MINIO_URL ?? 'http://localhost:9001';
 const NATS_URL = process.env.NEXT_PUBLIC_NATS_URL ?? 'http://localhost:8222';
 
 const SERVICE_META: Record<string, { label: string; description: string; dashboardUrl: string }> = {
@@ -33,11 +32,6 @@ const SERVICE_META: Record<string, { label: string; description: string; dashboa
     label: 'NATS',
     description: 'Async messaging backbone for encode pipeline jobs.',
     dashboardUrl: NATS_URL,
-  },
-  minio: {
-    label: 'MinIO',
-    description: 'Object storage for raw audio and binary attachments.',
-    dashboardUrl: MINIO_URL,
   },
 };
 
@@ -97,7 +91,7 @@ export default function OpsPage() {
 
   if (!token) return null;
 
-  const serviceOrder = ['postgres', 'redis', 'nats', 'minio'];
+  const serviceOrder = ['postgres', 'redis', 'nats'];
 
   return (
     <main style={{ maxWidth: 960, margin: '0 auto', padding: '48px 24px' }}>

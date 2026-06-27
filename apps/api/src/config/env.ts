@@ -37,7 +37,9 @@ const envSchema = z.object({
   GROQ_API_KEY: z.string().optional(),
   // Force a specific provider; otherwise the factory infers from GROQ_API_KEY.
   TRANSCRIPTION_PROVIDER: z.enum(['groq', 'fake']).optional(),
-  // Directory for uploaded audio files (created on startup if absent).
+  // Transient scratch dir for the multipart upload only (created on startup if
+  // absent). The audio is read by STT then deleted — nothing is persisted to
+  // object storage (text-only storage, #46).
   UPLOAD_DIR: z.string().default('/tmp/thebrain-uploads'),
 });
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { drainEncodes } from '../src/modules/memory/memory.encoder.js';
@@ -223,6 +224,61 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     for (let i = 0; i < 1024; i++) {
       expect(Math.abs(vector[i]! - expected![i]!)).toBeLessThan(1e-5);
     }
+  });
+
+  it('voice capture: transcribes, stores transcript as text, rawRef null, temp file discarded', async () => {
+    const { writeFile, mkdtemp, access } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join, basename } = await import('node:path');
+
+    const { accessToken } = await registerAndLogin();
+    const auth = `Bearer ${accessToken}`;
+
+    // Write a tiny temp audio file outside UPLOAD_DIR; supertest attaches it and
+    // multer copies it into UPLOAD_DIR. The fake transcriber echoes the multer
+    // temp filename, so we assert on a stable prefix, not the exact name.
+    const dir = await mkdtemp(join(tmpdir(), 'tbrain-voice-test-'));
+    const srcPath = join(dir, 'note.webm');
+    await writeFile(srcPath, Buffer.from('fake audio bytes'));
+
+    const capture = await request(app)
+      .post('/api/memory/capture-voice')
+      .set('Authorization', auth)
+      .field('idempotencyKey', randomUUID())
+      .attach('audio', srcPath);
+    expect(capture.status).toBe(202);
+    expect(capture.body.ok).toBe(true);
+    const memoryId: string = capture.body.data.memoryId;
+    expect(memoryId).toBeTypeOf('string');
+
+    // Poll until the async voice encoder finishes.
+    const deadline = Date.now() + 5000;
+    let encodeState: string | undefined;
+    while (Date.now() < deadline) {
+      const [row] = await sql<{ encode_state: string }[]>`
+        SELECT encode_state FROM memories WHERE id = ${memoryId}
+      `;
+      encodeState = row?.encode_state;
+      if (encodeState === 'encoded') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(encodeState).toBe('encoded');
+
+    // The transcript landed as `text`, and rawRef is null (no blob persisted).
+    const [row] = await sql<{ text: string; raw_ref: string | null }[]>`
+      SELECT text, raw_ref FROM memories WHERE id = ${memoryId}
+    `;
+    expect(row?.text).toMatch(/^\[fake transcript of /);
+    expect(row?.raw_ref).toBeNull();
+
+    // The temp upload file has been discarded. The fake transcript embeds the
+    // multer temp filename — derive the UPLOAD_DIR path and assert it's gone.
+    const uploadName = row!.text.replace('[fake transcript of ', '').replace(']', '');
+    const { env } = await import('../src/config/env.js');
+    const uploadPath = join(env.UPLOAD_DIR, basename(uploadName));
+    await expect(access(uploadPath)).rejects.toThrow();
+
+    await rm(dir, { recursive: true, force: true });
   });
 
   /** Capture a memory and poll until the async encoder marks it `encoded`. */

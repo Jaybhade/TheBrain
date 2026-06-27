@@ -16,7 +16,7 @@
     "clean": "turbo run clean && rm -rf node_modules",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md}\"",
-    "infra:up": "docker compose up -d postgres redis nats minio",
+    "infra:up": "docker compose up -d postgres redis nats",
     "infra:down": "docker compose down",
     "infra:logs": "docker compose logs -f",
     "stack:up": "docker compose --profile apps up -d --build"

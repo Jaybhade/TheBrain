@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
@@ -72,35 +73,60 @@ export function enqueueEncode(memoryId: string): void {
 }
 
 /**
+ * Best-effort delete of the transient upload file. Text-only storage (#46): we
+ * never persist the audio blob, so once STT has read it the file must go —
+ * even on the failure path. ENOENT (already gone) is ignored; any other error
+ * is logged, never thrown, so cleanup can't break the encode flow.
+ */
+async function discardAudio(audioPath: string, memoryId: string): Promise<void> {
+  try {
+    await rm(audioPath, { force: true });
+  } catch (error) {
+    logger.warn({ err: error, memoryId, audioPath }, 'failed to discard temp audio');
+  }
+}
+
+/**
  * Voice encode pipeline (#6): transcribe the uploaded audio, update the memory
  * text, then run the same embed + markEncoded flow as text capture.
+ *
+ * Text-only storage (#46): the audio blob is NEVER persisted. The transient
+ * upload is read by STT and then deleted in a `finally` — so it is cleaned up
+ * even when STT fails. `rawRef` stays null (reserved for when object storage
+ * returns).
  *
  * Runs entirely off the request path (fire-and-forget via enqueueVoiceEncode).
  * If STT fails the row is left in `encoding` so a future retry can pick it up.
  */
 async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void> {
-  // pending → encoding (we're now working on it).
-  await memoryRepository.updateEncodeState(memoryId, 'encoding');
+  try {
+    // pending → encoding (we're now working on it).
+    await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
-  // #6: transcribe the audio. The provider is real when GROQ_API_KEY is set,
-  // else a deterministic local fake so dev/CI/tests run offline.
-  const transcriber = getTranscriptionProvider();
-  const transcript = await transcriber.transcribe(audioPath);
-  await memoryRepository.updateText(memoryId, transcript);
+    // #6: transcribe the audio. The provider is real when GROQ_API_KEY is set,
+    // else a deterministic local fake so dev/CI/tests run offline.
+    const transcriber = getTranscriptionProvider();
+    const transcript = await transcriber.transcribe(audioPath);
+    await memoryRepository.updateText(memoryId, transcript);
 
-  // Re-fetch to get the updated text (same pattern as runEncode).
-  const memory = await memoryRepository.findById(memoryId);
-  if (!memory) return; // tombstoned before encode completed.
+    // Re-fetch to get the updated text (same pattern as runEncode).
+    const memory = await memoryRepository.findById(memoryId);
+    if (!memory) return; // tombstoned before encode completed.
 
-  // Embed the transcript and persist the vector.
-  const provider = getEmbeddingProvider();
-  const [vector] = await provider.embed([transcript]);
-  if (vector) {
-    await memoryRepository.setEmbedding(memoryId, vector);
+    // Embed the transcript and persist the vector.
+    const provider = getEmbeddingProvider();
+    const [vector] = await provider.embed([transcript]);
+    if (vector) {
+      await memoryRepository.setEmbedding(memoryId, vector);
+    }
+
+    // encoding → encoded (done).
+    await memoryRepository.markEncoded(memoryId, transcript);
+  } finally {
+    // Discard the temp audio whether STT succeeded or threw — we keep only the
+    // transcript, never the blob.
+    await discardAudio(audioPath, memoryId);
   }
-
-  // encoding → encoded (done).
-  await memoryRepository.markEncoded(memoryId, transcript);
 }
 
 /**

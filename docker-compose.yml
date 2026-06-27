@@ -1,6 +1,6 @@
 # TheBrain — local containerised stack.
 #
-#   pnpm infra:up    backing services only (postgres, redis, nats, minio) — run `pnpm dev` against them
+#   pnpm infra:up    backing services only (postgres, redis, nats) — run `pnpm dev` against them
 #   pnpm stack:up    everything: backing services + the api & admin app images
 #
 # Backing services are the default profile, so `docker compose up` starts them on their own.
@@ -66,27 +66,6 @@ services:
       retries: 5
       start_period: 5s
 
-  minio:
-    image: minio/minio
-    restart: unless-stopped
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-thebrain}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-thebrain-secret}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - minio-data:/data
-    networks:
-      - thebrain
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
   api:
     profiles: ["apps"]
     build:
@@ -105,10 +84,6 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-thebrain}:${POSTGRES_PASSWORD:-thebrain}@postgres:5432/${POSTGRES_DB:-thebrain}
       REDIS_URL: redis://redis:6379
       NATS_URL: nats://nats:4222
-      S3_ENDPOINT: http://minio:9000
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-thebrain}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-thebrain-secret}
-      S3_BUCKET: ${S3_BUCKET:-thebrain}
     ports:
       - "4000:4000"
     networks:
@@ -119,8 +94,6 @@ services:
       redis:
         condition: service_healthy
       nats:
-        condition: service_healthy
-      minio:
         condition: service_healthy
 
   admin:
@@ -144,7 +117,6 @@ volumes:
   postgres-data:
   redis-data:
   nats-data:
-  minio-data:
 
 networks:
   thebrain:
