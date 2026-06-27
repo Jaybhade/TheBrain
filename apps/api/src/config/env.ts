@@ -29,8 +29,11 @@ const envSchema = z.object({
   // Recall LLM (#5). Optional: with no key set, the Recall agent falls back to
   // a deterministic local FakeLlmProvider so dev/CI/tests run offline.
   ANTHROPIC_API_KEY: z.string().optional(),
+  // OpenAI chat/SLM model for recall (#48). Used when the OpenAI LLM provider is
+  // active; defaults to gpt-4o-mini in the factory when unset.
+  OPENAI_LLM_MODEL: z.string().optional(),
   // Force a specific provider; otherwise the factory infers from the key.
-  LLM_PROVIDER: z.enum(['claude', 'fake']).optional(),
+  LLM_PROVIDER: z.enum(['claude', 'openai', 'fake']).optional(),
 
   // Voice capture / STT (#6). All optional: with no key set, the encoder falls
   // back to a deterministic FakeTranscriptionProvider so dev/CI/tests run offline.

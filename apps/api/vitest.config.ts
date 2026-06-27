@@ -23,6 +23,13 @@ export default defineConfig({
     env: {
       NODE_ENV: 'test',
       ...(testDatabaseUrl ? { DATABASE_URL: testDatabaseUrl } : {}),
+      // Tests must be hermetic + offline regardless of the developer's local
+      // .env: pin every AI provider to its deterministic fake so a real
+      // EMBEDDING_PROVIDER=openai / API key never makes the suite hit the
+      // network or break the fake-embedding determinism assertions.
+      EMBEDDING_PROVIDER: 'fake',
+      LLM_PROVIDER: 'fake',
+      TRANSCRIPTION_PROVIDER: 'fake',
     },
   },
 });

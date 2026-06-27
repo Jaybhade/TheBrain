@@ -1,0 +1,127 @@
+import type { LlmProvider } from './provider.js';
+
+const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+
+/**
+ * Grounding system prompt shared with the Claude provider: answer ONLY from the
+ * supplied memories, say you don't know if they don't contain the answer, and
+ * return strict JSON `{answer, usedIds}` so we recover exactly which contexts
+ * were used. usedIds is intersected with the provided ids by the parser so a
+ * hallucinated id can never become a citation (§ 13.5).
+ */
+const SYSTEM_PROMPT =
+  'You are a personal-memory recall assistant. Answer the user question using ONLY ' +
+  'the provided memories. Each memory is tagged with an id. If the memories do not ' +
+  'contain the answer, say you do not know — never invent facts. Cite the ids of the ' +
+  'memories you actually used. Respond with STRICT JSON only, no prose outside it, of ' +
+  'the form {"answer": string, "usedIds": string[]}. usedIds MUST be a subset of the ' +
+  'provided memory ids.';
+
+/**
+ * Parse a model's text response into `{answer, usedIds}` and intersect usedIds
+ * with the provided context ids — a pure, network-free function so the citation
+ * invariant (§ 13.5) is unit-testable. A hallucinated id can never survive the
+ * intersection. When the JSON can't be parsed, fall back to the raw text as the
+ * answer and treat every provided id as cited (the answer was grounded in them
+ * by construction).
+ */
+export function parseRecallResponse(
+  text: string,
+  query: string,
+  providedIds: string[],
+): { answer: string; usedIds: string[] } {
+  const provided = new Set(providedIds);
+  const parsed = tryParse(text);
+  if (parsed) {
+    const usedIds = parsed.usedIds.filter((id) => provided.has(id));
+    return { answer: parsed.answer, usedIds };
+  }
+  return {
+    answer: text.trim() || `I don't have a memory about "${query}".`,
+    usedIds: [...provided],
+  };
+}
+
+function tryParse(text: string): { answer: string; usedIds: string[] } | null {
+  // Tolerate a fenced code block or surrounding prose by extracting the JSON object.
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    const obj = JSON.parse(text.slice(start, end + 1)) as {
+      answer?: unknown;
+      usedIds?: unknown;
+    };
+    if (typeof obj.answer !== 'string') return null;
+    const usedIds = Array.isArray(obj.usedIds)
+      ? obj.usedIds.filter((x): x is string => typeof x === 'string')
+      : [];
+    return { answer: obj.answer, usedIds };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Real Recall answerer backed by the OpenAI Chat Completions API (#48). Uses a
+ * fast SLM (gpt-4o-mini by default) via global `fetch` — no SDK dependency. Key
+ * from `env.OPENAI_API_KEY`. Selected by the factory when LLM_PROVIDER=openai or
+ * inferred from the key; absent → fake fallback.
+ *
+ * The system prompt forces grounding (identical to the Claude provider) and we
+ * request JSON output via `response_format`. usedIds is intersected with the
+ * provided ids so a hallucinated id can never become a citation (§ 13.5).
+ */
+export class OpenAiLlmProvider implements LlmProvider {
+  private readonly apiKey: string;
+  private readonly model: string;
+
+  constructor(apiKey: string, model = 'gpt-4o-mini') {
+    this.apiKey = apiKey;
+    this.model = model;
+  }
+
+  async answer(
+    query: string,
+    contexts: { id: string; text: string }[],
+  ): Promise<{ answer: string; usedIds: string[] }> {
+    if (contexts.length === 0) {
+      return { answer: `I don't have a memory about "${query}".`, usedIds: [] };
+    }
+
+    const memoryBlock = contexts.map((c) => `[id: ${c.id}]\n${c.text}`).join('\n\n');
+    const userContent = `Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI recall failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const text = (json.choices?.[0]?.message?.content ?? '').trim();
+
+    return parseRecallResponse(
+      text,
+      query,
+      contexts.map((c) => c.id),
+    );
+  }
+}

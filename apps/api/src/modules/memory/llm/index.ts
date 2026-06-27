@@ -3,19 +3,26 @@ import { logger } from '../../../shared/logger.js';
 import type { LlmProvider } from './provider.js';
 import { FakeLlmProvider } from './fake.provider.js';
 import { ClaudeProvider } from './claude.provider.js';
+import { OpenAiLlmProvider } from './openai.provider.js';
 
 export type { LlmProvider } from './provider.js';
 export { FakeLlmProvider } from './fake.provider.js';
 export { ClaudeProvider } from './claude.provider.js';
+export { OpenAiLlmProvider, parseRecallResponse } from './openai.provider.js';
+
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
 /**
- * Select the active Recall LLM provider from env (#5):
+ * Select the active Recall LLM provider from env (#5, #48):
  *   - LLM_PROVIDER=fake          → always the deterministic local fake.
  *   - LLM_PROVIDER=claude        → Claude (errors if the key is missing → fake).
- *   - unset → infer: ANTHROPIC_API_KEY present → Claude, else fake.
+ *   - LLM_PROVIDER=openai        → OpenAI (errors if the key is missing → fake).
+ *   - unset → infer in order: ANTHROPIC_API_KEY → claude, else OPENAI_API_KEY →
+ *     openai, else fake.
  *
- * The real path is selected whenever a key exists; with NO key it gracefully
- * falls back to the fake so dev/CI/tests run offline. Built once and logged.
+ * A real path is selected whenever the matching key exists; with NO key it
+ * gracefully falls back to the fake so dev/CI/tests run offline. Built once and
+ * logged (provider + model — never the key).
  */
 function buildProvider(): LlmProvider {
   const explicit = env.LLM_PROVIDER;
@@ -25,12 +32,24 @@ function buildProvider(): LlmProvider {
     return new FakeLlmProvider();
   }
 
+  // Claude: explicit, or inferred when no provider is forced and its key is set.
   if (explicit === 'claude' || (!explicit && env.ANTHROPIC_API_KEY)) {
     if (env.ANTHROPIC_API_KEY) {
-      logger.info({ provider: 'claude' }, 'recall LLM provider selected');
+      const model = 'claude-haiku-4-5';
+      logger.info({ provider: 'claude', model }, 'recall LLM provider selected');
       return new ClaudeProvider(env.ANTHROPIC_API_KEY);
     }
     logger.warn('LLM_PROVIDER=claude but ANTHROPIC_API_KEY is unset — falling back to fake');
+  }
+
+  // OpenAI: explicit, or inferred when no provider is forced and its key is set.
+  if (explicit === 'openai' || (!explicit && env.OPENAI_API_KEY)) {
+    if (env.OPENAI_API_KEY) {
+      const model = env.OPENAI_LLM_MODEL ?? DEFAULT_OPENAI_MODEL;
+      logger.info({ provider: 'openai', model }, 'recall LLM provider selected');
+      return new OpenAiLlmProvider(env.OPENAI_API_KEY, model);
+    }
+    logger.warn('LLM_PROVIDER=openai but OPENAI_API_KEY is unset — falling back to fake');
   }
 
   logger.info({ provider: 'fake' }, 'recall LLM provider selected (no API key set)');
