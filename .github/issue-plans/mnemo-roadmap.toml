@@ -765,6 +765,46 @@ Make in-flight encodes drainable so tests can await them before teardown:
 - [ ] Tests stay green locally and in CI.
 '''
 
+[[issues]]
+key = "drop-object-storage"
+title = "Drop object storage for now — text-only (remove MinIO, persist transcript not audio)"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: S", "scope: infra", "module: platform", "type: chore"]
+blocked_by = []
+body = '''
+**Goal:** Simplify to text-only storage. We keep voice *input* (record →
+transcribe), but store only the resulting transcript — the audio is never
+persisted, and the object-storage service (MinIO/S3) is removed for now.
+
+**Why now:** Object storage is unused weight while we prove the loop. Voice still
+works end to end (#6) — STT runs on the uploaded audio, we keep the text, and
+drop the blob. "For now" = reversible: leave the `rawRef` field reserved (always
+null) so re-introducing R2/S3 later is a small add, not a re-design.
+
+## How to do it
+1. **docker-compose.yml**: remove the `minio` service (+ its volume, healthcheck,
+   any `depends_on: minio`). Drop MinIO from `pnpm infra:up`/`stack:up` if listed.
+2. **Env**: remove `S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_BUCKET` from
+   `apps/api/src/config/env.ts`, the root + `apps/api/.env.example`, and
+   `turbo.json` globalEnv. Keep `UPLOAD_DIR` ONLY as a transient scratch dir for
+   the multer upload (or switch to the OS temp dir).
+3. **Voice capture** (`memory.*`): after STT produces the transcript, write the
+   text (`updateText`) and **delete the temp audio file** — do not move it to
+   durable storage. Set `rawRef = null` (no object key). The `/capture-voice`
+   route + multer stay; only the persistence of the blob goes away.
+4. **Memory object**: keep the `rawRef` column/field (nullable, reserved) but
+   document that it's unused while object storage is off. No migration needed.
+5. **Admin ops console (#32)**: remove the MinIO health/status card.
+6. **README**: drop MinIO from the Docker section + endpoints table; note audio
+   is transcribed then discarded (text-only storage for now).
+
+## Acceptance criteria
+- [ ] `pnpm infra:up` no longer starts MinIO; nothing references S3_* env.
+- [ ] Voice capture still works: upload → transcript stored as text, temp audio deleted, `rawRef` null.
+- [ ] Admin ops console no longer shows a MinIO card; README reflects text-only.
+- [ ] `pnpm type-check` / `lint` / `build` / `test` green; CI passes.
+'''
+
 # ═══════════════════════════════ PHASE 1 ═══════════════════════════════════
 
 [[issues]]

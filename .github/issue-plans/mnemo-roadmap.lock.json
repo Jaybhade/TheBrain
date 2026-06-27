@@ -143,5 +143,10 @@
     "number": 40,
     "url": "https://github.com/Jaybhade/TheBrain/issues/40",
     "title": "Drain in-flight async encodes at test teardown (CONNECTION_ENDED noise)"
+  },
+  "drop-object-storage": {
+    "number": 46,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/46",
+    "title": "Drop object storage for now \u2014 text-only (remove MinIO, persist transcript not audio)"
   }
 }
