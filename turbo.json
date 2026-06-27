@@ -12,7 +12,10 @@
     "EMBEDDING_PROVIDER",
     "EMBEDDING_DIM",
     "ANTHROPIC_API_KEY",
-    "LLM_PROVIDER"
+    "LLM_PROVIDER",
+    "GROQ_API_KEY",
+    "TRANSCRIPTION_PROVIDER",
+    "UPLOAD_DIR"
   ],
   "tasks": {
     "build": {

@@ -1,4 +1,4 @@
-import type { ApiResponse, AuthResult, LoginRequest, Memory, Paginated } from '@thebrain/types';
+import type { ApiResponse, AskRequest, AskResponse, AuthResult, LoginRequest, Memory, Paginated } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -30,5 +30,23 @@ export const api = {
   },
   listMemories(token: string, limit = 20) {
     return request<Paginated<Memory>>(`/memory?limit=${limit}`, undefined, token);
+  },
+  getAdminStats(token: string) {
+    return request<{
+      userCount: number;
+      memoryCount: number;
+      memoriesByTier: Record<string, number>;
+    }>('/admin/stats', undefined, token);
+  },
+  getAdminHealth(token: string) {
+    return request<{
+      services: Record<string, { status: string }>;
+    }>('/admin/health', undefined, token);
+  },
+  ask(input: AskRequest, token: string) {
+    return request<AskResponse>('/memory/ask', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }, token);
   },
 };

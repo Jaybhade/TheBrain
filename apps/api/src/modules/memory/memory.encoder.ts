@@ -18,6 +18,21 @@ import { memoryRepository } from './memory.repository.js';
  * can be retried; the function signature stays the same.
  */
 
+/**
+ * Tracks every in-flight encode promise so tests can drain them before tearing
+ * down the DB connection. Entries are removed when the promise settles.
+ */
+const inFlight = new Set<Promise<void>>();
+
+/**
+ * Await all in-flight encodes. Call this in test teardown before closing the
+ * DB connection to prevent CONNECTION_ENDED errors from async encode tasks that
+ * were triggered by the test but haven't finished yet.
+ */
+export async function drainEncodes(): Promise<void> {
+  await Promise.allSettled([...inFlight]);
+}
+
 /** The shallow stub encoder: advance state and set a placeholder summary. */
 async function runEncode(memoryId: string): Promise<void> {
   // pending → encoding (we're now working on it).
@@ -48,9 +63,11 @@ async function runEncode(memoryId: string): Promise<void> {
  */
 export function enqueueEncode(memoryId: string): void {
   queueMicrotask(() => {
-    runEncode(memoryId).catch((error) => {
+    const p = runEncode(memoryId).catch((error) => {
       logger.error({ err: error, memoryId }, 'encode failed');
     });
+    inFlight.add(p);
+    p.finally(() => inFlight.delete(p));
   });
 }
 
@@ -94,11 +111,16 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
  */
 export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
   queueMicrotask(() => {
-    runVoiceEncode(memoryId, audioPath).catch((error) => {
+    const p = runVoiceEncode(memoryId, audioPath).catch((error) => {
       logger.error({ err: error, memoryId, audioPath }, 'voice encode failed');
       // Intentionally NOT marking encodeState as failed — leave it as 'encoding'
       // so a retry job (pg-boss / Temporal) can pick it up when the real queue
       // replaces this in-process stub.
     });
+    // Register in the SAME in-flight set as text encodes so test teardown's
+    // drainEncodes() awaits the voice pipeline too — otherwise the STT path
+    // races the DB close and reintroduces the CONNECTION_ENDED noise (#45).
+    inFlight.add(p);
+    p.finally(() => inFlight.delete(p));
   });
 }

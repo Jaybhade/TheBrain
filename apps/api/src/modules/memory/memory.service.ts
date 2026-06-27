@@ -108,6 +108,7 @@ export const memoryService = {
       // A default per-type payload so downstream stages have a stable shape.
       typeAttrs: defaultTypeAttrs(type),
       version: 1,
+      isPrivate: input.isPrivate ?? false,
       createdAt: capturedAt,
       updatedAt: now,
       lastAccessedAt: null,
@@ -175,6 +176,9 @@ export const memoryService = {
       provenance: { origin: { source: 'voice', at: now }, history: [] },
       typeAttrs: { participants: [] },
       version: 1,
+      // Voice captures default to non-private; privacy fence (#43) applies the
+      // same as text capture once the transcript lands.
+      isPrivate: false,
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,
@@ -230,19 +234,24 @@ export const memoryService = {
       };
     }
 
-    // Ground the answer in the close retrieved memories only.
+    // Privacy fence (§ 13.7): private memories are NEVER sent to a third-party
+    // model. Strip them from the LLM context before the call. They may still
+    // surface as citations if they were retrieved (the user can see their own
+    // memories), but the model never sees their text.
+    const publicHits = hits.filter((h) => !h.memory.isPrivate);
+
+    // Ground the answer in the public (non-private) retrieved memories only.
     const llm = getLlmProvider();
     const { answer, usedIds } = await llm.answer(
       input.query,
-      hits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
+      publicHits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
     );
 
-    // Cite the memories the answer was grounded in. Prefer the LLM's reported
-    // usedIds (intersected with retrieved hits); if it reported none, fall back
-    // to all retrieved hits — they were the answer's only source material.
+    // Cite only the public memories the answer was grounded in. Prefer the
+    // LLM's reported usedIds; fall back to all public hits if it reported none.
     const usedSet = new Set(usedIds);
-    const cited = hits.filter((h) => usedSet.has(h.memory.id));
-    const citationHits = cited.length > 0 ? cited : hits;
+    const cited = publicHits.filter((h) => usedSet.has(h.memory.id));
+    const citationHits = cited.length > 0 ? cited : publicHits;
 
     return {
       answer,
