@@ -1,8 +1,24 @@
-import type { ApiResponse, CaptureRequest, CaptureResponse } from '@thebrain/types';
+import type {
+  ApiResponse,
+  AuthResult,
+  CaptureRequest,
+  CaptureResponse,
+  LoginRequest,
+} from '@thebrain/types';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
-async function request<T>(path: string, init?: RequestInit, token?: string): Promise<T> {
+/**
+ * The auth context injects the current access token here so every call can
+ * attach a bearer header without threading the token through call sites.
+ */
+let getToken: () => string | null = () => null;
+export function setTokenProvider(provider: () => string | null): void {
+  getToken = provider;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
     headers: {
@@ -16,13 +32,56 @@ async function request<T>(path: string, init?: RequestInit, token?: string): Pro
   return body.data;
 }
 
+/** A recorded clip ready to upload as multipart/form-data. */
+export interface VoiceClip {
+  uri: string;
+  /** e.g. `audio/m4a`; defaults applied at the call site. */
+  mimeType?: string;
+  /** Filename the server sees; the extension should match the codec. */
+  name?: string;
+}
+
 export const api = {
-  /** CAPTURE — the one job the mobile app exists for. */
-  capture(input: CaptureRequest, token: string) {
-    return request<CaptureResponse>(
-      '/memory/capture',
-      { method: 'POST', body: JSON.stringify(input) },
-      token,
-    );
+  /** Email + password → access/refresh tokens. */
+  login(input: LoginRequest) {
+    return request<AuthResult>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  /** CAPTURE (text) — the JSON path. ACK'd 202, processed async. */
+  capture(input: CaptureRequest) {
+    return request<CaptureResponse>('/memory/capture', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  /**
+   * CAPTURE (voice) — multipart upload of the recorded clip under the `audio`
+   * field. The server runs STT + encode asynchronously and ACKs 202. We send
+   * the idempotencyKey as a text field so retries never double-write.
+   */
+  async captureVoice(clip: VoiceClip, idempotencyKey: string): Promise<CaptureResponse> {
+    const token = getToken();
+    const form = new FormData();
+    // React Native's FormData accepts this { uri, name, type } shape for files.
+    form.append('audio', {
+      uri: clip.uri,
+      name: clip.name ?? 'capture.m4a',
+      type: clip.mimeType ?? 'audio/m4a',
+    } as unknown as Blob);
+    form.append('idempotencyKey', idempotencyKey);
+
+    const res = await fetch(`${BASE_URL}/memory/capture-voice`, {
+      method: 'POST',
+      // Do NOT set Content-Type — RN sets the multipart boundary for us.
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    });
+    const body = (await res.json()) as ApiResponse<CaptureResponse>;
+    if (!body.ok) throw new Error(body.error.message);
+    return body.data;
   },
 };

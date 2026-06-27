@@ -1,17 +1,47 @@
-import { Stack } from 'expo-router';
+import { useEffect } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { AuthProvider, useAuth } from '../src/auth/AuthContext';
+import { theme } from '../src/theme';
+
+/**
+ * Routes between the two screens based on auth: logged-in users land on the
+ * capture screen, everyone else on login. We never show nav chrome.
+ */
+function AuthGate() {
+  const { ready, isAuthenticated } = useAuth();
+  const segments = useSegments();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!ready) return;
+    const onLogin = segments[0] === 'login';
+    if (!isAuthenticated && !onLogin) {
+      router.replace('/login');
+    } else if (isAuthenticated && onLogin) {
+      router.replace('/');
+    }
+  }, [ready, isAuthenticated, segments, router]);
+
+  return (
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: theme.colors.bg },
+        animation: 'fade',
+      }}
+    />
+  );
+}
 
 export default function RootLayout() {
   return (
-    <>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.bg }}>
       <StatusBar style="light" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: '#080b0f' },
-          headerTintColor: '#e9f0f6',
-          contentStyle: { backgroundColor: '#080b0f' },
-        }}
-      />
-    </>
+      <AuthProvider>
+        <AuthGate />
+      </AuthProvider>
+    </GestureHandlerRootView>
   );
 }

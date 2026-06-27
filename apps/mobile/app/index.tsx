@@ -1,58 +1,405 @@
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Stack } from 'expo-router';
-import type { CaptureSource } from '@thebrain/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  Gesture,
+  GestureDetector,
+} from 'react-native-gesture-handler';
+import Animated, {
+  Easing,
+  cancelAnimation,
+  interpolate,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
+import * as Haptics from 'expo-haptics';
+import type { CaptureRequest } from '@thebrain/types';
+import { api } from '../src/lib/api';
+import { randomUUID } from '../src/capture/uuid';
+import { theme } from '../src/theme';
+
+/** How far up the user must drag the mic to reveal the text composer. */
+const SLIDE_THRESHOLD = -90;
+
+type Phase = 'idle' | 'recording' | 'sending' | 'ack' | 'error';
 
 export default function CaptureScreen() {
-  const [thought, setThought] = useState('');
-  const source: CaptureSource = 'text';
+  // ── animation drivers (UI thread) ──────────────────────────────────────
+  const dragY = useSharedValue(0); // live vertical drag offset
+  const pulse = useSharedValue(0); // 0→1 listening pulse while recording
+  const ackScale = useSharedValue(0); // ACK badge pop
+  const textMode = useSharedValue(0); // 0 mic ⇄ 1 text composer
+
+  // ── plain react state for content / status ─────────────────────────────
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [toast, setToast] = useState<string | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recordingRef = useRef(false);
+
+  // Flash a transient toast (errors / ACK copy) without blocking the UI.
+  const flash = useCallback((msg: string, ms = 1600) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), ms);
+  }, []);
+
+  const showAck = useCallback(() => {
+    setPhase('ack');
+    ackScale.value = withSequence(
+      withSpring(1, { damping: 9, stiffness: 180 }),
+      withTiming(0, { duration: 320, easing: Easing.in(Easing.quad) }),
+    );
+    setTimeout(() => setPhase('idle'), 900);
+  }, [ackScale]);
+
+  // ── recording lifecycle ────────────────────────────────────────────────
+  const startRecording = useCallback(async () => {
+    if (recordingRef.current) return;
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        flash('Microphone access denied');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      recordingRef.current = true;
+      setPhase('recording');
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      // listening pulse
+      pulse.value = withRepeat(
+        withTiming(1, { duration: 850, easing: Easing.inOut(Easing.ease) }),
+        -1,
+        true,
+      );
+    } catch {
+      recordingRef.current = false;
+      setPhase('idle');
+      flash('Could not start recording');
+    }
+  }, [recorder, flash, pulse]);
+
+  const stopAndUpload = useCallback(async () => {
+    if (!recordingRef.current) return;
+    recordingRef.current = false;
+    cancelAnimation(pulse);
+    pulse.value = withTiming(0, { duration: 200 });
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      await recorder.stop();
+      const uri = recorder.uri;
+      if (!uri) {
+        setPhase('idle');
+        flash('Nothing recorded');
+        return;
+      }
+      setPhase('sending');
+      // ACK the instant the 202 returns — never block on processing.
+      await api.captureVoice({ uri, mimeType: 'audio/m4a', name: 'capture.m4a' }, randomUUID());
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showAck();
+    } catch {
+      setPhase('error');
+      flash('Upload failed — try again');
+      setTimeout(() => setPhase('idle'), 400);
+    }
+  }, [recorder, pulse, flash, showAck]);
+
+  // Clean up any in-flight pulse animation on unmount.
+  useEffect(() => () => cancelAnimation(pulse), [pulse]);
+
+  // ── text capture ────────────────────────────────────────────────────────
+  const openComposer = useCallback(() => {
+    setComposing(true);
+    textMode.value = withSpring(1, { damping: 18, stiffness: 160 });
+  }, [textMode]);
+
+  const closeComposer = useCallback(() => {
+    textMode.value = withSpring(0, { damping: 18, stiffness: 160 });
+    dragY.value = withSpring(0);
+    setComposing(false);
+  }, [textMode, dragY]);
+
+  const sendText = useCallback(async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft('');
+    closeComposer();
+    setPhase('sending');
+    const body: CaptureRequest = {
+      text,
+      source: 'text',
+      idempotencyKey: randomUUID(),
+      isPrivate: false,
+    };
+    try {
+      await api.capture(body);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showAck();
+    } catch {
+      setPhase('error');
+      flash('Send failed — try again');
+      setTimeout(() => setPhase('idle'), 400);
+    }
+  }, [draft, closeComposer, showAck, flash]);
+
+  // ── gestures ────────────────────────────────────────────────────────────
+  // Hold the mic → record; release → stop + upload.
+  const hold = Gesture.LongPress()
+    .minDuration(180)
+    .maxDistance(10_000) // don't cancel if the finger drifts a little
+    .onStart(() => {
+      runOnJS(startRecording)();
+    })
+    .onEnd(() => {
+      runOnJS(stopAndUpload)();
+    });
+
+  // Slide the mic up → reveal the text composer.
+  const slide = Gesture.Pan()
+    .activeOffsetY(-12)
+    .failOffsetY(12)
+    .onUpdate((e) => {
+      // Only track upward movement; clamp so it can't be dragged off-screen.
+      dragY.value = Math.max(e.translationY, -160);
+    })
+    .onEnd((e) => {
+      if (e.translationY <= SLIDE_THRESHOLD) {
+        dragY.value = withSpring(-160, { damping: 20, stiffness: 200 });
+        runOnJS(openComposer)();
+      } else {
+        dragY.value = withSpring(0, { damping: 18, stiffness: 200 });
+      }
+    });
+
+  // A long-press records; a deliberate upward drag reveals text. Exclusive so
+  // the two never fight — whichever recognizes first wins.
+  const gesture = Gesture.Exclusive(slide, hold);
+
+  // ── animated styles ──────────────────────────────────────────────────────
+  const micStyle = useAnimatedStyle(() => {
+    const recording = pulse.value;
+    const scale = 1 + recording * 0.12;
+    return {
+      transform: [{ translateY: dragY.value }, { scale }],
+      // Fade the mic out as the composer takes over.
+      opacity: interpolate(textMode.value, [0, 1], [1, 0]),
+    };
+  });
+
+  const ringStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(pulse.value, [0, 1], [0.15, 0.45]),
+    transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 1.6]) }],
+  }));
+
+  const ackStyle = useAnimatedStyle(() => ({
+    opacity: ackScale.value,
+    transform: [{ scale: interpolate(ackScale.value, [0, 1], [0.6, 1]) }],
+  }));
+
+  const composerStyle = useAnimatedStyle(() => ({
+    opacity: textMode.value,
+    transform: [{ translateY: interpolate(textMode.value, [0, 1], [40, 0]) }],
+  }));
+
+  const hintStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(textMode.value, [0, 1], [1, 0]),
+  }));
+
+  const recording = phase === 'recording';
 
   return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ title: 'TheBrain' }} />
-      <Text style={styles.eyebrow}>MNEMO://CAPTURE</Text>
-      <Text style={styles.title}>Drop a thought</Text>
-      <Text style={styles.sub}>
-        Say it or type it. Acknowledged instantly; encoded, tiered and linked afterwards.
-      </Text>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {/* The mic — the whole reason this screen exists. */}
+      <View style={styles.center} pointerEvents={composing ? 'none' : 'auto'}>
+        <View style={styles.micWrap}>
+          <Animated.View style={[styles.ring, ringStyle]} pointerEvents="none" />
+          <GestureDetector gesture={gesture}>
+            <Animated.View
+              style={[styles.mic, recording && styles.micActive, micStyle]}
+              accessibilityRole="button"
+              accessibilityLabel="Hold to record, slide up to type"
+            >
+              <View style={styles.micGlyph} />
+              <View style={styles.micStem} />
+            </Animated.View>
+          </GestureDetector>
+        </View>
 
-      <TextInput
-        style={styles.input}
-        placeholder="What's on your mind?"
-        placeholderTextColor="#5f6e7b"
-        value={thought}
-        onChangeText={setThought}
-        multiline
-      />
+        <Animated.Text style={[styles.hint, hintStyle]}>
+          {recording ? 'listening…' : 'hold to talk · slide up to type'}
+        </Animated.Text>
+      </View>
 
-      <Pressable
-        style={[styles.button, !thought.trim() && styles.buttonDisabled]}
-        disabled={!thought.trim()}
-        onPress={() => setThought('')}
+      {/* ACK badge — pops the instant the 202 lands. */}
+      <Animated.View style={[styles.ack, ackStyle]} pointerEvents="none">
+        <Text style={styles.ackText}>caught it</Text>
+      </Animated.View>
+
+      {phase === 'sending' ? (
+        <View style={styles.sending} pointerEvents="none">
+          <ActivityIndicator color={theme.colors.inkMuted} />
+        </View>
+      ) : null}
+
+      {/* Text composer — slides up over the mic. */}
+      <Animated.View
+        style={[styles.composer, composerStyle]}
+        pointerEvents={composing ? 'auto' : 'none'}
       >
-        <Text style={styles.buttonText}>Capture ({source})</Text>
-      </Pressable>
-    </View>
+        <TextInput
+          style={styles.input}
+          placeholder="type a thought…"
+          placeholderTextColor={theme.colors.inkMuted}
+          value={draft}
+          onChangeText={setDraft}
+          multiline
+          autoFocus={composing}
+        />
+        <View style={styles.composerRow}>
+          <Pressable accessibilityRole="button" onPress={closeComposer} hitSlop={12}>
+            <Text style={styles.cancel}>cancel</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.send, !draft.trim() && styles.sendDisabled]}
+            disabled={!draft.trim()}
+            onPress={sendText}
+          >
+            <Text style={styles.sendText}>send</Text>
+          </Pressable>
+        </View>
+      </Animated.View>
+
+      {toast ? (
+        <View style={styles.toast} pointerEvents="none">
+          <Text style={styles.toastText}>{toast}</Text>
+        </View>
+      ) : null}
+    </KeyboardAvoidingView>
   );
 }
 
+const MIC = 116;
+
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#080b0f', padding: 24, gap: 12 },
-  eyebrow: { color: '#ff6a3d', letterSpacing: 3, fontSize: 11, marginTop: 24 },
-  title: { color: '#e9f0f6', fontSize: 34, fontWeight: '800' },
-  sub: { color: '#8595a3', fontSize: 15, marginBottom: 12 },
-  input: {
-    backgroundColor: '#10171f',
-    borderColor: 'rgba(180,210,235,0.16)',
+  container: { flex: 1, backgroundColor: theme.colors.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.xl },
+  micWrap: { alignItems: 'center', justifyContent: 'center', width: MIC * 2, height: MIC * 2 },
+  ring: {
+    position: 'absolute',
+    width: MIC,
+    height: MIC,
+    borderRadius: MIC / 2,
+    backgroundColor: theme.colors.accent,
+  },
+  mic: {
+    width: MIC,
+    height: MIC,
+    borderRadius: MIC / 2,
+    backgroundColor: theme.colors.surface,
     borderWidth: 1,
-    borderRadius: 12,
-    color: '#e9f0f6',
-    padding: 16,
-    minHeight: 120,
-    fontSize: 16,
+    borderColor: theme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  micActive: { borderColor: theme.colors.accent },
+  // A minimalist mic glyph drawn from two views (no icon font needed).
+  micGlyph: {
+    width: 26,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: theme.colors.ink,
+  },
+  micStem: {
+    width: 24,
+    height: 10,
+    borderBottomLeftRadius: 12,
+    borderBottomRightRadius: 12,
+    borderColor: theme.colors.ink,
+    borderWidth: 3,
+    borderTopWidth: 0,
+    marginTop: 6,
+  },
+  hint: {
+    color: theme.colors.inkMuted,
+    fontSize: 14,
+    letterSpacing: 0.4,
+  },
+  ack: {
+    position: 'absolute',
+    alignSelf: 'center',
+    top: '42%',
+    backgroundColor: theme.colors.ink,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: theme.spacing.sm,
+    borderRadius: theme.radius.pill,
+  },
+  ackText: { color: theme.colors.onAccent, fontWeight: '700', fontSize: 15 },
+  sending: { position: 'absolute', bottom: 72, alignSelf: 'center' },
+  composer: {
+    position: 'absolute',
+    left: theme.spacing.lg,
+    right: theme.spacing.lg,
+    bottom: theme.spacing.xl,
+    gap: theme.spacing.sm,
+  },
+  input: {
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    color: theme.colors.ink,
+    padding: theme.spacing.md,
+    minHeight: 96,
+    fontSize: 17,
     textAlignVertical: 'top',
   },
-  button: { backgroundColor: '#ff6a3d', borderRadius: 12, padding: 16, alignItems: 'center' },
-  buttonDisabled: { opacity: 0.4 },
-  buttonText: { color: '#080b0f', fontWeight: '700', fontSize: 16 },
+  composerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  cancel: { color: theme.colors.inkMuted, fontSize: 15 },
+  send: {
+    backgroundColor: theme.colors.ink,
+    borderRadius: theme.radius.pill,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: theme.spacing.sm,
+  },
+  sendDisabled: { opacity: 0.35 },
+  sendText: { color: theme.colors.onAccent, fontWeight: '700', fontSize: 15 },
+  toast: {
+    position: 'absolute',
+    bottom: 40,
+    alignSelf: 'center',
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+    borderRadius: theme.radius.pill,
+  },
+  toastText: { color: theme.colors.ink, fontSize: 14 },
 });
