@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
-import { enqueueEncode, enqueueVoiceEncode } from './memory.encoder.js';
+import { enqueueEncode, enqueueVoiceEncode } from './encode-queue.js';
 import { memoryService } from './memory.service.js';
 
 function userId(req: Request): string {

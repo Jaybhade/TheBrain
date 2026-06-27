@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { drainEncodes } from '../src/modules/memory/memory.encoder.js';
 
 /**
  * End-to-end API integration tests over the product loop:
@@ -48,10 +47,13 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
   });
 
   afterAll(async () => {
-    // Drain any in-flight async encodes before closing the DB connection.
-    // Without this, fire-and-forget encode tasks triggered by tests outlive the
-    // sql client and log CONNECTION_ENDED errors on every captured memory.
-    await drainEncodes();
+    // Encode durability now lives in pg-boss (#49): the worker runs in the
+    // global-setup process and is stopped in global teardown. This suite still
+    // constructs a producer-side pg-boss instance via the controller's
+    // `enqueueEncode`, so stop it (and close the DB client) to leave no open
+    // handles — replaces the old `drainEncodes()` teardown.
+    const { stopEncodeQueue } = await import('../src/modules/memory/encode-queue.js');
+    await stopEncodeQueue();
     if (sql) await sql.end({ timeout: 5 }).catch(() => {});
   });
 
@@ -167,7 +169,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(captureMs).toBeLessThan(400);
 
     // Poll list until the async encoder advances state to 'encoded'.
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10000;
     let encodeState: string | undefined;
     let item: { encodeState?: string; summary?: string | null } | undefined;
     while (Date.now() < deadline) {
@@ -195,7 +197,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     const memoryId: string = capture.body.data.memoryId;
 
     // Poll until the async encoder finishes (it embeds before marking encoded).
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10000;
     let encodeState: string | undefined;
     while (Date.now() < deadline) {
       const list = await request(app).get('/api/memory').set('Authorization', auth);
@@ -252,7 +254,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(memoryId).toBeTypeOf('string');
 
     // Poll until the async voice encoder finishes.
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10000;
     let encodeState: string | undefined;
     while (Date.now() < deadline) {
       const [row] = await sql<{ encode_state: string }[]>`
@@ -290,7 +292,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(capture.status).toBe(202);
     const memoryId: string = capture.body.data.memoryId;
 
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       const [row] = await sql<{ encode_state: string }[]>`
         SELECT encode_state FROM memories WHERE id = ${memoryId}
@@ -401,7 +403,7 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     const privateId: string = privateCapture.body.data.memoryId;
 
     // Wait for the private memory to be encoded too.
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       const [row] = await sql<{ encode_state: string }[]>`
         SELECT encode_state FROM memories WHERE id = ${privateId}

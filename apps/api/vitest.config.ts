@@ -20,6 +20,12 @@ export default defineConfig({
     globalSetup: ['./test/global-setup.ts'],
     // Run files serially to avoid cross-file TRUNCATE races on the shared DB.
     fileParallelism: false,
+    // The durable encode worker (#49) runs in the global-setup process and
+    // drains via pg-boss polling, so the "poll until encoded" loops can take a
+    // few poll cycles. Give tests headroom over their internal 10s deadlines so
+    // a slow poll doesn't trip the per-test timeout first.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     env: {
       NODE_ENV: 'test',
       ...(testDatabaseUrl ? { DATABASE_URL: testDatabaseUrl } : {}),
