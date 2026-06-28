@@ -2,6 +2,7 @@ import { count, sql as drizzleSql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
 import { logger } from '../../shared/logger.js';
+import { getAckLatencyStats } from '../memory/ack-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 
 /** A single service's health as surfaced by `/admin/health`. */
@@ -61,7 +62,10 @@ export const adminService = {
     for (const { tier, tierCount } of tierRows) {
       memoriesByTier[tier] = tierCount;
     }
-    return { userCount, memoryCount, memoriesByTier };
+    // Capture ACK latency (#73) — the Phase 0 exit gate requires p95 < 400ms to
+    // be measured, not asserted. Process-local recent-sample summary.
+    const captureAckLatency = getAckLatencyStats();
+    return { userCount, memoryCount, memoriesByTier, captureAckLatency };
   },
 
   /**
