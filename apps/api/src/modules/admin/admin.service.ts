@@ -1,6 +1,51 @@
 import { count, sql as drizzleSql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
+import { logger } from '../../shared/logger.js';
+import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
+
+/** A single service's health as surfaced by `/admin/health`. */
+type ServiceStatus = { status: string };
+
+/** Per-probe ceiling: a hung backing service must not hang the health request. */
+const PROBE_TIMEOUT_MS = 2000;
+
+/**
+ * Race a health probe against a timer (#57). Pure + exported so the timeout
+ * behaviour is unit-testable with no DB. Resolves to:
+ *   - `{ status: 'ok' }`            when the probe resolves before `ms`,
+ *   - `{ status: 'error: timeout' }` when the timer wins,
+ *   - `{ status: 'error: <message>' }` when the probe throws.
+ * `label` names the probe (e.g. `postgres`) for log diagnostics on failure.
+ */
+export async function withTimeout<T>(
+  probe: () => Promise<T>,
+  ms: number,
+  label: string,
+): Promise<ServiceStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ServiceStatus>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn({ probe: label, ms }, 'health probe timed out');
+      resolve({ status: 'error: timeout' });
+    }, ms);
+  });
+  const run = (async (): Promise<ServiceStatus> => {
+    try {
+      await probe();
+      return { status: 'ok' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn({ err: error, probe: label }, 'health probe failed');
+      return { status: `error: ${message}` };
+    }
+  })();
+  try {
+    return await Promise.race([run, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export const adminService = {
   async getStats() {
@@ -19,17 +64,36 @@ export const adminService = {
     return { userCount, memoryCount, memoriesByTier };
   },
 
+  /**
+   * Service health for the ops console (#57). Two real probes run concurrently
+   * under a 2s timeout each so the endpoint stays fast even when a backing
+   * service hangs:
+   *   - `postgres`: `SELECT 1` proves the primary store is reachable.
+   *   - `queue`: `getQueue()` proves the durable pg-boss queue is started AND
+   *     its Postgres connection is live (pg-boss is the queue — there is no
+   *     separate broker). pg-boss v12 has no `getQueueSize`; `getQueue(name)`
+   *     is the lightweight equivalent (reads the queue row in the pgboss schema).
+   * `redis`/`nats` are `reserved`: not adopted this phase, so we report a
+   * neutral status rather than a misleading `ok` or an alarming `error`.
+   */
   async getHealth() {
-    let dbOk = false;
-    try {
-      await db.execute(drizzleSql`SELECT 1`);
-      dbOk = true;
-    } catch { /* intentional */ }
+    const [postgres, queue] = await Promise.all([
+      withTimeout(() => db.execute(drizzleSql`SELECT 1`), PROBE_TIMEOUT_MS, 'postgres'),
+      withTimeout(
+        async () => {
+          const boss = await getBoss();
+          return boss.getQueue(ENCODE_QUEUE);
+        },
+        PROBE_TIMEOUT_MS,
+        'queue',
+      ),
+    ]);
     return {
       services: {
-        postgres: { status: dbOk ? 'ok' : 'error' },
-        redis:    { status: 'unconfigured' },
-        nats:     { status: 'unconfigured' },
+        postgres,
+        queue,
+        redis: { status: 'reserved' },
+        nats: { status: 'reserved' },
       },
     };
   },
