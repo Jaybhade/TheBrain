@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { toUserMessage } from '@/lib/errors';
 
 export default function LoginPage() {
   const { token, initializing, login } = useAuth();
@@ -27,7 +28,8 @@ export default function LoginPage() {
       await login(email, password);
       router.replace('/ask');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      // Friendly + leak-free: keeps "Invalid credentials" but blocks JSON/stacks.
+      setError(toUserMessage(err));
     } finally {
       setLoading(false);
     }

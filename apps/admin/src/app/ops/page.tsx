@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { statusBadge } from '@/lib/health';
+import { ErrorBanner } from '@/components/error-banner';
+import { toUserMessage } from '@/lib/errors';
 
 type HealthData = {
   services: Record<string, { status: string }>;
@@ -60,6 +62,8 @@ export default function OpsPage() {
   const [stats, setStats] = useState<StatsData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // Bumped by the error banner's "Try again" to re-run the load effect.
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (initializing) return;
@@ -84,9 +88,8 @@ export default function OpsPage() {
           setStats(statsData);
         }
       } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load ops data');
-        }
+        // Never leak raw JSON / a stack trace — always a friendly message.
+        if (!cancelled) setError(toUserMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -94,7 +97,9 @@ export default function OpsPage() {
 
     void fetchData();
     return () => { cancelled = true; };
-  }, [token, initializing, router]);
+  }, [token, initializing, router, reloadKey]);
+
+  const retry = useCallback(() => setReloadKey(k => k + 1), []);
 
   if (initializing || !token) return null;
 
@@ -120,17 +125,8 @@ export default function OpsPage() {
       </p>
 
       {error && (
-        <div
-          style={{
-            background: 'rgba(255,77,77,0.1)',
-            border: '1px solid rgba(255,77,77,0.4)',
-            borderRadius: 6,
-            padding: '12px 16px',
-            color: '#ff4d4d',
-            marginBottom: 32,
-          }}
-        >
-          {error}
+        <div style={{ marginBottom: 32 }}>
+          <ErrorBanner message={error} onRetry={retry} />
         </div>
       )}
 

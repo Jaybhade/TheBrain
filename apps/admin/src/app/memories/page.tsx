@@ -14,6 +14,10 @@ import {
   type MemoryFilters,
 } from '@/lib/memory-filters';
 import { MEMORY_TYPES, TIERS, type Memory, type MemoryType, type Tier } from '@thebrain/types';
+import { ErrorBanner } from '@/components/error-banner';
+import { EmptyState } from '@/components/empty-state';
+import { SkeletonRows } from '@/components/skeleton';
+import { toUserMessage } from '@/lib/errors';
 
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -58,6 +62,8 @@ export default function MemoriesPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  // Bumped by the error banner's "Try again" to force the load effect to re-run.
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Filter state (#56). `searchInput` is the raw text box; `filters.q` is the
   // debounced value that actually drives fetches, so typing doesn't fire a
@@ -123,11 +129,12 @@ export default function MemoriesPage() {
     ])
       .then(([firstPage, count]) => {
         if (cancelled) return;
+        setError(''); // clear any prior error on a successful (re)load
         setPage(appendPage(initialPageState<Memory>(), firstPage));
         if (count !== null) setTotal(count);
       })
       .catch(err => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load memories');
+        if (!cancelled) setError(toUserMessage(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -135,9 +142,9 @@ export default function MemoriesPage() {
     return () => { cancelled = true; };
     // `total` is intentionally omitted: it's read inside but only to skip a
     // redundant stats fetch, and including it would refetch the list on count
-    // arrival.
+    // arrival. `reloadKey` forces a manual retry after an error.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, initializing, router, filters]);
+  }, [token, initializing, router, filters, reloadKey]);
 
   // Fetch + append the next page WITH the active filters. Guarded so overlapping
   // scroll events and a null cursor (end of list) never trigger a duplicate fetch.
@@ -149,7 +156,7 @@ export default function MemoriesPage() {
     const params = buildFilterParams(filtersRef.current);
     api.listMemories(token, { limit: PAGE_SIZE, cursor: current.cursor, ...params })
       .then(next => setPage(prev => appendPage(prev, next)))
-      .catch(err => setError(err instanceof Error ? err.message : 'Failed to load more memories'))
+      .catch(err => setError(toUserMessage(err)))
       .finally(() => {
         loadingMoreRef.current = false;
         setLoadingMore(false);
@@ -173,6 +180,14 @@ export default function MemoriesPage() {
     if (key === 'q') setSearchInput('');
     setFilter(key, '');
   }, [setFilter]);
+
+  // Retry after a load error: reset to the first page and re-run the load effect.
+  const retry = useCallback(() => {
+    setError('');
+    setPage(initialPageState<Memory>());
+    setLoading(true);
+    setReloadKey(k => k + 1);
+  }, []);
 
   if (initializing || !token) return null;
 
@@ -304,18 +319,29 @@ export default function MemoriesPage() {
         </div>
       )}
 
-      {loading && (
-        <p style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
-      )}
+      {loading && <SkeletonRows count={8} />}
 
       {error && (
-        <p style={{ color: 'var(--accent)', fontSize: 14 }}>{error}</p>
+        <div style={{ marginBottom: 16 }}>
+          <ErrorBanner message={error} onRetry={retry} />
+        </div>
       )}
 
       {!loading && !error && memories.length === 0 && (
-        <p style={{ color: 'var(--muted)', fontSize: 14 }}>
-          {filtersActive ? emptyStateMessage(filters) : 'No memories found.'}
-        </p>
+        filtersActive ? (
+          <EmptyState
+            icon="🔍"
+            title="No memories match your filters"
+            description={emptyStateMessage(filters)}
+          />
+        ) : (
+          <EmptyState
+            icon="🧠"
+            title="No memories yet"
+            description="Capture your first one from the mobile app or API."
+            action={{ label: 'Read the docs', href: 'https://github.com/Jaybhade/TheBrain#readme' }}
+          />
+        )
       )}
 
       {!loading && memories.length > 0 && (
