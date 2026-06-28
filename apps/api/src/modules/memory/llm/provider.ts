@@ -9,13 +9,21 @@
  * reports which of the PROVIDED context ids it used; the caller maps those back
  * to real retrieved memories. A provider can never invent a memory id.
  */
+import type { ConversationTurn } from '@thebrain/types';
+
 export interface LlmProvider {
   /**
    * Answer `query` using ONLY the supplied `contexts` (retrieved memories).
    * Returns the prose answer plus the ids of the contexts it actually used.
+   *
+   * `history` (#55), when non-empty, is prior conversation turns prepended as
+   * CONTEXT ONLY so follow-up questions resolve — it never grounds the answer
+   * and never produces a citation. Grounding + citations remain strictly the
+   * provided `contexts` (§ 13.5).
    */
   answer(
     query: string,
     contexts: { id: string; text: string }[],
+    history?: ConversationTurn[],
   ): Promise<{ answer: string; usedIds: string[] }>;
 }

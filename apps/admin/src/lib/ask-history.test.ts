@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AskResponse } from '@thebrain/types';
 import {
   appendHistory,
+  historyToTurns,
   makeEntry,
   ASK_HISTORY_CAP,
   type AskHistoryEntry,
@@ -81,5 +82,40 @@ describe('makeEntry', () => {
   it('handles zero citations', () => {
     const e = makeEntry('q', response('a', 0), 'id-2', 99);
     expect(e.citationCount).toBe(0);
+  });
+});
+
+describe('historyToTurns (#55)', () => {
+  // Criterion 3: N entries → 2N turns, user-then-assistant, in chronological order.
+  it('maps each entry to a user turn then an assistant turn', () => {
+    const turns = historyToTurns([entry('a'), entry('b')]);
+    expect(turns).toEqual([
+      { role: 'user', content: 'q-a' },
+      { role: 'assistant', content: 'a-a' },
+      { role: 'user', content: 'q-b' },
+      { role: 'assistant', content: 'a-b' },
+    ]);
+  });
+
+  it('produces exactly 2N turns', () => {
+    const entries = Array.from({ length: 4 }, (_, i) => entry(`e${i}`));
+    expect(historyToTurns(entries)).toHaveLength(8);
+  });
+
+  it('respects maxEntries, keeping the most recent entries', () => {
+    const entries = Array.from({ length: 8 }, (_, i) => entry(`e${i}`));
+    const turns = historyToTurns(entries, 2);
+    expect(turns).toHaveLength(4);
+    // Most recent two entries (e6, e7) in order.
+    expect(turns.map((t) => t.content)).toEqual(['q-e6', 'a-e6', 'q-e7', 'a-e7']);
+  });
+
+  it('returns [] for no entries', () => {
+    expect(historyToTurns([])).toEqual([]);
+  });
+
+  it('uses a default of 5 entries', () => {
+    const entries = Array.from({ length: 7 }, (_, i) => entry(`e${i}`));
+    expect(historyToTurns(entries)).toHaveLength(10); // last 5 entries → 10 turns
   });
 });

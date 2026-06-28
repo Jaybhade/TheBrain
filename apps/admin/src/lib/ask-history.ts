@@ -1,4 +1,4 @@
-import type { AskResponse } from '@thebrain/types';
+import type { AskResponse, ConversationTurn } from '@thebrain/types';
 
 /**
  * Pure helpers for the in-session ask history (#54). The React provider owns the
@@ -50,4 +50,22 @@ export function makeEntry(
     citationCount: response.citations.length,
     timestamp,
   };
+}
+
+/**
+ * Multi-turn ask (#55): convert recent session history into LLM conversation
+ * turns to send with the next follow-up. Each entry becomes TWO turns — the
+ * user's question then the assistant's answer — in chronological order. Only the
+ * last `maxEntries` entries are sent; the server trims again to its own budget.
+ * Pure so it stays unit-testable without a DOM.
+ */
+export function historyToTurns(
+  entries: AskHistoryEntry[],
+  maxEntries = 5,
+): ConversationTurn[] {
+  const recent = maxEntries >= 0 ? entries.slice(Math.max(0, entries.length - maxEntries)) : [];
+  return recent.flatMap((e): ConversationTurn[] => [
+    { role: 'user', content: e.question },
+    { role: 'assistant', content: e.answer },
+  ]);
 }

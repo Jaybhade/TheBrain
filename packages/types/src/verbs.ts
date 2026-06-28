@@ -61,9 +61,29 @@ export const registerTokenRequestSchema = z.object({
 export type RegisterTokenRequest = z.infer<typeof registerTokenRequestSchema>;
 
 /* ── ASK — query the past, with citations to your own memories ───────────── */
+
+/**
+ * One turn of prior conversation, sent so Recall can answer follow-ups in
+ * context (#55). `role` is the speaker; `content` is the text. The server only
+ * uses the last few turns and trims to a token budget — this is context for the
+ * LLM, never a source of citations (those still come ONLY from retrieved
+ * memories, § 13.5).
+ */
+export const conversationTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().min(1).max(4000),
+});
+export type ConversationTurn = z.infer<typeof conversationTurnSchema>;
+
 export const askRequestSchema = z.object({
   query: z.string().min(1),
   limit: z.coerce.number().int().min(1).max(50).default(8),
+  /**
+   * Optional multi-turn context (#55). The server trims to the last N turns
+   * within a token budget; the `.max(50)` here is just an abuse guard. Optional
+   * so existing callers that omit it are unaffected.
+   */
+  conversationHistory: z.array(conversationTurnSchema).max(50).optional(),
 });
 export type AskRequest = z.infer<typeof askRequestSchema>;
 

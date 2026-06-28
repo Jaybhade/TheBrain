@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useAskHistory } from '@/lib/ask-history-context';
 import { api } from '@/lib/api';
-import type { AskHistoryEntry } from '@/lib/ask-history';
+import { historyToTurns, type AskHistoryEntry } from '@/lib/ask-history';
 import { ErrorBanner } from '@/components/error-banner';
 import { EmptyState } from '@/components/empty-state';
 import { Skeleton } from '@/components/skeleton';
@@ -94,7 +94,10 @@ export default function AskPage() {
       setNoResults(false);
       setLoading(true);
       try {
-        const data = await api.ask({ query: question, limit: 8 }, token);
+        // Multi-turn ask (#55): send the recent session history as context so
+        // follow-ups resolve. The server trims again to its own token budget.
+        const conversationHistory = historyToTurns(history);
+        const data = await api.ask({ query: question, limit: 8, conversationHistory }, token);
         addEntry(question, data);
         setNoResults(data.citations.length === 0);
         // Clear the input and return focus so the user can ask a follow-up.
@@ -107,7 +110,7 @@ export default function AskPage() {
         setLoading(false);
       }
     },
-    [token, addEntry],
+    [token, addEntry, history],
   );
 
   function handleSubmit(e: React.FormEvent) {
