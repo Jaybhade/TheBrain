@@ -7,6 +7,109 @@ the right moment. This is the Turborepo monorepo that implements the architectur
 > Four verbs — **capture · remember · inform · ask** — over one memory substrate.
 > Every memory carries a recomputed **heat** score that decides its storage tier and recall rank.
 
+## Architecture
+
+Two clients talk to one Express **modular monolith**. Writes are acknowledged fast and the
+heavy work (embed + classify) is handed to a **durable pg-boss queue** backed by Postgres,
+so a capture never blocks on a model call. All AI dependencies sit behind **provider
+interfaces** that fall back to deterministic fakes when no key is set — dev, CI, and tests
+run fully offline.
+
+```mermaid
+graph TB
+    subgraph clients["Clients"]
+        mobile["📱 Mobile · Expo 56<br/>voice-first capture"]
+        admin["🖥️ Admin · Next.js 16<br/>ask · browse · ops dashboards"]
+    end
+
+    subgraph api["apps/api — Express 5 modular monolith"]
+        direction TB
+        auth["auth<br/><i>JWT access+refresh · bcrypt</i>"]
+        memory["memory<br/><i>capture · remember · ask</i>"]
+        notif["notifications<br/><i>reminders · push tokens</i>"]
+        adminmod["admin<br/><i>service status · metrics</i>"]
+        health["health<br/><i>liveness</i>"]
+    end
+
+    subgraph shared["Shared packages"]
+        types["@thebrain/types<br/><i>zod contracts</i>"]
+        core["@thebrain/core<br/><i>heat · tiers · scoring</i>"]
+    end
+
+    subgraph data["Stateful infra"]
+        pg[("Postgres<br/>+ pgvector<br/><i>HNSW cosine</i>")]
+        queue{{"pg-boss queues<br/><i>encode · reminders</i>"}}
+    end
+
+    subgraph providers["Provider interfaces — real-when-keyed, else fake"]
+        embed["Embedding<br/><i>Voyage · OpenAI · Fake</i>"]
+        llm["LLM<br/><i>Claude · OpenAI · Fake</i>"]
+        stt["Transcriber<br/><i>Groq · Fake</i>"]
+        push["Push<br/><i>Expo · Fake</i>"]
+    end
+
+    mobile -->|"REST /api · JWT"| api
+    admin  -->|"REST /api · httpOnly cookie"| api
+
+    memory --> pg
+    auth --> pg
+    notif --> pg
+    memory -->|"enqueue encode"| queue
+    notif  -->|"enqueue delayed reminder"| queue
+    queue -.->|"worker drains"| memory
+    queue -.->|"worker fires"| notif
+
+    memory --> embed
+    memory --> llm
+    memory --> stt
+    notif  --> push
+    embed --> pg
+
+    api -.->|"validate at edge"| types
+    memory -.-> core
+    clients -.-> types
+
+    classDef store fill:#1f2933,stroke:#9aa5b1,color:#e4e7eb;
+    classDef ext fill:#243b53,stroke:#829ab1,color:#e4e7eb;
+    class pg,queue store;
+    class embed,llm,stt,push ext;
+```
+
+### Capture → recall data flow
+
+The write path returns immediately; encoding happens asynchronously so the memory becomes
+searchable a moment later. The read path embeds the question, does a vector search, and
+grounds the LLM answer only in the memories it retrieved.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 📱 User
+    participant API as memory module
+    participant Q as pg-boss (encode)
+    participant E as Embedding / LLM
+    participant DB as Postgres + pgvector
+
+    Note over U,DB: capture (write — fast ack)
+    U->>API: POST /capture (text, or voice→STT transcript)
+    API->>DB: INSERT memory (status=active, embedding=null)
+    API->>Q: enqueue encode(memoryId)
+    API-->>U: 201 Created (id) — returns before encoding
+    Q->>E: embed + classify transcript
+    E-->>Q: vector(1024) + typeAttrs + heat
+    Q->>DB: UPDATE memory SET embedding, heat, summary
+
+    Note over U,DB: ask (read — grounded answer)
+    U->>API: POST /ask (question)
+    API->>E: embed(question)
+    E-->>API: query vector
+    API->>DB: vector search (cosine, heat-ranked, owner-scoped)
+    DB-->>API: top-k memories above RECALL_MIN_SCORE
+    API->>E: answer using only retrieved context
+    E-->>API: grounded answer (or "I don't know")
+    API-->>U: answer + citations
+```
+
 ## Layout
 
 ```
@@ -71,8 +174,10 @@ pnpm --filter @thebrain/mobile dev   # Expo dev server
 
 ## Running with Docker
 
-A single command brings up the whole local stack in containers: the backing services
-(Postgres + pgvector, Redis, NATS JetStream) plus the app images.
+A single command brings up the whole local stack in containers: the backing service
+(Postgres + pgvector) plus the app images. The job queue runs on Postgres via **pg-boss**,
+so no separate broker is required — the `redis` and `nats` compose entries are reserved for
+future use and currently report `unconfigured`.
 
 > **Storage is text-only for now (#46).** Voice capture still records and transcribes
 > audio, but the audio blob is never persisted — it's read by speech-to-text, written
