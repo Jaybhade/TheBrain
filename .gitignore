@@ -37,3 +37,7 @@ pnpm-debug.log*
 # coverage / caches
 coverage/
 .cache/
+
+# python (skill scripts)
+__pycache__/
+*.pyc
