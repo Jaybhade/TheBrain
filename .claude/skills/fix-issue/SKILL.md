@@ -42,6 +42,18 @@ python .claude/skills/fix-issue/scripts/pick_issue.py [ISSUE] --repo <owner/name
 # add --json to consume it programmatically; --include-epics to allow epics
 ```
 
+The picker prints a `status` (use `--json` to read it programmatically):
+
+- **`selected`** → proceed to Claim with the chosen issue.
+- **`in_flight`** → nothing is ready to start, but work is picked / in-review /
+  blocked by still-open issues (or only epics remain). The move is to **wait for
+  those to merge or split the epics — do not replan.** Report what's in flight
+  and stop this iteration.
+- **`backlog_empty`** → no ready unpicked work *and* nothing in flight. The
+  backlog is genuinely exhausted. **Do not declare the project done** — "all
+  issues closed" ≠ "goal achieved." Jump to **§6 · Replenish the backlog**, then
+  re-run the picker.
+
 If it selects an **epic** (only possible with `--include-epics`), stop and tell
 the user it should be split first — an epic isn't a single-PR unit of work. If an
 explicitly-requested issue is **blocked** (`open_blockers` non-empty) or already
@@ -145,6 +157,53 @@ force-merge over a conflict.
 merged PR and the closed issue number back to the user. Only commit straight to
 `main` instead of this PR flow if the user explicitly asked for that.
 
+### 6 · Replenish the backlog (when the picker says `backlog_empty`)
+
+An empty backlog means the *list* is done, not the *goal*. Before concluding,
+run one planning round that asks the **PM** and **architect** lenses to discuss
+what's next toward the goal, then file the next tranche of issues. This is what
+keeps the loop self-sustaining instead of grinding to a halt.
+
+**Step 1 — re-establish the goal and what's already built.** Read the phase plan
+and current state so the new issues are *the right next work*, not noise:
+- `architecture/mnemo-deep-dive/13-build-sequence.html` — the phase plan (Phase 0
+  prove-the-loop → Phase 1 brain → Phase 2 company) and each phase's **exit
+  criteria**. Identify which phase we're in.
+- `README.md` + the **closed** issues (`gh issue list --state closed --limit 200`)
+  — what's shipped.
+- The existing **open epics** and design issues — the work is often already
+  framed there, just not split into tickets yet.
+
+**Step 2 — discuss from two lenses (run in parallel).** Spawn two subagents, each
+applying one skill's lens, each told the goal + current phase + what's already
+built/open, and asked for the *next tranche only* (don't plan the whole cluster):
+- a **PM** agent (apply the `pm` skill): the user-facing gaps for this phase's
+  goal — user stories, acceptance criteria tied to value, priority, success metric.
+- an **architect** agent (apply the `architect` skill): the technical/design and
+  sequencing work required — impact surface, data-model/contract changes,
+  dependencies, sizing, what must precede what.
+
+**Step 3 — reconcile into one plan.** Merge the two proposals: dedupe, drop
+anything already built or already an open issue/epic, wire `blocked_by`
+sequencing across both lenses, and **respect §13 phasing** — never pull a later
+phase's work forward (e.g. don't file Phase 2 scale/vault work while Phase 1
+isn't done). Where a phase is gated on a criterion that isn't code (e.g. the
+Phase 0 *dogfood* gate), say so.
+
+**Step 4 — file via `batch-github-issues`.** Author a TOML plan under
+`.github/issue-plans/<name>.toml`, **dry-run it, show the user the ordered batch,
+and get a yes** before creating (creating issues is outward-facing — never
+auto-fire a batch). Then create, commit the plan + lock file.
+
+**Step 5 — resume.** Re-run the picker and continue the loop with the freshest
+ready issue.
+
+> **Don't manufacture busywork.** If the planning round honestly finds nothing
+> left for the current phase — its exit criteria are met and the next phase is
+> gated on something that isn't a ticket (usage/dogfooding, a decision, a user
+> count) — say that plainly and stop. A correct "we're done with this phase,
+> here's the gate" beats inventing low-value issues to keep the loop fed.
+
 ## Guardrails
 
 - One issue per run. Don't batch — each issue gets its own branch + PR.
@@ -153,3 +212,6 @@ merged PR and the closed issue number back to the user. Only commit straight to
   need splitting (see the batch-github-issues skill to file the follow-ups).
 - Leave the issue claimed (`status: in-progress`) if you have to stop midway, and
   say so, so the state reflects reality.
+- Replenishment (§6) only fires on `backlog_empty`, plans the **next tranche
+  only**, and never creates issues without a dry-run + user confirmation. An
+  empty list is not permission to invent Phase 2 work early.

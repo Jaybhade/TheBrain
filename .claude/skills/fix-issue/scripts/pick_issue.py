@@ -110,6 +110,7 @@ def main() -> None:
             if issue.get("state") == "CLOSED":
                 sys.exit(f"issue #{num} is closed — nothing to fix.")
         chosen = describe(issue, state_by_num)
+        chosen["status"] = "selected"
         chosen["explicit"] = True
         emit(chosen, args.json)
         return
@@ -127,10 +128,54 @@ def main() -> None:
         candidates.append(d)
 
     if not candidates:
-        sys.exit("No ready, unpicked issue found. (All are picked, blocked, or epics.)")
+        emit_empty(open_issues, args.json)
+        return
 
     candidates.sort(key=lambda d: (priority_rank(set(d["labels"])), len(d["blockers"]), d["number"]))
-    emit(candidates[0], args.json, alternatives=candidates[1:4])
+    chosen = candidates[0]
+    chosen["status"] = "selected"
+    emit(chosen, args.json, alternatives=candidates[1:4])
+
+
+def emit_empty(open_issues: list[dict], as_json: bool) -> None:
+    """No workable issue. Distinguish two very different states for the caller:
+
+      • backlog_empty — nothing is ready to start AND nothing is in flight
+        (no open issue carries a status label). The backlog is genuinely
+        exhausted: the caller should run a planning round (PM + architect) to
+        decide what's next toward the goal, NOT declare the project done.
+      • in_flight    — open work exists but is all picked / in-review / blocked
+        by still-open issues. The move is to wait for those to merge, not to
+        replan. (Epics-only also lands here: they need splitting, not fresh PRs.)
+    """
+    non_epic = [i for i in open_issues if "type: epic" not in label_names(i)]
+    picked = [i for i in non_epic if label_names(i) & PICKED_LABELS]
+    blocked = [i for i in non_epic if not (label_names(i) & PICKED_LABELS)]
+    epics = [i for i in open_issues if "type: epic" in label_names(i)]
+
+    # Nothing in flight and no unblocked work → the backlog is exhausted.
+    status = "backlog_empty" if not picked else "in_flight"
+
+    result = {
+        "status": status,
+        "open_total": len(open_issues),
+        "picked": sorted(i["number"] for i in picked),
+        "blocked_or_waiting": sorted(i["number"] for i in blocked),
+        "open_epics": sorted(i["number"] for i in epics),
+    }
+    if as_json:
+        print(json.dumps(result, indent=2))
+        return
+    if status == "backlog_empty":
+        print("BACKLOG EMPTY — no ready, unpicked, non-epic issue and nothing in flight.")
+        print("→ Run a replenishment round (PM + architect) to plan the next work")
+        print("  toward the goal before concluding the project is done.")
+    else:
+        print("No ready issue to start, but work is in flight / blocked — wait, don't replan.")
+        if picked:
+            print(f"  in progress / in review: {sorted(i['number'] for i in picked)}")
+        if epics:
+            print(f"  open epics (split these): {sorted(i['number'] for i in epics)}")
 
 
 def emit(chosen: dict, as_json: bool, alternatives: list[dict] | None = None) -> None:
