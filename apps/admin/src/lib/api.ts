@@ -2,7 +2,23 @@ import type { ApiResponse, AskRequest, AskResponse, AuthResult, LoginRequest, Me
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
-async function request<T>(path: string, init?: RequestInit, token?: string): Promise<T> {
+/**
+ * Silent-refresh hook (#51). The AuthProvider registers a callback that does a
+ * single `POST /auth/refresh` (the httpOnly cookie rides along) and returns the
+ * fresh in-memory access token, or null if the session is gone. The api client
+ * stays a plain module — it doesn't import React — so the auth context wires
+ * this in on mount.
+ */
+type RefreshHandler = () => Promise<string | null>;
+let refreshHandler: RefreshHandler | null = null;
+
+export function setRefreshHandler(handler: RefreshHandler | null): void {
+  refreshHandler = handler;
+}
+
+class UnauthorizedError extends Error {}
+
+async function rawRequest<T>(path: string, init: RequestInit | undefined, token?: string): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
     headers: {
@@ -10,8 +26,14 @@ async function request<T>(path: string, init?: RequestInit, token?: string): Pro
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
+    // Always include the httpOnly refresh cookie on cross-origin auth calls.
+    credentials: 'include',
     cache: 'no-store',
   });
+
+  if (res.status === 401) {
+    throw new UnauthorizedError('Unauthorized');
+  }
 
   const body = (await res.json()) as ApiResponse<T>;
   if (!body.ok) {
@@ -20,13 +42,45 @@ async function request<T>(path: string, init?: RequestInit, token?: string): Pro
   return body.data;
 }
 
+/**
+ * Authenticated request with one transparent retry: on a 401 we attempt a single
+ * silent refresh and replay the request with the new access token. If refresh
+ * also fails, the 401 surfaces to the caller (which redirects to /login).
+ */
+async function request<T>(path: string, init?: RequestInit, token?: string): Promise<T> {
+  try {
+    return await rawRequest<T>(path, init, token);
+  } catch (err) {
+    if (err instanceof UnauthorizedError && refreshHandler) {
+      const fresh = await refreshHandler();
+      if (fresh) {
+        return rawRequest<T>(path, init, fresh);
+      }
+    }
+    if (err instanceof UnauthorizedError) {
+      throw new Error('Unauthorized', { cause: err });
+    }
+    throw err;
+  }
+}
+
 /** Thin, fully-typed client over the TheBrain API — shares contracts with the backend. */
 export const api = {
   login(input: LoginRequest) {
-    return request<AuthResult>('/auth/login', {
+    return rawRequest<AuthResult>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+  /**
+   * Silent session restore / rotation. The refresh token is sent automatically
+   * via the httpOnly cookie (`credentials: 'include'`), so no body is needed.
+   */
+  refresh() {
+    return rawRequest<AuthResult>('/auth/refresh', { method: 'POST' });
+  },
+  logout() {
+    return rawRequest<{ success: boolean }>('/auth/logout', { method: 'POST' });
   },
   listMemories(token: string, limit = 20) {
     return request<Paginated<Memory>>(`/memory?limit=${limit}`, undefined, token);

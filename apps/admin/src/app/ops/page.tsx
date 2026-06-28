@@ -48,7 +48,7 @@ function tierColor(tier: string): string {
 }
 
 export default function OpsPage() {
-  const { token } = useAuth();
+  const { token, initializing } = useAuth();
   const router = useRouter();
   const [health, setHealth] = useState<HealthData | null>(null);
   const [stats, setStats] = useState<StatsData | null>(null);
@@ -56,6 +56,7 @@ export default function OpsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (initializing) return;
     if (!token) {
       router.replace('/login');
       return;
@@ -87,9 +88,9 @@ export default function OpsPage() {
 
     void fetchData();
     return () => { cancelled = true; };
-  }, [token, router]);
+  }, [token, initializing, router]);
 
-  if (!token) return null;
+  if (initializing || !token) return null;
 
   const serviceOrder = ['postgres', 'redis', 'nats'];
 
