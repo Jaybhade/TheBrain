@@ -64,10 +64,26 @@ const envSchema = z.object({
   PUSH_PROVIDER: z.enum(['expo', 'fake']).optional(),
 });
 
+/**
+ * Render a zod env error as a human-readable, one-line-per-var list so a missing
+ * or misspelled variable is obvious at startup instead of crashing deep in a
+ * request later. Pure (no process exit) so it can be unit-tested.
+ */
+export function formatEnvError(error: z.ZodError): string {
+  const lines = error.issues
+    .map((issue) => `  • ${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .sort();
+  return (
+    '❌ Invalid environment configuration — fix these and restart:\n' +
+    `${lines.join('\n')}\n\n` +
+    'See apps/api/.env.example for the expected variables.'
+  );
+}
+
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
-  console.error('❌ Invalid environment configuration:', z.treeifyError(parsed.error));
+  console.error(formatEnvError(parsed.error));
   process.exit(1);
 }
 
