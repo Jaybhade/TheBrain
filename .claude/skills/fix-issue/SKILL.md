@@ -79,12 +79,32 @@ Make it visibly owned so no one (human or another agent) double-works it:
    git switch -c <branch>   # the picker's suggested fix/<n>-<slug>
    ```
 
+> **⚠ Sync local `main` BEFORE the worktree, every iteration.** A `--auto` squash
+> merge lands on the *remote*; your *local* `main` does not move. The next
+> worktree (which branches from local `HEAD`) would then be built on a stale base
+> and, on merge, **silently revert the issues that merged while you weren't
+> looking** — clean CI and all (it only conflicts if the same lines changed).
+> This is the single most dangerous failure mode of the loop. So at the start of
+> **every** run, before branching/spawning the worktree:
+> ```bash
+> git fetch origin && git switch main && git pull --ff-only origin main
+> ```
+> If `pull --ff-only` can't fast-forward, stop and reconcile — never branch off a
+> diverged local main. After a PR merges, before the *next* issue, sync again.
+
 ### 3 · Implement (test-first, in an isolated worktree)
 
 Spawn an implementation subagent in a **git worktree** so the work is isolated
 and the main session stays clean. Hand it the full issue body (it already
 contains a *How to do it* section and *acceptance criteria* — those are the
 spec). See `references/implementation-agent.md` for the exact prompt to give it.
+
+Because the worktree branches from local `HEAD`, the sync above is what
+guarantees it sits on top of everything already merged. After the agent returns,
+sanity-check its diff against the *current* `main` (`git -C <worktree> diff main`)
+and confirm any issue that merged earlier in the session is still present — if
+the agent reports that recently-merged files/symbols "don't exist", that's the
+stale-base smell: re-sync and rebuild on current main before pushing.
 
 The discipline is **TDD red → green → refactor**, applied per acceptance
 criterion, *because* it forces each criterion to become an executable check
