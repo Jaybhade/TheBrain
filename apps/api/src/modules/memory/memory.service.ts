@@ -14,6 +14,7 @@ import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
+import { trimConversationHistory } from './conversation.js';
 
 /**
  * Below this top-similarity, we treat recall as a miss: the closest memory is
@@ -294,11 +295,19 @@ export const memoryService = {
     // memories), but the model never sees their text.
     const publicHits = hits.filter((h) => !h.memory.isPrivate);
 
+    // Multi-turn context (#55): trim prior turns to the last N within a token
+    // budget. This is the user's OWN prior Q&A text — it never contains other
+    // memories' text and never bypasses the privacy fence above (private
+    // memories are already excluded from `publicHits`). History is context
+    // only; citations still come ONLY from `publicHits`.
+    const history = trimConversationHistory(input.conversationHistory);
+
     // Ground the answer in the public (non-private) retrieved memories only.
     const llm = getLlmProvider();
     const { answer, usedIds } = await llm.answer(
       input.query,
       publicHits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
+      history,
     );
 
     // Cite only the public memories the answer was grounded in. Prefer the

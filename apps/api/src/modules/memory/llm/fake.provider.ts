@@ -1,3 +1,4 @@
+import type { ConversationTurn } from '@thebrain/types';
 import type { LlmProvider } from './provider.js';
 
 /**
@@ -11,6 +12,9 @@ export class FakeLlmProvider implements LlmProvider {
   async answer(
     query: string,
     contexts: { id: string; text: string }[],
+    // History (#55) is accepted for signature compatibility but deliberately
+    // ignored: the fake stays deterministic so history-agnostic tests are stable.
+    _history?: ConversationTurn[],
   ): Promise<{ answer: string; usedIds: string[] }> {
     if (contexts.length === 0) {
       return {

@@ -1,3 +1,5 @@
+import type { ConversationTurn } from '@thebrain/types';
+import { formatHistoryBlock } from '../conversation.js';
 import type { LlmProvider } from './provider.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
@@ -28,6 +30,7 @@ export class ClaudeProvider implements LlmProvider {
   async answer(
     query: string,
     contexts: { id: string; text: string }[],
+    history?: ConversationTurn[],
   ): Promise<{ answer: string; usedIds: string[] }> {
     if (contexts.length === 0) {
       return { answer: `I don't have a memory about "${query}".`, usedIds: [] };
@@ -42,7 +45,9 @@ export class ClaudeProvider implements LlmProvider {
       'provided memory ids.';
 
     const memoryBlock = contexts.map((c) => `[id: ${c.id}]\n${c.text}`).join('\n\n');
-    const userContent = `Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
+    // Prepend prior turns as context only (#55) — citations still come ONLY
+    // from the memory ids below.
+    const userContent = `${formatHistoryBlock(history)}Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
 
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',

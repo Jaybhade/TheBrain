@@ -121,6 +121,11 @@ export const api = {
       services: Record<string, { status: string }>;
     }>('/admin/health', undefined, token);
   },
+  /**
+   * Recall. `input` may carry an optional `conversationHistory` (#55) for
+   * multi-turn context; it's serialized through as-is. Omitting it is a valid,
+   * single-turn ask.
+   */
   ask(input: AskRequest, token: string) {
     return request<AskResponse>('/memory/ask', {
       method: 'POST',

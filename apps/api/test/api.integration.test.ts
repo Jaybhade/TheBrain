@@ -122,6 +122,23 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(ask.body.data.answer).toBeTypeOf('string');
     expect(ask.body.data.confidence).toBeTypeOf('number');
     expect(Array.isArray(ask.body.data.citations)).toBe(true);
+
+    // ASK with multi-turn context (#55) — accepts an optional conversationHistory
+    // array and still returns a normal answer (criteria 1, 5, 6).
+    const askWithHistory = await request(app)
+      .post('/api/memory/ask')
+      .set('Authorization', auth)
+      .send({
+        query: 'and where do I keep them?',
+        conversationHistory: [
+          { role: 'user', content: 'do I have plants?' },
+          { role: 'assistant', content: 'Yes, you mentioned plants.' },
+        ],
+      });
+    expect(askWithHistory.status).toBe(200);
+    expect(askWithHistory.body.ok).toBe(true);
+    expect(askWithHistory.body.data.answer).toBeTypeOf('string');
+    expect(Array.isArray(askWithHistory.body.data.citations)).toBe(true);
   });
 
   it('captures idempotently: same key → same memoryId, one row', async () => {
