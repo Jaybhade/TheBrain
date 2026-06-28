@@ -5,9 +5,18 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { appendPage, initialPageState, type PageState } from '@/lib/pagination';
-import type { Memory } from '@thebrain/types';
+import {
+  activeFilterChips,
+  buildFilterParams,
+  emptyFilters,
+  emptyStateMessage,
+  hasActiveFilters,
+  type MemoryFilters,
+} from '@/lib/memory-filters';
+import { MEMORY_TYPES, TIERS, type Memory, type MemoryType, type Tier } from '@thebrain/types';
 
 const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 300;
 
 function tierColor(tier: string): string {
   switch (tier) {
@@ -50,19 +59,54 @@ export default function MemoriesPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
 
+  // Filter state (#56). `searchInput` is the raw text box; `filters.q` is the
+  // debounced value that actually drives fetches, so typing doesn't fire a
+  // request per keystroke.
+  const [searchInput, setSearchInput] = useState('');
+  const [filters, setFilters] = useState<MemoryFilters>(emptyFilters);
+
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  // The latest page state lives in a ref so the IntersectionObserver callback
-  // (registered once) always reads the current cursor without re-subscribing.
+  // The latest page state + active filters live in refs so the (registered
+  // once) IntersectionObserver callback always reads the current cursor and
+  // filters without re-subscribing.
   const stateRef = useRef(page);
+  const filtersRef = useRef(filters);
   const loadingMoreRef = useRef(false);
 
-  // Mirror the latest page state into the ref (kept out of render per the
-  // refs-during-render lint rule) so loadMore reads the current cursor.
   useEffect(() => {
     stateRef.current = page;
   }, [page]);
 
-  // First page + total count on mount.
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
+
+  // Commit one filter axis: reset pagination to page 1 (clear items + cursor)
+  // and flip to the loading state so the refetch effect re-runs from offset 0.
+  // Called only from event handlers / async timeouts (never synchronously in an
+  // effect body), so the resets are allowed. A no-op change is skipped.
+  const setFilter = useCallback(<K extends keyof MemoryFilters>(key: K, value: MemoryFilters[K]) => {
+    if (filtersRef.current[key] === value) return; // no-op change → no refetch
+    setFilters(prev => ({ ...prev, [key]: value }));
+    setPage(initialPageState<Memory>());
+    setLoading(true);
+  }, []);
+
+  // Debounce the search box into the filter state (~300ms). Trim happens in the
+  // pure helpers; we store the raw value so the chip/empty-state read the user's
+  // text. The setTimeout callback is async, so the resets in `setFilter` are
+  // outside the effect body.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setFilter('q', searchInput);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [searchInput, setFilter]);
+
+  // First page + total count on mount, and a refetch whenever the active filters
+  // change. The reset to page 1 (clear items + loading) is done in `applyFilters`
+  // before this runs; here we just fetch from offset 0 with the active filters.
+  // The total header reflects the full corpus, not the filtered count.
   useEffect(() => {
     if (initializing) return;
     if (!token) {
@@ -70,9 +114,12 @@ export default function MemoriesPage() {
       return;
     }
     let cancelled = false;
+    const params = buildFilterParams(filters);
     Promise.all([
-      api.listMemories(token, { limit: PAGE_SIZE }),
-      api.getAdminStats(token).then(s => s.memoryCount).catch(() => null),
+      api.listMemories(token, { limit: PAGE_SIZE, ...params }),
+      total === null
+        ? api.getAdminStats(token).then(s => s.memoryCount).catch(() => null)
+        : Promise.resolve(total),
     ])
       .then(([firstPage, count]) => {
         if (cancelled) return;
@@ -86,16 +133,21 @@ export default function MemoriesPage() {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [token, initializing, router]);
+    // `total` is intentionally omitted: it's read inside but only to skip a
+    // redundant stats fetch, and including it would refetch the list on count
+    // arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, initializing, router, filters]);
 
-  // Fetch + append the next page. Guarded so overlapping scroll events and a
-  // null cursor (end of list) never trigger a duplicate or runaway fetch.
+  // Fetch + append the next page WITH the active filters. Guarded so overlapping
+  // scroll events and a null cursor (end of list) never trigger a duplicate fetch.
   const loadMore = useCallback(() => {
     const current = stateRef.current;
     if (!token || loadingMoreRef.current || !current.hasMore || current.cursor === null) return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
-    api.listMemories(token, { limit: PAGE_SIZE, cursor: current.cursor })
+    const params = buildFilterParams(filtersRef.current);
+    api.listMemories(token, { limit: PAGE_SIZE, cursor: current.cursor, ...params })
       .then(next => setPage(prev => appendPage(prev, next)))
       .catch(err => setError(err instanceof Error ? err.message : 'Failed to load more memories'))
       .finally(() => {
@@ -116,10 +168,18 @@ export default function MemoriesPage() {
     return () => observer.disconnect();
   }, [loadMore, loading]);
 
+  // Clear one filter axis. For text we also reset the (debounced) input box.
+  const clearFilter = useCallback((key: keyof MemoryFilters) => {
+    if (key === 'q') setSearchInput('');
+    setFilter(key, '');
+  }, [setFilter]);
+
   if (initializing || !token) return null;
 
   const memories = page.items;
   const reachedEnd = !loading && !page.hasMore && memories.length > 0;
+  const filtersActive = hasActiveFilters(filters);
+  const chips = activeFilterChips(filters);
 
   return (
     <main style={{ maxWidth: 1000, margin: '0 auto', padding: '48px 24px' }}>
@@ -127,9 +187,122 @@ export default function MemoriesPage() {
         MEMORIES
       </p>
       <h1 style={{ fontSize: 32, fontWeight: 700, marginBottom: 8 }}>Memory store</h1>
-      <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 32, minHeight: 18 }}>
+      <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 24, minHeight: 18 }}>
         {total !== null ? `${total.toLocaleString()} ${total === 1 ? 'memory' : 'memories'}` : ''}
       </p>
+
+      {/* Filter controls (#56): search text, tier chip group, type dropdown. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 16 }}>
+        <input
+          type="search"
+          value={searchInput}
+          onChange={e => setSearchInput(e.target.value)}
+          placeholder="Search text…"
+          aria-label="Search memories"
+          style={{
+            flex: '1 1 220px',
+            minWidth: 180,
+            padding: '8px 12px',
+            background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 6,
+            color: 'var(--ink)',
+            fontSize: 13,
+          }}
+        />
+
+        <select
+          value={filters.type}
+          onChange={e => setFilter('type', e.target.value as MemoryType | '')}
+          aria-label="Filter by type"
+          style={{
+            padding: '8px 12px',
+            background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 6,
+            color: 'var(--ink)',
+            fontSize: 13,
+          }}
+        >
+          <option value="">All types</option>
+          {MEMORY_TYPES.map(t => (
+            <option key={t} value={t}>{t}</option>
+          ))}
+        </select>
+      </div>
+
+      {/* Tier chip group: All + one chip per tier. */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+        {(['', ...TIERS] as Array<Tier | ''>).map(t => {
+          const active = filters.tier === t;
+          return (
+            <button
+              key={t || 'all'}
+              type="button"
+              onClick={() => setFilter('tier', t)}
+              style={{
+                padding: '5px 12px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                letterSpacing: '.04em',
+                textTransform: 'uppercase',
+                cursor: 'pointer',
+                border: `1px solid ${active ? 'var(--accent)' : 'rgba(255,255,255,0.12)'}`,
+                background: active ? 'var(--accent)' : 'transparent',
+                color: active ? 'var(--bg, #0a0a0a)' : 'var(--muted)',
+              }}
+            >
+              {t === '' ? 'All' : t}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active-filter chips: each clears its own axis. */}
+      {filtersActive && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 24 }}>
+          {chips.map(chip => (
+            <span
+              key={chip.key}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 8px 4px 12px',
+                borderRadius: 999,
+                fontSize: 12,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: 'var(--ink)',
+              }}
+            >
+              {chip.label}
+              <button
+                type="button"
+                onClick={() => clearFilter(chip.key)}
+                aria-label={`Clear ${chip.key} filter`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 16,
+                  height: 16,
+                  borderRadius: 999,
+                  border: 'none',
+                  background: 'rgba(255,255,255,0.1)',
+                  color: 'var(--muted)',
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  lineHeight: 1,
+                }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {loading && (
         <p style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
@@ -140,7 +313,9 @@ export default function MemoriesPage() {
       )}
 
       {!loading && !error && memories.length === 0 && (
-        <p style={{ color: 'var(--muted)', fontSize: 14 }}>No memories found.</p>
+        <p style={{ color: 'var(--muted)', fontSize: 14 }}>
+          {filtersActive ? emptyStateMessage(filters) : 'No memories found.'}
+        </p>
       )}
 
       {!loading && memories.length > 0 && (

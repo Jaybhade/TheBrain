@@ -8,6 +8,7 @@ import type {
   MemoryType,
   MemoryTypeAttrs,
   Paginated,
+  Tier,
 } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
@@ -222,10 +223,20 @@ export const memoryService = {
    * `nextCursor` reliably we fetch `limit + 1` rows — if more than `limit` came
    * back there's another page, so we trim to `limit` and hand back the next
    * offset; otherwise we've reached the end and return `null` (no spinner loop).
+   *
+   * Optional browse filters (#56) — free-text `q` plus exact `tier`/`type` —
+   * are threaded straight through to the repository, which composes them as
+   * AND. The nextCursor arithmetic is unchanged: it operates on the FILTERED
+   * result set.
    */
-  async list(userId: string, limit: number, cursor?: string): Promise<Paginated<Memory>> {
+  async list(
+    userId: string,
+    limit: number,
+    cursor?: string,
+    filters: { q?: string; tier?: Tier; type?: MemoryType } = {},
+  ): Promise<Paginated<Memory>> {
     const offset = decodeCursor(cursor);
-    const rows = await memoryRepository.listByUser(userId, limit + 1, offset);
+    const rows = await memoryRepository.listByUser(userId, limit + 1, offset, filters);
     if (rows.length > limit) {
       return { items: rows.slice(0, limit), nextCursor: String(offset + limit) };
     }

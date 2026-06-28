@@ -1,4 +1,4 @@
-import type { ApiResponse, AskRequest, AskResponse, AuthResult, LoginRequest, Memory, Paginated } from '@thebrain/types';
+import type { ApiResponse, AskRequest, AskResponse, AuthResult, LoginRequest, Memory, MemoryType, Paginated, Tier } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -85,10 +85,19 @@ export const api = {
   /**
    * One page of the user's memories (hottest first). Pass a `cursor` (the
    * previous page's `nextCursor`) to fetch the next page; omit it for the first.
+   * Optional browse filters (#56) — free-text `q`, exact `tier`/`type` — are
+   * appended as query params; empty/undefined axes are omitted so they apply
+   * no constraint. Filters compose (AND) and ride along on every page fetch.
    */
-  listMemories(token: string, opts: { limit?: number; cursor?: string } = {}) {
+  listMemories(
+    token: string,
+    opts: { limit?: number; cursor?: string; q?: string; tier?: Tier; type?: MemoryType } = {},
+  ) {
     const params = new URLSearchParams({ limit: String(opts.limit ?? 20) });
     if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.q) params.set('q', opts.q);
+    if (opts.tier) params.set('tier', opts.tier);
+    if (opts.type) params.set('type', opts.type);
     return request<Paginated<Memory>>(`/memory?${params.toString()}`, undefined, token);
   },
   getAdminStats(token: string) {

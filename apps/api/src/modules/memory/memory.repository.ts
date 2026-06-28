@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
@@ -176,11 +176,34 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
-  async listByUser(userId: string, limit: number, offset = 0): Promise<Memory[]> {
+  /**
+   * The owner's working set, hottest first, paginated (#52) with optional
+   * browse filters (#56). Filters compose as AND: `tier`/`type` are exact
+   * matches; `q` is a case-insensitive substring match over rawText OR summary.
+   * Ordering, limit and offset are unchanged. Filters are optional so existing
+   * callers keep their behaviour.
+   */
+  async listByUser(
+    userId: string,
+    limit: number,
+    offset = 0,
+    filters: { q?: string; tier?: Tier; type?: MemoryType } = {},
+  ): Promise<Memory[]> {
+    const conditions = [eq(memories.userId, userId)];
+    if (filters.tier) conditions.push(eq(memories.tier, filters.tier));
+    if (filters.type) conditions.push(eq(memories.type, filters.type));
+    if (filters.q) {
+      const pattern = `%${filters.q}%`;
+      // rawText is NOT NULL; summary is nullable — ILIKE on null yields null
+      // (never matches), so the OR safely falls back to rawText.
+      conditions.push(
+        or(ilike(memories.rawText, pattern), ilike(memories.summary, pattern))!,
+      );
+    }
     const rows = await db
       .select()
       .from(memories)
-      .where(eq(memories.userId, userId))
+      .where(and(...conditions))
       .orderBy(desc(memories.heat))
       .limit(limit)
       .offset(offset);
