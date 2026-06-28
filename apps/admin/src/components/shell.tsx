@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
+import { AskHistoryProvider } from '@/lib/ask-history-context';
 
 function Nav() {
   const { token, logout } = useAuth();
@@ -75,8 +76,10 @@ function Nav() {
 export function Shell({ children }: { children: ReactNode }) {
   return (
     <AuthProvider>
-      <Nav />
-      {children}
+      <AskHistoryProvider>
+        <Nav />
+        {children}
+      </AskHistoryProvider>
     </AuthProvider>
   );
 }
