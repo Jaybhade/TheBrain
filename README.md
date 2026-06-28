@@ -172,6 +172,17 @@ pnpm --filter @thebrain/admin dev    # http://localhost:3000
 pnpm --filter @thebrain/mobile dev   # Expo dev server
 ```
 
+**Dev seed (optional).** With a database up and migrated, load a demo user plus
+~30 realistic memories (every type and tier) so the memory browser has something
+to show:
+
+```bash
+pnpm --filter @thebrain/api seed     # login: demo@thebrain.dev / demo
+```
+
+The seed is dev-only — it's idempotent (re-running rebuilds the same corpus) and
+refuses to run when `NODE_ENV=production`.
+
 ## Running with Docker
 
 A single command brings up the whole local stack in containers: the backing service
