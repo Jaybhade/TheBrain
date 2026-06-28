@@ -38,7 +38,7 @@ function HeatBar({ heat }: { heat: number }) {
 }
 
 export default function MemoriesPage() {
-  const { token } = useAuth();
+  const { token, initializing } = useAuth();
   const router = useRouter();
 
   const [memories, setMemories] = useState<Memory[]>([]);
@@ -46,6 +46,7 @@ export default function MemoriesPage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (initializing) return;
     if (!token) {
       router.replace('/login');
       return;
@@ -62,9 +63,9 @@ export default function MemoriesPage() {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [token, router]);
+  }, [token, initializing, router]);
 
-  if (!token) return null;
+  if (initializing || !token) return null;
 
   return (
     <main style={{ maxWidth: 1000, margin: '0 auto', padding: '48px 24px' }}>

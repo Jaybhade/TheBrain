@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 
 export default function LoginPage() {
-  const { token, login } = useAuth();
+  const { token, initializing, login } = useAuth();
   const router = useRouter();
 
   const [email, setEmail] = useState('');
@@ -14,10 +14,10 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (token) {
+    if (!initializing && token) {
       router.replace('/ask');
     }
-  }, [token, router]);
+  }, [token, initializing, router]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

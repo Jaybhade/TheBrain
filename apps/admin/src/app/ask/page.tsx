@@ -54,7 +54,7 @@ function CitationCard({ citation }: { citation: Citation }) {
 }
 
 export default function AskPage() {
-  const { token } = useAuth();
+  const { token, initializing } = useAuth();
   const router = useRouter();
 
   const [query, setQuery] = useState('');
@@ -63,10 +63,10 @@ export default function AskPage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!token) {
+    if (!initializing && !token) {
       router.replace('/login');
     }
-  }, [token, router]);
+  }, [token, initializing, router]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -84,7 +84,7 @@ export default function AskPage() {
     }
   }
 
-  if (!token) return null;
+  if (initializing || !token) return null;
 
   return (
     <main style={{ maxWidth: 760, margin: '0 auto', padding: '48px 24px' }}>

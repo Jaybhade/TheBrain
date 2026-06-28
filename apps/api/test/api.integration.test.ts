@@ -502,6 +502,94 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     expect(res.body.error.code).toBeTypeOf('string');
   });
 
+  // ── Admin JWT hardening (#51): httpOnly refresh cookie ──────────────────────
+  // The API additionally sets the refresh token as an httpOnly cookie for the
+  // browser admin, while STILL returning tokens in the JSON body (mobile path).
+
+  /** Pull all Set-Cookie header lines off a supertest response. */
+  function setCookies(res: { headers: Record<string, string | string[] | undefined> }): string[] {
+    const raw = res.headers['set-cookie'];
+    if (!raw) return [];
+    return Array.isArray(raw) ? raw : [raw];
+  }
+
+  it('login sets an httpOnly refreshToken cookie AND returns tokens in the body', async () => {
+    const email = uniqueEmail();
+    const password = 'super-secret-pw';
+    await request(app).post('/api/auth/register').send({ email, password, displayName: 'Cookie User' });
+
+    const login = await request(app).post('/api/auth/login').send({ email, password });
+    expect(login.status).toBe(200);
+    // Body tokens unchanged — mobile depends on this.
+    expect(login.body.data.tokens.accessToken).toBeTypeOf('string');
+    expect(login.body.data.tokens.refreshToken).toBeTypeOf('string');
+
+    const cookie = setCookies(login).find((c) => c.startsWith('refreshToken='));
+    expect(cookie).toBeTruthy();
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Lax/i);
+    expect(cookie).toMatch(/Path=\/api\/auth/i);
+    // Secure is gated to production; the test env is NODE_ENV=test → no Secure.
+    expect(cookie).not.toMatch(/Secure/i);
+  });
+
+  it('refresh works via the httpOnly cookie (browser admin path)', async () => {
+    const email = uniqueEmail();
+    const password = 'super-secret-pw';
+    await request(app).post('/api/auth/register').send({ email, password, displayName: 'Cookie User' });
+
+    // supertest.agent persists cookies across requests like a browser.
+    const agent = request.agent(app);
+    const login = await agent.post('/api/auth/login').send({ email, password });
+    expect(login.status).toBe(200);
+
+    // No body — the cookie carries the refresh token.
+    const refreshed = await agent.post('/api/auth/refresh').send({});
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.ok).toBe(true);
+    expect(refreshed.body.data.tokens.accessToken).toBeTypeOf('string');
+    // Rotation re-sets the cookie.
+    const cookie = setCookies(refreshed).find((c) => c.startsWith('refreshToken='));
+    expect(cookie).toMatch(/HttpOnly/i);
+  });
+
+  it('refresh still works via the JSON body (mobile path — no cookie)', async () => {
+    const email = uniqueEmail();
+    const password = 'super-secret-pw';
+    await request(app).post('/api/auth/register').send({ email, password, displayName: 'Mobile User' });
+
+    const login = await request(app).post('/api/auth/login').send({ email, password });
+    const refreshToken: string = login.body.data.tokens.refreshToken;
+
+    // Bare `request` (not an agent) carries no cookie → body token is used.
+    const refreshed = await request(app).post('/api/auth/refresh').send({ refreshToken });
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.ok).toBe(true);
+    expect(refreshed.body.data.tokens.accessToken).toBeTypeOf('string');
+  });
+
+  it('refresh with neither cookie nor body token → 401', async () => {
+    const res = await request(app).post('/api/auth/refresh').send({});
+    expect(res.status).toBe(401);
+    expect(res.body.ok).toBe(false);
+  });
+
+  it('logout clears the refresh cookie', async () => {
+    const email = uniqueEmail();
+    const password = 'super-secret-pw';
+    await request(app).post('/api/auth/register').send({ email, password, displayName: 'Cookie User' });
+
+    const agent = request.agent(app);
+    await agent.post('/api/auth/login').send({ email, password });
+
+    const logout = await agent.post('/api/auth/logout').send({});
+    expect(logout.status).toBe(200);
+    const cookie = setCookies(logout).find((c) => c.startsWith('refreshToken='));
+    expect(cookie).toBeTruthy();
+    // clearCookie emits an expired cookie (epoch / Max-Age=0).
+    expect(cookie).toMatch(/Expires=Thu, 01 Jan 1970|Max-Age=0/i);
+  });
+
   it('isolates memories per user (list is owner-scoped)', async () => {
     const a = await registerAndLogin();
     const b = await registerAndLogin();
