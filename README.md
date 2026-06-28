@@ -158,7 +158,7 @@ pnpm install
 # copy env templates
 cp apps/api/.env.example apps/api/.env
 cp apps/admin/.env.example apps/admin/.env.local
-cp apps/mobile/.env.example apps/mobile/.env
+cp apps/mobile/.env.example apps/mobile/.env.local
 
 # run everything (turbo runs each app's dev task)
 pnpm dev
@@ -170,6 +170,17 @@ Per-app:
 pnpm --filter @thebrain/api dev      # http://localhost:4000/api
 pnpm --filter @thebrain/admin dev    # http://localhost:3000
 pnpm --filter @thebrain/mobile dev   # Expo dev server
+```
+
+**Mobile API URL.** The Expo app reads its API base URL from `EXPO_PUBLIC_API_URL`
+(Expo's public-env convention), falling back to `http://localhost:4000/api` when
+unset — so it works out of the box for local dev. To point a device/simulator at
+a different API (your machine's LAN IP, or a deployed URL), set it in the
+gitignored `apps/mobile/.env.local` rather than editing source:
+
+```bash
+# apps/mobile/.env.local
+EXPO_PUBLIC_API_URL=http://192.168.1.50:4000/api   # e.g. your LAN IP for a physical device
 ```
 
 **Dev seed (optional).** With a database up and migrated, load a demo user plus
