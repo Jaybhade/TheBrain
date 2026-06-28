@@ -1,11 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useAskHistory } from '@/lib/ask-history-context';
 import { api } from '@/lib/api';
 import type { AskHistoryEntry } from '@/lib/ask-history';
+import { ErrorBanner } from '@/components/error-banner';
+import { EmptyState } from '@/components/empty-state';
+import { Skeleton } from '@/components/skeleton';
+import { toUserMessage } from '@/lib/errors';
 
 function formatTimestamp(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -70,7 +74,11 @@ export default function AskPage() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // True when the most recent answer cited zero memories — surfaces a hint.
+  const [noResults, setNoResults] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Remember the last question so the error banner's "Try again" can re-run it.
+  const lastQuestionRef = useRef('');
 
   useEffect(() => {
     if (!initializing && !token) {
@@ -78,23 +86,33 @@ export default function AskPage() {
     }
   }, [token, initializing, router]);
 
-  async function handleSubmit(e: React.FormEvent) {
+  const runQuery = useCallback(
+    async (question: string) => {
+      if (!token || !question) return;
+      lastQuestionRef.current = question;
+      setError('');
+      setNoResults(false);
+      setLoading(true);
+      try {
+        const data = await api.ask({ query: question, limit: 8 }, token);
+        addEntry(question, data);
+        setNoResults(data.citations.length === 0);
+        // Clear the input and return focus so the user can ask a follow-up.
+        setQuery('');
+        textareaRef.current?.focus();
+      } catch (err) {
+        // Never leak raw JSON / a stack trace — always a friendly message.
+        setError(toUserMessage(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token, addEntry],
+  );
+
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const question = query.trim();
-    if (!token || !question) return;
-    setError('');
-    setLoading(true);
-    try {
-      const data = await api.ask({ query: question, limit: 8 }, token);
-      addEntry(question, data);
-      // Clear the input and return focus so the user can ask a follow-up.
-      setQuery('');
-      textareaRef.current?.focus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
-    } finally {
-      setLoading(false);
-    }
+    void runQuery(query.trim());
   }
 
   if (initializing || !token) return null;
@@ -148,7 +166,42 @@ export default function AskPage() {
       </form>
 
       {error && (
-        <p style={{ color: 'var(--accent)', marginTop: 24, fontSize: 14 }}>{error}</p>
+        <div style={{ marginTop: 24 }}>
+          {/* The ref is read inside the handler (never during render); runQuery
+              no-ops on an empty question, so passing it unconditionally is safe. */}
+          <ErrorBanner message={error} onRetry={() => void runQuery(lastQuestionRef.current)} />
+        </div>
+      )}
+
+      {/* In-flight answer skeleton so the wait shows structure, not a blank flash. */}
+      {loading && (
+        <div
+          style={{
+            marginTop: 24,
+            background: 'var(--panel)',
+            border: '1px solid rgba(255,255,255,0.08)',
+            borderRadius: 8,
+            padding: '18px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <Skeleton width={120} height={12} />
+          <Skeleton height={16} />
+          <Skeleton width="80%" height={16} />
+        </div>
+      )}
+
+      {/* Zero-result hint for the latest query (the answer is still recorded in history). */}
+      {!loading && !error && noResults && (
+        <div style={{ marginTop: 24 }}>
+          <EmptyState
+            icon="🔍"
+            title="No memories found for this query"
+            description="Try capturing more context first, then ask again."
+          />
+        </div>
       )}
 
       {history.length > 0 && (
