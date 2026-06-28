@@ -1,0 +1,670 @@
+# TheBrain (MNEMO) — Phase 1 architecture/design issues.
+#
+# Derived from a thorough read of architecture/ (all 13 deep-dives + §13 build
+# sequence) cross-referenced against the current monorepo. Filed through the
+# `architect` lens: each issue captures design intent, alternatives, open
+# questions, and sequencing BEFORE implementation tickets are written.
+#
+# Framing (§13): the current code is a faithful **Phase 0** instantiation
+# (capture → store → ask → one reminder, with tiering/graph/consolidation/
+# multi-agent deliberately STUBBED — that is the plan, not debt). These issues
+# define **Phase 1 — "make it a brain"**: the design work that turns the stubs
+# into the specified planes. Implementation of each is gated on the Phase 0
+# dogfood exit-gate (#<phase0-exit-gate>).
+#
+# The keystone is the encoder (arch-encoder): it lights up summary / type
+# classification / entities / salience / confidence / typeAttrs — fields that
+# are modeled end-to-end today but never written — and everything else
+# (tiering, hybrid recall, consolidation) depends on it.
+#
+# Create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-architecture.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-architecture.toml
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+# All already exist in the repo; declared here so the plan is self-contained.
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important for the phase, not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "size: XL"
+color = "e99695"
+description = "Multi-week epic; expect to split."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: shared"
+color = "006b75"
+description = "Shared packages (types/core)."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Memory substrate / encode pipeline."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Ask verb / read path."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / scheduling."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "type: architecture"
+color = "0052cc"
+description = "Architectural design or structural change."
+[[labels]]
+name = "type: chore"
+color = "ededed"
+description = "Tooling / maintenance."
+
+# ─────────────────────────── Milestones (phases) ───────────────────────────
+[[milestones]]
+title = "Phase 0 · Prove the loop"
+description = "capture → store → ask → one reminder. Useful to one person, daily. (§13.2)"
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Multi-agent, tiering, consolidation, graph, proactive notifications. (§13.2)"
+
+# ═══════════════════════════ PHASE 0 GATE ══════════════════════════════════
+
+[[issues]]
+key = "phase0-exit-gate"
+title = "roadmap: Phase 0 exit-gate — the dogfood criteria that unlock Phase 1"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: chore"]
+blocked_by = []
+body = """
+## Goal
+
+A single, visible checklist that decides **when Phase 0 is done** — and therefore
+when we are allowed to start *implementing* Phase 1 ("make it a brain"). Per
+[§13](architecture/mnemo-deep-dive/13-build-sequence.html), the gate is **not** a
+dashboard metric — it is *"do you reach for it without being told to."*
+
+## Why now
+
+The "we don't know what we're building" problem is really "the backlog doesn't
+express the phase plan." The architecture is explicit: the loop must earn the
+right to the brain. This issue makes the boundary concrete so Phase 1 design
+issues (the `type: architecture` set this was filed alongside) don't get *built*
+prematurely — design is allowed now; implementation waits for this gate.
+
+## Exit criteria (§13.2 — verbatim, made checkable)
+
+- [ ] Founder uses it **daily, unprompted, for 14 consecutive days**.
+- [ ] **capture → recallable in < 10s** (spoken thought findable before you put the phone down).
+- [ ] At least one reminder fires **reliably and on time, end-to-end, for a week with zero misses**.
+- [ ] **ACK latency p95 < 400ms** — capture never feels like it's "thinking".
+- [ ] You have asked it something you'd **forgotten** and it answered correctly **at least once** (the "oh, it actually works" moment).
+
+## What this gate explicitly does NOT require (deliberately faked in Phase 0)
+
+No tiering · no triage (one dumb reminder rule) · no graph · no consolidation ·
+no multi-agent · no encryption tier. These are Phase 1/2 and are tracked by the
+`type: architecture` design issues this gate blocks.
+
+## How to do it
+
+- Add a short `## Phase 0 status` section to `README.md` (or `architecture/roadmap`)
+  tracking the five criteria with dates.
+- Wire a tiny ACK-latency log/metric on `POST /capture` so the p95 < 400ms claim
+  is measured, not asserted (the capture path is in
+  `apps/api/src/modules/memory/`).
+- Keep a running note of daily-use streak + the first correct "forgotten" recall.
+
+## Acceptance criteria
+
+- [ ] All five criteria are tracked somewhere durable in the repo.
+- [ ] ACK latency is actually measured (not guessed).
+- [ ] When all five are met, this issue is closed — and that close is the signal
+      to start Phase 1 implementation.
+
+## Sequencing
+
+This gates **implementation** of every Phase 1 architecture issue below. The
+design work in those issues can proceed in parallel; only coding against them
+waits on this close.
+"""
+
+# ═══════════════════════════ PHASE 1 — DESIGN ══════════════════════════════
+# Filed through the architect lens. Each is the design ticket that must be
+# settled before its implementation tickets are filed (via batch-github-issues
+# with `Blocked by: #<this>`).
+
+[[issues]]
+key = "arch-encoder"
+title = "arch(memory): the encoder pipeline — type classification + structured memory_object (§04)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: memory", "type: architecture"]
+blocked_by = []
+body = """
+## Context
+
+The encoder is the single biggest gap between spec and code, and the **keystone**
+for all of Phase 1. Today the write path is a faithful Phase 0 stub:
+`apps/api/src/modules/memory/memory.service.ts` **hardcodes** `type = 'episodic'`
+and sets `salience = 0.6`, `confidence = 0.7` as constants; the async worker
+`encode-queue.ts` only **embeds** the text into pgvector and runs the one "dumb
+rule" that flips a future-time intention to `prospective`
+(`reminder-arm.ts`). As a result a row of modeled fields is **never written**:
+`summary`, `entities[]`, `tags[]`, `links[]` (always empty), `salience`/`confidence`
+(constant), `version` (never bumps), `provenance.history` (never appends),
+`typeAttrs` (only prospective is ever populated). The contracts already exist in
+[`packages/types/src/memory.ts`](packages/types/src/memory.ts) and the columns
+exist in [`apps/api/src/db/schema.ts`](apps/api/src/db/schema.ts) — they are
+inert because the encoder is a stub.
+
+[§04](architecture/mnemo-deep-dive/04-write-path.html) and
+[§11](architecture/mnemo-deep-dive/11-memory-object.html) specify the real
+encoder. This issue designs it.
+
+## Proposed Design
+
+Replace the stub `runEncode` with a real encode stage that calls the **fast/cheap
+model class** (via the model router — see the platform router issue) and emits
+one or more structured `memory_object` drafts, then persists + re-embeds.
+
+**Encoder output schema (§04.6):**
+```
+{ object_id, parent_capture, type, summary, entities[]:{key,text,role,resolved},
+  salience:[0..1], suggested_ttl (ISO-8601 dur | null), trigger?, confidence:[0..1],
+  encoder_version }
+```
+
+- **Type classification** — replace the hardcoded `episodic` with a real
+  classifier over the 5 types. **Open question below: reconcile taxonomy** (spec
+  §06 uses `reflective`/`identity`; code uses `emotional`/`procedural`).
+- **Summary** — encoder writes the structured `summary` (used by FTS + recall
+  reconstruction); re-embed off the summary.
+- **Entities / tags** — NER/keyword pass fills `entities[]` (with `resolved`
+  flag) and `tags[]`.
+- **Salience + suggested_ttl + confidence** — derived per object, replacing the
+  constants. These feed §06 heat and §05 ranking; confidence must be *real*
+  before any calibration eval is meaningful.
+- **Per-type `typeAttrs`** — populate episodic `participants`/`location`,
+  semantic `subject`/`predicate`, emotional `valence`/`arousal`, procedural
+  `steps`.
+- **Multi-object split (§04.5)** — one capture may yield N objects sharing
+  `parent_capture_key` + `origin_text`; each typed/embedded/scheduled
+  independently.
+- **`encoder_version` stamping** — enables backfill (`WHERE encoder_version <
+  current`) and versioned re-encode without destroying v1.
+- **Attention gate (§04.4)** — drop filler / self-cancels ("scratch that") and
+  near-duplicates (cosine ≥ 0.94 within a 5-minute window; later folded into
+  earlier, salience bumped). Bias: *when in doubt, keep* (tag `low_confidence`,
+  short TTL). NOTE: VAD/audio sub-rules are out of scope (text-only, #46).
+
+## Alternatives Considered
+
+| Option | Pros | Cons | Rejected because |
+|---|---|---|---|
+| One big "encode" LLM call returning the whole object | Simple; one round-trip | Hard to test stages; one bad field fails all | Prefer discrete, independently-testable stages behind one worker |
+| Keep deterministic stub, hand-label later | Zero model cost | Never produces a brain | This *is* the Phase 1 work — the stub was Phase 0 |
+| Split into separate Encoder/Linker/Scheduler agents now (§09) | Matches end-state roster | Multi-agent orchestration is Phase 1-late / Phase 2 | Start as stages in one worker; graduate to agents on the §02.5 trigger |
+
+## Open Questions
+
+- [ ] **Type taxonomy reconciliation (needs decision before start):** spec §06
+      half-lives are keyed on `episodic/prospective/reflective/semantic/identity`;
+      code models `episodic/semantic/prospective/emotional/procedural`. Pick one
+      set and map half-lives accordingly. Affects `MEMORY_TYPES` in
+      `packages/types` and the heat table.
+- [ ] Which fast model for classification/summary (gpt-4o-mini-class is wired via
+      #48)? Confirm cost per encode stays on the cheap tier (the §12 "cardinal
+      sin" is a strong model on the ingest path).
+- [ ] Idempotency: adopt UUIDv7 capture key + `uuid5(capture_key, n)` child ids
+      with `ON CONFLICT DO NOTHING`, or keep the current idempotency-key column?
+- [ ] Multi-object split in Phase 1, or defer split and ship single-object
+      enrichment first?
+
+## Acceptance Criteria
+
+- [ ] Design doc / ADR for the encode stage + output schema merged.
+- [ ] Taxonomy decision recorded (the blocker above is resolved).
+- [ ] Implementation tickets filed (`Blocked by: #<this>`): (1) type classifier,
+      (2) summary generation, (3) entities/tags extraction, (4) salience/confidence
+      derivation, (5) per-type typeAttrs, (6) attention gate (filler + near-dup),
+      (7) multi-object split, (8) encoder_version + backfill.
+- [ ] Each ticket has a hermetic test using the **fake** provider so CI stays offline.
+
+## Risk & Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Strong model leaks onto ingest path → 10× cost | Med | High | Force cheap class at the router; assert in a test |
+| Classifier mislabels → wrong half-life/forgetting | Med | Med | Confidence-gate; consolidation (§08 J5) reconciles later |
+| Re-embedding on every summary rewrite churns cost | Med | Med | Embedding cache — skip re-embed when source unchanged (§12 L2) |
+
+## Affected Modules
+
+`apps/api/src/modules/memory/` (encode-queue, memory.service, reminder-arm),
+`packages/types/src/memory.ts`, `apps/api/src/db/schema.ts`, `packages/core`.
+
+## Priority Rationale
+
+**Priority: P1.** It is the root of the Phase 1 DAG — heat (§06), hybrid recall
+(§04/§05), and consolidation (§08) are all blocked on the encoder writing real
+`type`, `summary`, `entities`, and `salience`. Nothing in Phase 1 is meaningful
+until these fields stop being dead. (Notably, no existing epic covers the
+encoder — this fills that gap.)
+"""
+
+[[issues]]
+key = "arch-model-router"
+title = "arch(platform): model router + cost chokepoint (LiteLLM-style class routing) (§09/§12)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: architecture"]
+blocked_by = []
+body = """
+## Context
+
+Every model call should pass through **one chokepoint** that picks a model *class*
+(`fast` vs `strong`), enforces per-user/per-route budget caps, logs cost, and
+allows hot-swapping a model via config (§09.8, §12.3). Today we have provider
+seams for embedding/LLM/transcription (`apps/api/src/modules/memory/{embedding,
+llm,transcription}/`, fake-by-default, OpenAI added in #48/#66) but **no class
+router and no cost governance**. §10.7 calls this "costly to retrofit" — adopt it
+early even though the agent roster itself is deferred.
+
+## Proposed Design
+
+A thin router in front of the existing LLM provider seam:
+- Agents/stages request a **class** (`fast` | `strong`), not a vendor.
+- Config maps class → model + fallback chain + `max_budget` (e.g. `fast` →
+  gpt-4o-mini / haiku, fallback groq-llama; `strong` → sonnet, fallback opus).
+- Per-call cost computed and logged; per-user / per-route hard ceilings reject
+  over-budget calls (§12 L5).
+- Wire the encoder to `fast` and recall to `strong` (§12: cheap-on-ingest,
+  strong-on-recall — the "cardinal sin" guard).
+
+## Alternatives Considered
+
+| Option | Pros | Cons | Rejected because |
+|---|---|---|---|
+| Adopt the `litellm` library | Batteries-included routing/budgets | Python-side; our API is TS | Build a thin TS router over the existing seam; revisit if cognition splits to Python |
+| Defer until multi-agent (§09) | Less now | Retrofitting cost control across N call sites later is painful | §10.7 explicitly says adopt the chokepoint early |
+
+## Open Questions
+
+- [ ] TS router vs adopting an existing gateway (Portkey/OpenRouter)?
+- [ ] Where do budgets live (per-user column vs in-memory counters)?
+- [ ] Is cost telemetry surfaced in the admin ops dashboard now or later?
+
+## Acceptance Criteria
+
+- [ ] Design merged; implementation tickets filed (`Blocked by: #<this>`): router
+      + class config; budget caps; cost telemetry; cheap/strong wiring.
+- [ ] A test asserts the ingest path can only use the `fast` class.
+
+## Affected Modules
+
+`apps/api/src/modules/memory/llm/`, a new `platform/model-router`, admin ops dash.
+
+## Priority Rationale
+
+**Priority: P1.** Unblocks real encoder economics, the eval judge (#22), and the
+private-tier routing in the vault epic (#21). Cheap now, expensive later. Extends
+the OpenAI provider work (#48/#66) and is the foundation of epic #23.
+"""
+
+[[issues]]
+key = "arch-privacy-foundations"
+title = "arch(platform): privacy foundations — user-isolation invariant, soft-delete, isPrivate hardening (§11/§12)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: architecture"]
+blocked_by = []
+body = """
+## Context
+
+§03.8 makes user isolation a *correctness* invariant ("every store query carries
+`user_id`"), and §11/§12 make "never lose / never expose a memory" load-bearing.
+Two pieces are foundational (not Phase 2): the **isolation invariant** and
+**soft-delete** ("never hard-delete"). The heavy **vault / envelope-encryption**
+work is correctly Phase 2 (epic #21). Today `isPrivate` exists but enforcement is
+partial, and there's no audited soft-delete/erasure path.
+
+## Proposed Design
+
+- **Isolation invariant:** audit every repository method so `user_id` is a
+  mandatory predicate; add a test that a cross-user read is impossible to express.
+- **Soft-delete:** user delete sets a tombstone (`status='tombstoned'`, already
+  modeled) + hides from recall; source row retained; purge is a separate audited
+  job — never a hard `DELETE` on the source.
+- **`isPrivate` hardening:** audit every LLM/embedding call site to *prove*
+  private memories are never sent to a third-party model; add assertions/tests.
+  (Full per-user DEK/KEK envelope encryption + vault tier + crypto-shred =
+  Phase 2, epic #21 — explicitly out of scope here.)
+
+## Open Questions
+
+- [ ] Does `isPrivate` exclude a memory from embedding entirely, or embed locally
+      only? (Phase 0 stance: excluded from all third-party LLM contexts.)
+- [ ] Soft-delete UX surface in admin/mobile now, or API-only?
+
+## Acceptance Criteria
+
+- [ ] Design merged; tickets filed (`Blocked by: #<this>`): isolation audit+test;
+      soft-delete + tombstone-aware recall; isPrivate call-site audit+test.
+- [ ] A regression test fails if any LLM/embedding call can receive a private memory.
+
+## Affected Modules
+
+`apps/api/src/modules/memory/` (repository, recall, encode), `auth`.
+
+## Priority Rationale
+
+**Priority: P1.** These are correctness/trust invariants that should hold from
+the first real user, independent of the Phase 2 vault. Cheap, and they de-risk
+the entire privacy story (epic #21) by getting the foundations right early.
+"""
+
+[[issues]]
+key = "arch-notification-policy"
+title = "arch(notifications): triage, budget, quiet-hours, dismissal feedback (§07)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: notifications", "type: architecture"]
+blocked_by = ["arch-encoder"]
+body = """
+## Context
+
+Phase 0 ships "one dumb reminder rule": `reminder-arm.ts` flips a future-time
+intention to `prospective`, arms a pg-boss **delayed** job, and on fire sends a
+push (Expo/Fake) — `apps/api/src/modules/notifications/`. §07 specifies the real
+policy: four trigger sources → a triage scorer → a gate that pushes, batches into
+a digest, or stays silent, with anti-spam as the load-bearing P0 ("one useless
+ping → permanent mute"). This is epic **#18**.
+
+## Proposed Design
+
+- **Triage scorer:** `score = urgency(fire_at,lead) × (salience ×
+  feedback_multiplier)`; class thresholds **≥0.85 INTERRUPT / ≥0.55 TIMELY /
+  ≥0.25 DIGEST / else SILENT**; context match `×1.25`.
+- **Quiet hours / circadian:** default `22:00–08:00` local (IANA tz from device);
+  non-INTERRUPT held + re-evaluated at window end.
+- **Token-bucket backpressure:** refill ~4/hr, capacity 6, INTERRUPT exempt;
+  overflow → digest queue, coalesced into one morning-slot (8:30 local) ping.
+- **Deadline-decay ramp:** lead times `[7d, 1d, 3h, 30m]`, urgency `0→1`, with a
+  `completed` signal that cancels remaining timers.
+- **Feedback loop:** outcome → salience delta (engaged +0.15 … dismissed −0.18),
+  topic multiplier clamped 0.4–1.6; 3 dismissals → propose mute.
+- **Idempotent delivery key:** `notify:{object_id}:{lead_index}`.
+
+## Open Questions
+
+- [ ] Multi-lead durable timers on pg-boss vs waiting for Temporal (§02.5 P05
+      trigger)? Lean pg-boss with multiple delayed jobs for now.
+- [ ] Where does the dismissal/engagement signal originate (mobile push action,
+      admin feed)? Needs a client surface.
+- [ ] Insight-sourced nudges depend on consolidation (§08 J6) — defer that source.
+
+## Acceptance Criteria
+
+- [ ] Design merged; tickets filed (`Blocked by: #<this>`): triage scorer; unified
+      delivery pipe; quiet hours; token bucket; digest coalescing; deadline-decay
+      ramp; feedback loop; idempotent key.
+- [ ] Targets noted as test goals: ~0% pushes in quiet hours, ≥70% bursts
+      collapsed into one digest.
+
+## Affected Modules
+
+`apps/api/src/modules/notifications/`, `module: memory` (salience), mobile (push actions).
+
+## Priority Rationale
+
+**Priority: P1.** Proactive-but-not-annoying is a Phase 1 exit criterion
+(dismissal rate < 20%). Blocked on the encoder because triage multiplies by a
+*real* salience — today salience is a constant 0.6.
+"""
+
+[[issues]]
+key = "arch-heat-tiering"
+title = "arch(memory): per-type heat + continuous tiering engine (§06)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: shared", "module: memory", "type: architecture"]
+blocked_by = ["arch-encoder"]
+body = """
+## Context
+
+Heat today is a single global **7-day** half-life computed **once at capture** in
+[`packages/core/src/heat.ts`](packages/core/src/heat.ts) (`computeHeat =
+recency_decay · log(1+freq) · salience`). §06 specifies a continuous engine:
+per-type half-lives, a recompute job, hysteresis, and a forgetting GC. This is
+epic **#14**.
+
+## Proposed Design
+
+- **Per-type half-lives (§06.1):** `hl = HALF_LIFE[type] · (1 + salience)` with
+  the spec table (episodic 14d, prospective 3d, semantic 365d, …). Reconcile the
+  type taxonomy first (see arch-encoder open question).
+- **Recompute on access:** read path stamps `last_access`, bumps `access_count`,
+  recomputes heat (re-warming).
+- **Scheduled recompute job (pg-boss):** candidate SELECT on staleness, 500-row
+  batches, recompute + re-tier.
+- **Hysteresis / dwell:** promote/demote bands with a 0.02 dead-band; per-tier
+  `min_dwell_time` (HOT 1h / WARM 6h / COOL 24h); explicit recall bypasses dwell.
+- **Forgetting GC:** accelerate decay past `ttl_at`; decay index priority + (later)
+  graph edge weights; **never** delete source rows.
+- **Text-only scope:** target **HOT / WARM / COOL** only. Freeze/thaw to COLD/
+  FROZEN needs object storage (dropped, #46) — explicitly Phase 2.
+
+## Open Questions
+
+- [ ] `reflective`/`identity` (spec) vs `emotional`/`procedural` (code) half-lives
+      — resolved by the arch-encoder taxonomy decision.
+- [ ] `user_freq_norm` (per-user rolling max) — materialize or compute on the fly?
+- [ ] Materialized `heat` column vs computed-on-read (§02.5 P09 trigger)?
+
+## Acceptance Criteria
+
+- [ ] Design merged; tickets filed (`Blocked by: #<this>`): per-type half-life
+      table; recompute-on-access; scheduled recompute job; hysteresis+dwell;
+      forgetting GC.
+- [ ] Phase 1 exit goal noted: >70% of corpus demoted to WARM/COOL, HOT recall
+      sub-200ms.
+
+## Affected Modules
+
+`packages/core/src/heat.ts`, `apps/api/src/modules/memory/`, `db/schema.ts`,
+new pg-boss tiering worker.
+
+## Priority Rationale
+
+**Priority: P1.** Tiering "measurably cuts cost" is a Phase 1 exit criterion.
+Blocked on the encoder for real `type` (drives half-life) and `salience`. Its
+heat-recompute is reused by consolidation J3 — build it once.
+"""
+
+[[issues]]
+key = "arch-hybrid-doorways"
+title = "arch(recall): hybrid retrieval doorways in Postgres — FTS + trigram + temporal + graph (§04/§05)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: recall", "type: architecture"]
+blocked_by = ["arch-encoder"]
+body = """
+## Context
+
+Recall today has **one doorway**: vector ANN over pgvector. §04 step-4 and §05.3
+specify **four** retrieval doorways, all of which can live **inside Postgres** at
+this phase (§10.6 "don't run five datastores day one"): vector (have it),
+keyword/fuzzy (pg FTS + `pg_trgm`), temporal (B-tree on timestamp), and
+associative graph (`pg/AGE` or recursive CTE over `links[]`). This is the day-1
+form of epic **#16** (knowledge graph) and the index layer for the read-path SM.
+
+## Proposed Design
+
+- **Keyword/fuzzy:** trigram + FTS indexes on `summary`/`text`
+  (`ix_mo_content_trgm`, `ix_mo_summary_trgm` per §11.4); returns bm25 + headline.
+- **Temporal:** B-tree range index for "when did I / last-occurrence" queries.
+- **Associative graph:** entity nodes + memory→entity edges from the encoder's
+  `entities[]`; 1–2 hop walk via recursive CTE or `pg/AGE` (Neo4j is the Phase 2
+  graduate-to under epic #20, gated on >3 hops @ p95>200ms).
+- Each retriever returns `[{object_id, score, …}]` for the fusion step (owned by
+  the read-path SM issue).
+
+## Open Questions
+
+- [ ] `pg/AGE` extension vs plain recursive CTE for the graph? (CTE is zero new
+      extensions; AGE is closer to the end-state.)
+- [ ] Do we populate `links[]` (jsonb on the row) or a separate edge table?
+- [ ] FTS config/language and trigram thresholds.
+
+## Acceptance Criteria
+
+- [ ] Design merged; tickets filed (`Blocked by: #<this>`): FTS+trgm index +
+      retriever; B-tree temporal retriever; entity/edge model + graph-walk retriever.
+- [ ] Each retriever has a test on a seeded fixture corpus (see #59 seed script).
+
+## Affected Modules
+
+`apps/api/src/modules/memory/` (repository, recall), `db/schema.ts` (indexes,
+edges), `packages/types`.
+
+## Priority Rationale
+
+**Priority: P1.** "Graph-walk recall beats pure-vector on a held-out set" is a
+Phase 1 exit criterion. Blocked on the encoder for `summary` (FTS) and
+`entities[]` (graph). Prerequisite for fusion in the read-path SM.
+"""
+
+[[issues]]
+key = "arch-read-path"
+title = "arch(recall): recall as a read-path state machine — plan→fuse→rerank→reconstruct→confidence (§05)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: recall", "type: architecture"]
+blocked_by = ["arch-hybrid-doorways"]
+body = """
+## Context
+
+Recall today is a single ANN call + flat heat-rank + LLM answer gated by
+`RECALL_MIN_SCORE`. §05 specifies a state machine: **plan → parallel fan-out →
+fuse → rerank → reconstruct (cited) → confidence gate → (on miss) spreading
+activation**. This is epic **#13**.
+
+## Proposed Design
+
+- **Query planner:** classify query (LOOKUP / TEMPORAL / SUMMARIZE / OPEN), emit
+  per-doorway `k`, weights (α/β/γ/δ), `budget_ms`, reconstruct mode.
+- **Fusion:** Reciprocal Rank Fusion (**K=60**) over the heterogeneous doorway
+  lists.
+- **Rerank:** cross-encoder (bge-reranker class) on top ~30; plus heat bonus
+  `δ·heat` (per-tier half-life from arch-heat-tiering).
+- **Reconstruction:** LLM answers using **only** top-k; every claim carries a
+  `[m-id]` citation; a **citation verifier** strips uncited claims.
+- **Confidence bands (§05.6):** ≥0.75 answer · 0.45–0.75 hedge/clarify · <0.45
+  honest miss (no fabrication). Replaces the single `RECALL_MIN_SCORE` floor and
+  fixes the #67 "cite on don't-know" symptom.
+- **Spreading activation (≤3 iters):** on miss, seed from partials, one-hop graph
+  walk, widen window, lower thresholds, re-fuse.
+- **Recall-is-rewrite:** bump `access_count`/`accessed_at`, recompute heat,
+  optionally rewrite `summary` (+`version`, append `provenance.history`) — closes
+  the loop with arch-encoder/heat.
+- **Tiny eval:** a hand-curated held-out question set to prove graph-walk > pure
+  vector (the *Phase 1* eval; the full CI-gated harness is Phase 2, epic #22).
+
+## Open Questions
+
+- [ ] Cross-encoder reranker provider (hosted vs local)? Adds a new model dep.
+- [ ] Working-set session cache (§05.9 says Redis) — in-process/PG for now?
+- [ ] Multi-turn ask context (#55) folds in here or stays separate?
+
+## Acceptance Criteria
+
+- [ ] Design merged; tickets filed (`Blocked by: #<this>`): query planner; RRF
+      fusion; cross-encoder rerank + heat bonus; grounded reconstruction; citation
+      verifier; confidence bands; spreading activation; recall-is-rewrite; tiny eval.
+- [ ] #67 folded in: no citations emitted on a sub-threshold "don't know".
+
+## Affected Modules
+
+`apps/api/src/modules/memory/` (recall, llm), `packages/core`, `config/env.ts`.
+
+## Priority Rationale
+
+**Priority: P1.** Recall quality is the product. Blocked on hybrid doorways
+(fusion needs ≥2) and transitively the encoder (citations need `summary`). The
+integration point of Phase 1 — build it after its inputs exist (§02.4: P07 is the
+sink, built last).
+"""
+
+[[issues]]
+key = "arch-consolidation"
+title = "arch(memory): nightly consolidation — compaction, summarize, belief migration, insight mining (§08)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: XL", "scope: backend", "module: memory", "type: architecture"]
+blocked_by = ["arch-encoder", "arch-heat-tiering"]
+body = """
+## Context
+
+Nothing runs at night today. §08 specifies a per-user nightly workflow of six
+ordered, idempotent, resumable jobs that turn raw captures into durable
+structure. This is epic **#15**.
+
+## Proposed Design
+
+A pg-boss scheduled per-user job (local-tz ~03:00), idempotent on `(user_id,
+night)`, short-circuiting on a quiet day, running:
+- **J1 Compaction:** cluster the day's captures on **cosine ≥ 0.86 AND ~90-min
+  window**; merge fragments into one richer object (union entities, max salience);
+  tombstone fragments with `superseded_by` + `merged_from` (reversible).
+- **J2 Summarize:** roll clusters up the abstraction ladder (episodic → semantic →
+  thematic) with `derived_from` back-edges.
+- **J3 Decay & re-tier:** reuse the arch-heat-tiering recompute over the corpus;
+  re-embed changed objects.
+- **J5 Belief migration:** compare new semantic objects vs stored beliefs on the
+  same subject/predicate; `agree/refine/contradict`; supersede only when more
+  recent AND more confident (+0.2), else flag `CHANGED_VIEW` for a gentle question.
+- **J6 Insight mining:** mine themes / neglected intents / emotional patterns;
+  score `usefulness − cost`; pass survivors to the notification policy (§07).
+- (**J4 Hebbian link strengthening** needs a co-activation recall log + richer
+  graph — defer to its own ticket.)
+
+## Open Questions
+
+- [ ] **Spike: Temporal vs pg-boss** for durable/resumable nightly workflows
+      (§02.5 P08 trigger). Lean: emulate idempotent+resumable on pg-boss now.
+- [ ] Batch model tier for the strong-model roll-ups (§12 L3) — depends on router.
+- [ ] Per-user timezone field needs adding to the user model.
+
+## Acceptance Criteria
+
+- [ ] Design merged (incl. the Temporal-vs-pg-boss spike outcome); tickets filed
+      (`Blocked by: #<this>`): scheduler; J1; J2; J3; J5; J6; merge-reversal.
+- [ ] Phase 1 exit goal noted: runs unattended 14 nights, zero data-loss
+      incidents (idempotent, resumable).
+
+## Affected Modules
+
+`apps/api/src/modules/memory/`, new `consolidation` worker, `db/schema.ts`
+(tombstones, derived_from, user tz), `module: notifications` (J6 → §07).
+
+## Priority Rationale
+
+**Priority: P1.** "Nightly consolidation runs unattended for 14 nights" is a
+Phase 1 exit criterion. Blocked on the encoder (needs real typed/summarized
+objects to consolidate) and heat-tiering (J3 reuses its recompute). Built late in
+Phase 1 — it needs a corpus worth consolidating.
+"""

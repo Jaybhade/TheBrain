@@ -1,0 +1,47 @@
+{
+  "phase0-exit-gate": {
+    "number": 73,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/73",
+    "title": "roadmap: Phase 0 exit-gate \u2014 the dogfood criteria that unlock Phase 1"
+  },
+  "arch-encoder": {
+    "number": 74,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/74",
+    "title": "arch(memory): the encoder pipeline \u2014 type classification + structured memory_object (\u00a704)"
+  },
+  "arch-model-router": {
+    "number": 75,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/75",
+    "title": "arch(platform): model router + cost chokepoint (LiteLLM-style class routing) (\u00a709/\u00a712)"
+  },
+  "arch-privacy-foundations": {
+    "number": 76,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/76",
+    "title": "arch(platform): privacy foundations \u2014 user-isolation invariant, soft-delete, isPrivate hardening (\u00a711/\u00a712)"
+  },
+  "arch-notification-policy": {
+    "number": 77,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/77",
+    "title": "arch(notifications): triage, budget, quiet-hours, dismissal feedback (\u00a707)"
+  },
+  "arch-heat-tiering": {
+    "number": 78,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/78",
+    "title": "arch(memory): per-type heat + continuous tiering engine (\u00a706)"
+  },
+  "arch-hybrid-doorways": {
+    "number": 79,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/79",
+    "title": "arch(recall): hybrid retrieval doorways in Postgres \u2014 FTS + trigram + temporal + graph (\u00a704/\u00a705)"
+  },
+  "arch-read-path": {
+    "number": 80,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/80",
+    "title": "arch(recall): recall as a read-path state machine \u2014 plan\u2192fuse\u2192rerank\u2192reconstruct\u2192confidence (\u00a705)"
+  },
+  "arch-consolidation": {
+    "number": 81,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/81",
+    "title": "arch(memory): nightly consolidation \u2014 compaction, summarize, belief migration, insight mining (\u00a708)"
+  }
+}
