@@ -176,13 +176,14 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
-  async listByUser(userId: string, limit: number): Promise<Memory[]> {
+  async listByUser(userId: string, limit: number, offset = 0): Promise<Memory[]> {
     const rows = await db
       .select()
       .from(memories)
       .where(eq(memories.userId, userId))
       .orderBy(desc(memories.heat))
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
     return rows.map(toMemory);
   }
 

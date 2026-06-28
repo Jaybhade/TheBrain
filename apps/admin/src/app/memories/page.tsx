@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import { appendPage, initialPageState, type PageState } from '@/lib/pagination';
 import type { Memory } from '@thebrain/types';
+
+const PAGE_SIZE = 20;
 
 function tierColor(tier: string): string {
   switch (tier) {
@@ -41,10 +44,25 @@ export default function MemoriesPage() {
   const { token, initializing } = useAuth();
   const router = useRouter();
 
-  const [memories, setMemories] = useState<Memory[]>([]);
+  const [page, setPage] = useState<PageState<Memory>>(() => initialPageState<Memory>());
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
 
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  // The latest page state lives in a ref so the IntersectionObserver callback
+  // (registered once) always reads the current cursor without re-subscribing.
+  const stateRef = useRef(page);
+  const loadingMoreRef = useRef(false);
+
+  // Mirror the latest page state into the ref (kept out of render per the
+  // refs-during-render lint rule) so loadMore reads the current cursor.
+  useEffect(() => {
+    stateRef.current = page;
+  }, [page]);
+
+  // First page + total count on mount.
   useEffect(() => {
     if (initializing) return;
     if (!token) {
@@ -52,9 +70,14 @@ export default function MemoriesPage() {
       return;
     }
     let cancelled = false;
-    api.listMemories(token, 20)
-      .then(result => {
-        if (!cancelled) setMemories(result.items);
+    Promise.all([
+      api.listMemories(token, { limit: PAGE_SIZE }),
+      api.getAdminStats(token).then(s => s.memoryCount).catch(() => null),
+    ])
+      .then(([firstPage, count]) => {
+        if (cancelled) return;
+        setPage(appendPage(initialPageState<Memory>(), firstPage));
+        if (count !== null) setTotal(count);
       })
       .catch(err => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load memories');
@@ -65,14 +88,48 @@ export default function MemoriesPage() {
     return () => { cancelled = true; };
   }, [token, initializing, router]);
 
+  // Fetch + append the next page. Guarded so overlapping scroll events and a
+  // null cursor (end of list) never trigger a duplicate or runaway fetch.
+  const loadMore = useCallback(() => {
+    const current = stateRef.current;
+    if (!token || loadingMoreRef.current || !current.hasMore || current.cursor === null) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    api.listMemories(token, { limit: PAGE_SIZE, cursor: current.cursor })
+      .then(next => setPage(prev => appendPage(prev, next)))
+      .catch(err => setError(err instanceof Error ? err.message : 'Failed to load more memories'))
+      .finally(() => {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      });
+  }, [token]);
+
+  // Infinite scroll: observe a sentinel at the bottom of the list. When it
+  // scrolls into view, pull the next page (loadMore self-guards on hasMore).
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) loadMore();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadMore, loading]);
+
   if (initializing || !token) return null;
+
+  const memories = page.items;
+  const reachedEnd = !loading && !page.hasMore && memories.length > 0;
 
   return (
     <main style={{ maxWidth: 1000, margin: '0 auto', padding: '48px 24px' }}>
       <p style={{ color: 'var(--accent)', fontSize: 11, letterSpacing: '.2em', marginBottom: 8 }}>
         MEMORIES
       </p>
-      <h1 style={{ fontSize: 32, fontWeight: 700, marginBottom: 32 }}>Memory store</h1>
+      <h1 style={{ fontSize: 32, fontWeight: 700, marginBottom: 8 }}>Memory store</h1>
+      <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 32, minHeight: 18 }}>
+        {total !== null ? `${total.toLocaleString()} ${total === 1 ? 'memory' : 'memories'}` : ''}
+      </p>
 
       {loading && (
         <p style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
@@ -149,6 +206,22 @@ export default function MemoriesPage() {
               })}
             </tbody>
           </table>
+
+          {/* Infinite-scroll sentinel: the observer fires loadMore when this
+              row enters the viewport while another page remains. */}
+          <div ref={sentinelRef} style={{ height: 1 }} />
+
+          {loadingMore && (
+            <p style={{ color: 'var(--muted)', fontSize: 13, textAlign: 'center', padding: '16px 0' }}>
+              Loading more…
+            </p>
+          )}
+
+          {reachedEnd && (
+            <p style={{ color: 'var(--muted)', fontSize: 13, textAlign: 'center', padding: '16px 0' }}>
+              You&apos;ve reached the end.
+            </p>
+          )}
         </div>
       )}
     </main>

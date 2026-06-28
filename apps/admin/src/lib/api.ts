@@ -82,8 +82,14 @@ export const api = {
   logout() {
     return rawRequest<{ success: boolean }>('/auth/logout', { method: 'POST' });
   },
-  listMemories(token: string, limit = 20) {
-    return request<Paginated<Memory>>(`/memory?limit=${limit}`, undefined, token);
+  /**
+   * One page of the user's memories (hottest first). Pass a `cursor` (the
+   * previous page's `nextCursor`) to fetch the next page; omit it for the first.
+   */
+  listMemories(token: string, opts: { limit?: number; cursor?: string } = {}) {
+    const params = new URLSearchParams({ limit: String(opts.limit ?? 20) });
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    return request<Paginated<Memory>>(`/memory?${params.toString()}`, undefined, token);
   },
   getAdminStats(token: string) {
     return request<{

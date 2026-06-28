@@ -7,6 +7,7 @@ import type {
   Memory,
   MemoryType,
   MemoryTypeAttrs,
+  Paginated,
 } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
@@ -38,6 +39,17 @@ function defaultTypeAttrs(type: MemoryType): MemoryTypeAttrs {
     case 'procedural':
       return { steps: [] };
   }
+}
+
+/**
+ * Decode an offset-as-cursor token → a non-negative integer offset. A missing,
+ * empty, or non-numeric cursor (and any negative value) is treated as the first
+ * page (offset 0), so a malformed cursor can never skip or rewind the list.
+ */
+function decodeCursor(cursor?: string): number {
+  if (!cursor) return 0;
+  const offset = Number.parseInt(cursor, 10);
+  return Number.isInteger(offset) && offset > 0 ? offset : 0;
 }
 
 /** Postgres unique-constraint violation (SQLSTATE 23505). */
@@ -202,9 +214,22 @@ export const memoryService = {
     return { memoryId: memory.id, accepted: true, enqueue: true };
   },
 
-  /** REMEMBER — the user's working set, hottest first. */
-  async list(userId: string, limit: number): Promise<Memory[]> {
-    return memoryRepository.listByUser(userId, limit);
+  /**
+   * REMEMBER — the user's working set, hottest first, paginated.
+   *
+   * Offset-as-cursor: the `cursor` is a stringified non-negative integer offset
+   * ("20", "40", …); the first page passes no cursor (offset 0). To compute
+   * `nextCursor` reliably we fetch `limit + 1` rows — if more than `limit` came
+   * back there's another page, so we trim to `limit` and hand back the next
+   * offset; otherwise we've reached the end and return `null` (no spinner loop).
+   */
+  async list(userId: string, limit: number, cursor?: string): Promise<Paginated<Memory>> {
+    const offset = decodeCursor(cursor);
+    const rows = await memoryRepository.listByUser(userId, limit + 1, offset);
+    if (rows.length > limit) {
+      return { items: rows.slice(0, limit), nextCursor: String(offset + limit) };
+    }
+    return { items: rows, nextCursor: null };
   },
 
   /**

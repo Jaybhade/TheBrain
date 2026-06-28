@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
+import type { PaginationQuery } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
@@ -26,8 +27,12 @@ export const memoryController = {
   },
 
   async list(req: Request, res: Response) {
-    const items = await memoryService.list(userId(req), req.query.limit as unknown as number);
-    return ok(res, { items, nextCursor: null });
+    // The route's `validate({ query: paginationQuerySchema })` has already
+    // coerced/defaulted `limit` and narrowed the optional `cursor` onto
+    // `req.query` (Express 5 read-only getter, shadowed by the middleware).
+    const { limit, cursor } = req.query as unknown as PaginationQuery;
+    const page = await memoryService.list(userId(req), limit, cursor);
+    return ok(res, page);
   },
 
   async ask(req: Request, res: Response) {
