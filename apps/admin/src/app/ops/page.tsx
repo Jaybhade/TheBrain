@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import { statusBadge } from '@/lib/health';
 
 type HealthData = {
   services: Record<string, { status: string }>;
@@ -17,29 +18,34 @@ type StatsData = {
 
 const NATS_URL = process.env.NEXT_PUBLIC_NATS_URL ?? 'http://localhost:8222';
 
-const SERVICE_META: Record<string, { label: string; description: string; dashboardUrl: string }> = {
+// Display metadata per known service. `dashboardUrl` is optional — services
+// without an operator dashboard (e.g. the pg-boss queue) simply omit the link.
+// Unknown services still render (see iteration below) using their raw key.
+const SERVICE_META: Record<string, { label: string; description: string; dashboardUrl?: string }> = {
   postgres: {
     label: 'Postgres',
     description: 'Primary relational store — users, memories, refresh tokens.',
     dashboardUrl: 'http://localhost:5432',
   },
+  queue: {
+    label: 'Encode Queue',
+    description: 'Durable pg-boss job queue (Postgres-backed) for the encode pipeline.',
+  },
   redis: {
     label: 'Redis',
-    description: 'Cache layer and session store.',
+    description: 'Reserved — not in use this phase.',
     dashboardUrl: 'http://localhost:6379',
   },
   nats: {
     label: 'NATS',
-    description: 'Async messaging backbone for encode pipeline jobs.',
+    description: 'Reserved — not in use this phase.',
     dashboardUrl: NATS_URL,
   },
 };
 
-function statusDotColor(status: string): string {
-  if (status === 'ok') return 'var(--live)';
-  if (status === 'error') return '#ff4d4d';
-  return 'var(--muted)'; // unconfigured or unknown
-}
+// Preferred display order; any service returned by the API but not listed here
+// is appended so future services appear automatically (#57).
+const PREFERRED_ORDER = ['postgres', 'queue', 'redis', 'nats'];
 
 function tierColor(tier: string): string {
   if (tier === 'hot') return 'var(--accent)';
@@ -92,7 +98,16 @@ export default function OpsPage() {
 
   if (initializing || !token) return null;
 
-  const serviceOrder = ['postgres', 'redis', 'nats'];
+  // Iterate over every service the API returns (postgres, queue, redis, nats,
+  // and any future addition), ordered by PREFERRED_ORDER with unknowns last.
+  const serviceKeys = Object.keys(health?.services ?? {});
+  const serviceOrder = serviceKeys.length > 0
+    ? [...serviceKeys].sort((a, b) => {
+        const ia = PREFERRED_ORDER.indexOf(a);
+        const ib = PREFERRED_ORDER.indexOf(b);
+        return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
+      })
+    : PREFERRED_ORDER;
 
   return (
     <main style={{ maxWidth: 960, margin: '0 auto', padding: '48px 24px' }}>
@@ -143,6 +158,7 @@ export default function OpsPage() {
             const meta = SERVICE_META[key];
             const svc = health?.services[key];
             const status = svc?.status ?? (loading ? '…' : 'unknown');
+            const badge = statusBadge(status);
             return (
               <div
                 key={key}
@@ -162,7 +178,7 @@ export default function OpsPage() {
                       width: 8,
                       height: 8,
                       borderRadius: '50%',
-                      background: loading ? 'var(--muted)' : statusDotColor(status),
+                      background: loading ? 'var(--muted)' : badge.color,
                       flexShrink: 0,
                     }}
                   />
@@ -175,12 +191,12 @@ export default function OpsPage() {
                   <span
                     style={{
                       fontSize: 11,
-                      color: loading ? 'var(--muted)' : statusDotColor(status),
+                      color: loading ? 'var(--muted)' : badge.color,
                       textTransform: 'uppercase',
                       letterSpacing: '.1em',
                     }}
                   >
-                    {loading ? 'checking…' : status}
+                    {loading ? 'checking…' : badge.label}
                   </span>
                   {meta?.dashboardUrl && (
                     <a
