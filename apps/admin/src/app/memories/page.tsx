@@ -17,6 +17,7 @@ import { MEMORY_TYPES, TIERS, type Memory, type MemoryType, type Tier } from '@t
 import { ErrorBanner } from '@/components/error-banner';
 import { EmptyState } from '@/components/empty-state';
 import { SkeletonRows } from '@/components/skeleton';
+import { MemoryDetail } from '@/components/memory-detail';
 import { toUserMessage } from '@/lib/errors';
 
 const PAGE_SIZE = 20;
@@ -70,6 +71,11 @@ export default function MemoriesPage() {
   // request per keystroke.
   const [searchInput, setSearchInput] = useState('');
   const [filters, setFilters] = useState<MemoryFilters>(emptyFilters);
+
+  // Detail slide-over (#53). Holds the clicked row's full memory; null = closed.
+  // The list stays mounted behind the overlay, so closing restores the exact
+  // scroll position with no route change or remount.
+  const [selected, setSelected] = useState<Memory | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   // The latest page state + active filters live in refs so the (registered
@@ -378,9 +384,11 @@ export default function MemoriesPage() {
                 return (
                   <tr
                     key={mem.id}
+                    onClick={() => setSelected(mem)}
                     style={{
                       borderBottom: '1px solid rgba(255,255,255,0.04)',
                       background: i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.015)',
+                      cursor: 'pointer',
                     }}
                   >
                     <td style={{ padding: '12px', color: 'var(--ink)', maxWidth: 400 }}>{truncated}</td>
@@ -425,6 +433,16 @@ export default function MemoriesPage() {
           )}
         </div>
       )}
+
+      {/* Detail slide-over (#53): an overlay over the still-mounted list, so
+          closing returns to the same scroll position. token is guaranteed
+          non-null here (the component early-returns above when it's falsy). */}
+      <MemoryDetail
+        key={selected?.id ?? 'closed'}
+        memory={selected}
+        token={token}
+        onClose={() => setSelected(null)}
+      />
     </main>
   );
 }

@@ -36,6 +36,21 @@ export const memoryController = {
     return ok(res, page);
   },
 
+  /**
+   * GET /memory/:id — owner-scoped detail (#53). The route validates `:id` is a
+   * uuid. A missing memory OR one owned by another user returns 404 (never 403):
+   * we don't leak the existence of someone else's memory.
+   */
+  async getById(req: Request, res: Response) {
+    // The route's `validate({ params })` has already narrowed `:id` to a uuid
+    // string; the Express type stays the loose `string | string[]`, so read it
+    // through the validated shape.
+    const { id } = req.params as unknown as { id: string };
+    const memory = await memoryService.getById(userId(req), id);
+    if (!memory) throw ApiError.notFound('Memory not found');
+    return ok(res, memory);
+  },
+
   async ask(req: Request, res: Response) {
     const result = await memoryService.ask(userId(req), req.body);
     return ok(res, result);

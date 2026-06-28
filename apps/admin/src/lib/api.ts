@@ -100,6 +100,15 @@ export const api = {
     if (opts.type) params.set('type', opts.type);
     return request<Paginated<Memory>>(`/memory?${params.toString()}`, undefined, token);
   },
+  /**
+   * Fetch one memory by id (#53). Used by the detail slide-over when drilling
+   * into a linked memory that isn't on the loaded page. Owner-scoped on the
+   * server: a memory you don't own (or an unknown id) surfaces as a thrown
+   * "Memory not found" error (404) the caller can render as a small note.
+   */
+  getMemory(token: string, id: string) {
+    return request<Memory>(`/memory/${id}`, undefined, token);
+  },
   getAdminStats(token: string) {
     return request<{
       userCount: number;

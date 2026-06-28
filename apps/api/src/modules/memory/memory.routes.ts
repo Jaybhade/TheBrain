@@ -1,7 +1,8 @@
 import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import multer from 'multer';
-import { askRequestSchema, captureRequestSchema, memoryListQuerySchema } from '@thebrain/types';
+import { z } from 'zod';
+import { askRequestSchema, captureRequestSchema, memoryListQuerySchema, uuid } from '@thebrain/types';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
@@ -42,3 +43,12 @@ memoryRouter.get(
 );
 
 memoryRouter.post('/ask', validate({ body: askRequestSchema }), asyncHandler(memoryController.ask));
+
+// Owner-scoped detail (#53). Registered LAST so the param route never shadows
+// the literal `/capture`, `/capture-voice`, `/ask` or `/` routes above. `:id`
+// is validated as a uuid (a non-uuid → 400, not a stray 404).
+memoryRouter.get(
+  '/:id',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.getById),
+);
