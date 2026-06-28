@@ -244,6 +244,18 @@ export const memoryService = {
   },
 
   /**
+   * GET ONE (#53) — fetch a single memory by id, owner-scoped. Returns the full
+   * `Memory` only when it belongs to `userId`. A missing row OR a row owned by
+   * someone else resolves to `null` (the controller maps that to 404, never
+   * 403 — we never leak the existence of another user's memory).
+   */
+  async getById(userId: string, id: string): Promise<Memory | null> {
+    const memory = await memoryRepository.findById(id);
+    if (!memory || memory.userId !== userId) return null;
+    return memory;
+  },
+
+  /**
    * ASK — the single Recall agent (§ 13.5): embed the query, ANN top-k over
    * pgvector, hand the hits to a fast LLM, and return a GROUNDED answer with
    * citations to the source memories + a calibrated confidence.
