@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import multer from 'multer';
-import { askRequestSchema, captureRequestSchema, paginationQuerySchema } from '@thebrain/types';
+import { askRequestSchema, captureRequestSchema, memoryListQuerySchema } from '@thebrain/types';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
@@ -37,7 +37,7 @@ memoryRouter.post(
 
 memoryRouter.get(
   '/',
-  validate({ query: paginationQuerySchema }),
+  validate({ query: memoryListQuerySchema }),
   asyncHandler(memoryController.list),
 );
 

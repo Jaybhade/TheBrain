@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isoDateTime, uuid } from './common.js';
+import { isoDateTime, paginationQuerySchema, uuid } from './common.js';
 import { tierSchema } from './heat.js';
 
 /**
@@ -218,6 +218,19 @@ export const memorySchema = z.object({
   lastAccessedAt: isoDateTime.nullable().default(null),
 });
 export type Memory = z.infer<typeof memorySchema>;
+
+/**
+ * Query for `GET /memory/` — pagination plus the optional browse filters (#56).
+ * Extends {@link paginationQuerySchema} (limit + cursor) with free-text `q` and
+ * exact `tier`/`type` filters. All filters are optional and compose (AND); `q`
+ * is trimmed and must be non-empty when present (a blank search is no filter).
+ */
+export const memoryListQuerySchema = paginationQuerySchema.extend({
+  q: z.string().trim().min(1).optional(),
+  tier: tierSchema.optional(),
+  type: memoryTypeSchema.optional(),
+});
+export type MemoryListQuery = z.infer<typeof memoryListQuerySchema>;
 
 /** The subset returned in list/recall results (no heavy fields). */
 export const memorySummarySchema = memorySchema.pick({

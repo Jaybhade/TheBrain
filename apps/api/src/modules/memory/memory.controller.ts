@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { PaginationQuery } from '@thebrain/types';
+import type { MemoryListQuery } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
@@ -27,11 +27,12 @@ export const memoryController = {
   },
 
   async list(req: Request, res: Response) {
-    // The route's `validate({ query: paginationQuerySchema })` has already
-    // coerced/defaulted `limit` and narrowed the optional `cursor` onto
-    // `req.query` (Express 5 read-only getter, shadowed by the middleware).
-    const { limit, cursor } = req.query as unknown as PaginationQuery;
-    const page = await memoryService.list(userId(req), limit, cursor);
+    // The route's `validate({ query: memoryListQuerySchema })` has already
+    // coerced/defaulted `limit`, narrowed the optional `cursor`, and validated
+    // the optional `q`/`tier`/`type` browse filters (#56) onto `req.query`
+    // (Express 5 read-only getter, shadowed by the middleware).
+    const { limit, cursor, q, tier, type } = req.query as unknown as MemoryListQuery;
+    const page = await memoryService.list(userId(req), limit, cursor, { q, tier, type });
     return ok(res, page);
   },
 
