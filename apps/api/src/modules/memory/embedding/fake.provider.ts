@@ -9,6 +9,8 @@ import type { EmbeddingProvider } from './provider.js';
  */
 export class FakeEmbeddingProvider implements EmbeddingProvider {
   readonly dimensions: number;
+  /** In-process, network-free — safe for private memories (#112). */
+  readonly isThirdParty = false;
 
   constructor(dimensions: number) {
     this.dimensions = dimensions;

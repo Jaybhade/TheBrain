@@ -104,6 +104,9 @@ function slug(text: string): string {
  * job. Used whenever no API key is set (or LLM_PROVIDER=fake).
  */
 export class FakeLlmProvider implements LlmProvider {
+  /** In-process, network-free — safe for private memories (#112). */
+  readonly isThirdParty = false;
+
   async answer(
     query: string,
     contexts: { id: string; text: string }[],

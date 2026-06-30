@@ -262,8 +262,11 @@ export const memoryService = {
    * 403 — we never leak the existence of another user's memory).
    */
   async getById(userId: string, id: string): Promise<Memory | null> {
-    const memory = await memoryRepository.findById(id);
-    if (!memory || memory.userId !== userId) return null;
+    // Owner-scoping is structural (#110): `findById` requires `userId` and
+    // filters by it in the query, so a row owned by someone else (or a missing
+    // one) already resolves to null — no convention check needed here.
+    const memory = await memoryRepository.findById(userId, id);
+    if (!memory) return null;
     // Tombstone-aware (#111): a soft-deleted memory reads as absent to the
     // owner — the same 404 as a never-existing id (the row is retained for the
     // audited purge job, but the request path must not surface it).

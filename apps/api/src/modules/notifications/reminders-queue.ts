@@ -79,7 +79,7 @@ export function scheduleReminder(memoryId: string, userId: string, deliverAt: Da
  * reminder is a no-op.
  */
 async function runReminder(memoryId: string, userId: string): Promise<void> {
-  const memory = await memoryRepository.findById(memoryId);
+  const memory = await memoryRepository.findById(userId, memoryId);
   if (!memory) return; // tombstoned/gone before the reminder fired — nothing to do.
 
   const attrs = memory.typeAttrs as Partial<ProspectiveAttrs>;

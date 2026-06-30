@@ -19,6 +19,8 @@ const ANTHROPIC_VERSION = '2023-06-01';
  * citation (§ 13.5).
  */
 export class ClaudeProvider implements LlmProvider {
+  /** Sends text to Anthropic's API — off-box, so private memories are excluded (#112). */
+  readonly isThirdParty = true;
   private readonly apiKey: string;
   private readonly model: string;
 

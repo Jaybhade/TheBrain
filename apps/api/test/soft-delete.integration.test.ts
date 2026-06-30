@@ -227,10 +227,13 @@ describe.skipIf(!dbReachable)('Soft-delete — tombstone, tombstone-aware recall
     expect(summary.retentionDays).toBe(retentionDays);
 
     // Stale row is GONE; the fresh tombstone and the active row are RETAINED.
-    expect(await memoryRepository.findById(staleId)).toBeNull();
-    const freshRow = await memoryRepository.findById(freshId);
+    // findById is owner-scoped (#110), so derive the owner to read the rows back.
+    const [{ user_id: ownerId }] = await sql<{ user_id: string }[]>`
+      SELECT user_id FROM memories WHERE id = ${activeId}`;
+    expect(await memoryRepository.findById(ownerId, staleId)).toBeNull();
+    const freshRow = await memoryRepository.findById(ownerId, freshId);
     expect(freshRow?.status).toBe('tombstoned');
-    const activeRow = await memoryRepository.findById(activeId);
+    const activeRow = await memoryRepository.findById(ownerId, activeId);
     expect(activeRow?.status).toBe('active');
   });
 
@@ -247,6 +250,9 @@ describe.skipIf(!dbReachable)('Soft-delete — tombstone, tombstone-aware recall
 
     const summary = await runPurge({ now, retentionDays });
     expect(summary.purgedIds).not.toContain(id);
-    expect((await memoryRepository.findById(id))?.status).toBe('tombstoned');
+    // findById is owner-scoped (#110), so derive the owner to read the row back.
+    const [{ user_id: ownerId }] = await sql<{ user_id: string }[]>`
+      SELECT user_id FROM memories WHERE id = ${id}`;
+    expect((await memoryRepository.findById(ownerId, id))?.status).toBe('tombstoned');
   });
 });

@@ -36,6 +36,9 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
   let memoryRepository: typeof import('../src/modules/memory/memory.repository.js')['memoryRepository'];
   let runEncode: typeof import('../src/modules/memory/encode-queue.js')['runEncode'];
   let getEmbeddingProvider: typeof import('../src/modules/memory/embedding/index.js')['getEmbeddingProvider'];
+  // The owner all seeded memories belong to — threaded into the owner-scoped
+  // repository reads (#110) and the encode worker's row read.
+  let owner: string;
 
   beforeEach(async () => {
     const clientMod = await import('../src/db/client.js');
@@ -47,6 +50,11 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
     runEncode = queueMod.runEncode;
     getEmbeddingProvider = embedMod.getEmbeddingProvider;
     await sql`TRUNCATE TABLE refresh_tokens, notifications, device_tokens, memories, users RESTART IDENTITY CASCADE`;
+    owner = randomUUID();
+    await sql`
+      INSERT INTO users (id, email, display_name, password_hash)
+      VALUES (${owner}, ${`u-${owner}@test.local`}, 'Encode User', 'x')
+    `;
     vi.restoreAllMocks();
   });
 
@@ -57,16 +65,11 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
 
   /** Insert a minimal active, pending memory directly (bypasses the HTTP path). */
   async function seedMemory(text: string): Promise<string> {
-    const userId = randomUUID();
-    await sql`
-      INSERT INTO users (id, email, display_name, password_hash)
-      VALUES (${userId}, ${`u-${userId}@test.local`}, 'Encode User', 'x')
-    `;
     const now = new Date().toISOString();
     const id = randomUUID();
     await memoryRepository.insert({
       id,
-      userId,
+      userId: owner,
       type: 'episodic',
       status: 'active',
       encodeState: 'pending',
@@ -102,9 +105,9 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
 
   it('AC1: a multi-sentence capture stores a non-empty summary shorter than the source', async () => {
     const id = await seedMemory(MULTI);
-    await runEncode(id);
+    await runEncode(id, owner);
 
-    const mem = await memoryRepository.findById(id);
+    const mem = await memoryRepository.findById(owner, id);
     expect(mem?.encodeState).toBe('encoded');
     expect(mem?.summary).toBeTruthy();
     expect((mem?.summary ?? '').length).toBeLessThan(MULTI.length);
@@ -115,30 +118,30 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
 
     // First encode: no stored hash → MUST embed exactly once.
     const spy = vi.spyOn(getEmbeddingProvider(), 'embed');
-    await runEncode(id);
+    await runEncode(id, owner);
     expect(spy).toHaveBeenCalledTimes(1);
-    const vectorAfterFirst = await memoryRepository.getEmbedding(id);
+    const vectorAfterFirst = await memoryRepository.getEmbedding(owner, id);
     expect(vectorAfterFirst).not.toBeNull();
 
     // Second encode on the UNCHANGED row: same deterministic summary → same
     // sha256 → the content-hash short-circuit is taken, so embed is NOT called
     // again (cache hit). The stored vector is left intact.
     spy.mockClear();
-    await runEncode(id);
+    await runEncode(id, owner);
     expect(spy).not.toHaveBeenCalled();
 
-    const vectorAfterSecond = await memoryRepository.getEmbedding(id);
+    const vectorAfterSecond = await memoryRepository.getEmbedding(owner, id);
     expect(vectorAfterSecond).toEqual(vectorAfterFirst);
   });
 
   it('AC3: encode bumps version and appends a provenance.history entry with cause "summarize"', async () => {
     const id = await seedMemory(MULTI);
-    const before = await memoryRepository.findById(id);
+    const before = await memoryRepository.findById(owner, id);
     expect(before?.version).toBe(1);
 
-    await runEncode(id);
+    await runEncode(id, owner);
 
-    const after = await memoryRepository.findById(id);
+    const after = await memoryRepository.findById(owner, id);
     expect(after?.version).toBe(2);
     const history = after?.provenance.history ?? [];
     const last = history[history.length - 1];
@@ -151,10 +154,10 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
     // Guard: the cache hit avoids re-embed even though version/provenance still
     // advance — vector stays byte-identical across re-runs.
     const id = await seedMemory(MULTI);
-    await runEncode(id);
-    const v1 = await memoryRepository.getEmbedding(id);
-    await runEncode(id);
-    const v2 = await memoryRepository.getEmbedding(id);
+    await runEncode(id, owner);
+    const v1 = await memoryRepository.getEmbedding(owner, id);
+    await runEncode(id, owner);
+    const v2 = await memoryRepository.getEmbedding(owner, id);
     expect(v2).toEqual(v1);
   });
 });

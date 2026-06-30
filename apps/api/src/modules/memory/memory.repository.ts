@@ -110,9 +110,21 @@ class MemoryRepository {
     return row ? toMemory(row) : null;
   }
 
-  /** Fetch a single memory by id (used by the async encoder). */
-  async findById(id: string): Promise<Memory | null> {
-    const [row] = await db.select().from(memories).where(eq(memories.id, id)).limit(1);
+  /**
+   * Fetch a single memory by id, scoped to its owner (#110 — user-isolation
+   * invariant, ADR-0003). `userId` is a REQUIRED predicate: a row owned by
+   * another user resolves to `null` even when the caller knows its id, so a
+   * cross-user read can never be returned — the scoping is structural (in the
+   * query), not a convention a caller might forget. Used by the read API and by
+   * the async encoder/reminder workers, which thread the owner through their
+   * job payloads.
+   */
+  async findById(userId: string, id: string): Promise<Memory | null> {
+    const [row] = await db
+      .select()
+      .from(memories)
+      .where(and(eq(memories.userId, userId), eq(memories.id, id)))
+      .limit(1);
     return row ? toMemory(row) : null;
   }
 
@@ -201,12 +213,16 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
-  /** Read just the embedding column for a memory (test/internal accessor). */
-  async getEmbedding(id: string): Promise<number[] | null> {
+  /**
+   * Read just the embedding column for a memory, owner-scoped (#110). Like
+   * {@link findById}, `userId` is a required predicate so this read can never
+   * return another user's vector (test/internal accessor).
+   */
+  async getEmbedding(userId: string, id: string): Promise<number[] | null> {
     const [row] = await db
       .select({ embedding: memories.embedding })
       .from(memories)
-      .where(eq(memories.id, id))
+      .where(and(eq(memories.userId, userId), eq(memories.id, id)))
       .limit(1);
     return row?.embedding ?? null;
   }

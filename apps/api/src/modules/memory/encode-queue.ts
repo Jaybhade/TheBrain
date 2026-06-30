@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
+import type { Entity } from '@thebrain/types';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
-import { getEmbeddingProvider } from './embedding/index.js';
-import { getLlmProvider } from './llm/index.js';
+import { getEmbeddingProvider, type EmbeddingProvider } from './embedding/index.js';
+import { getLlmProvider, type LlmProvider } from './llm/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
@@ -26,10 +27,15 @@ export const VOICE_ENCODE_QUEUE = 'voice-encode';
 
 interface EncodeJob {
   memoryId: string;
+  // The owner travels in the payload so the worker's row read is owner-scoped
+  // (#110 user-isolation): the encoder fetches the captured row via
+  // `findById(userId, memoryId)`, never an unscoped by-id lookup.
+  userId: string;
 }
 interface VoiceEncodeJob {
   memoryId: string;
   audioPath: string;
+  userId: string;
 }
 
 /**
@@ -87,11 +93,11 @@ export async function getBoss(): Promise<PgBoss> {
  * enqueue collapses to a single job. Errors are logged, never surfaced to the
  * (already-responded) caller.
  */
-export function enqueueEncode(memoryId: string): void {
+export function enqueueEncode(memoryId: string, userId: string): void {
   void (async () => {
     try {
       const boss = await getBoss();
-      await boss.send(ENCODE_QUEUE, { memoryId }, { singletonKey: memoryId });
+      await boss.send(ENCODE_QUEUE, { memoryId, userId }, { singletonKey: memoryId });
     } catch (error) {
       logger.error({ err: error, memoryId }, 'failed to enqueue encode');
     }
@@ -103,13 +109,13 @@ export function enqueueEncode(memoryId: string): void {
  * contract as {@link enqueueEncode}; the temp audio path travels in the job
  * payload so the worker can transcribe then discard it.
  */
-export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
+export function enqueueVoiceEncode(memoryId: string, audioPath: string, userId: string): void {
   void (async () => {
     try {
       const boss = await getBoss();
       await boss.send(
         VOICE_ENCODE_QUEUE,
-        { memoryId, audioPath },
+        { memoryId, audioPath, userId },
         { singletonKey: memoryId },
       );
     } catch (error) {
@@ -119,21 +125,109 @@ export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
 }
 
 /**
+ * Embed text for encode — UNLESS the privacy fence (#112, ADR-0003) blocks it.
+ * A private memory must never reach a third-party embedding API, so with a
+ * third-party provider we skip embedding entirely; the row stays recallable via
+ * the in-Postgres keyword/FTS doorway (#79) instead. A local provider (the
+ * deterministic fake) embeds in-process, so private rows may be embedded by it.
+ * Returns the vector to persist, or `null` when embedding was skipped (private +
+ * third-party) or the provider returned nothing.
+ *
+ * Exported so the regression test can prove a third-party provider's `embed` is
+ * NEVER called with a private memory's text (#76/#112 AC).
+ */
+export async function embedForEncode(
+  provider: EmbeddingProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<number[] | null> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.embedding-skipped' },
+      'private memory excluded from third-party embedding (privacy fence #112)',
+    );
+    return null;
+  }
+  const [vector] = await provider.embed([memory.text]);
+  return vector ?? null;
+}
+
+/**
+ * Produce the encoder summary — UNLESS the privacy fence (#112, ADR-0003) blocks
+ * it. #97 distils the text on a cheap LLM, but a third-party LLM is off-box: a
+ * private memory's text must never reach it (the same invariant as embedding).
+ * So for a private memory with a third-party LLM we DON'T summarize — the raw
+ * text is its own summary (it never leaves the box) and remains the FTS/recall
+ * source (#79/#80). A local LLM (the deterministic fake) may summarize a private
+ * memory in-process.
+ *
+ * Exported so the regression test can prove a third-party LLM's `summarize` is
+ * NEVER called with a private memory's text (#76/#112 AC).
+ */
+export async function summarizeForEncode(
+  provider: LlmProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<string> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.summarize-skipped' },
+      'private memory excluded from third-party summarize (privacy fence #112)',
+    );
+    return memory.text;
+  }
+  return provider.summarize(memory.text);
+}
+
+/**
+ * Extract entities/tags for encode — UNLESS the privacy fence (#112, ADR-0003)
+ * blocks it. #98 pulls structured `entities[]`/`tags[]` on a cheap LLM, but a
+ * third-party LLM is off-box: a private memory's text must never reach it (the
+ * same invariant as summarize/embed). So for a private memory with a third-party
+ * LLM we DON'T extract — the row carries no graph entities/tags but stays
+ * recallable via the in-Postgres keyword/FTS doorway on its text (#79). A local
+ * LLM (the deterministic fake) may extract from a private memory in-process.
+ *
+ * Exported so the regression test can prove a third-party LLM's `extract` is
+ * NEVER called with a private memory's text (#76/#112 AC).
+ */
+export async function extractForEncode(
+  provider: LlmProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<{ entities: Entity[]; tags: string[] }> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.extraction-skipped' },
+      'private memory excluded from third-party entity/tag extraction (privacy fence #112)',
+    );
+    return { entities: [], tags: [] };
+  }
+  return provider.extract(memory.text);
+}
+
+/**
  * Summarize stage + re-embed off the summary (#97, §04/§11). Distils `text`
  * into a structured `summary` (cheap model), records it with a bumped `version`
  * and a `provenance.history` entry (cause 'summarize'), then embeds the SUMMARY
  * — not the raw text — so the FTS source (#79) and recall reconstruction source
  * (#80) are the same field recall reads.
  *
+ * Both off-box steps run behind the privacy fence (#112): a private memory's
+ * text reaches neither a third-party LLM ({@link summarizeForEncode}) nor a
+ * third-party embedder ({@link embedForEncode}) — it stays recallable via the
+ * in-Postgres keyword/FTS doorway (#79).
+ *
  * Embedding cache (§12 L2): we key the embed on `sha256(summary)`. If that hash
  * equals the row's stored `content_hash`, the summary is unchanged since the
  * last embed, so we SKIP the embed call entirely (cache hit) — re-encoding an
  * unchanged capture costs no provider call and leaves the vector intact.
- * Returns whether an embed call was issued (false = cache hit), for observability.
+ * Returns whether an embed call was issued (false = cache hit / fenced), for observability.
  */
-async function summarizeAndEmbed(memoryId: string, text: string): Promise<{ embedded: boolean }> {
-  // Cheap-model summarize stage. The summary is the new embed source.
-  const summary = await getLlmProvider().summarize(text);
+async function summarizeAndEmbed(
+  memoryId: string,
+  text: string,
+  isPrivate: boolean,
+): Promise<{ embedded: boolean }> {
+  // Cheap-model summarize stage (privacy-fenced, #112). The summary is the new embed source.
+  const summary = await summarizeForEncode(getLlmProvider(), { isPrivate, text });
   await memoryRepository.setSummaryWithProvenance(memoryId, summary);
 
   // §12 L2 cache key: same summary → same hash → skip the embed.
@@ -144,12 +238,12 @@ async function summarizeAndEmbed(memoryId: string, text: string): Promise<{ embe
     return { embedded: false };
   }
 
-  // Embed the SUMMARY (not raw text) and persist vector + hash together.
-  const [vector] = await getEmbeddingProvider().embed([summary]);
+  // Embed the SUMMARY (not raw text), privacy-fenced (#112), and persist vector + hash together.
+  const vector = await embedForEncode(getEmbeddingProvider(), { isPrivate, text: summary });
   if (vector) {
     await memoryRepository.setEmbedding(memoryId, vector, contentHash);
   }
-  return { embedded: true };
+  return { embedded: vector !== null };
 }
 
 /**
@@ -158,10 +252,15 @@ async function summarizeAndEmbed(memoryId: string, text: string): Promise<{ embe
  * typed graph-node candidates `{ key, text, role, resolved }` for the
  * associative-graph doorway (#79); tags are lowercased salient keywords. The
  * extractor is deterministic (fake) / grounded (real), so a re-encode overwrites
- * with the same values — idempotent on `memoryId`.
+ * with the same values — idempotent on `memoryId`. Privacy-fenced (#112): a
+ * private memory's text is never sent to a third-party extractor.
  */
-async function extractEntitiesAndTags(memoryId: string, text: string): Promise<void> {
-  const { entities, tags } = await getLlmProvider().extract(text);
+async function extractEntitiesAndTags(
+  memoryId: string,
+  text: string,
+  isPrivate: boolean,
+): Promise<void> {
+  const { entities, tags } = await extractForEncode(getLlmProvider(), { isPrivate, text });
   await memoryRepository.setEntitiesAndTags(memoryId, entities, tags);
 }
 
@@ -171,21 +270,22 @@ async function extractEntitiesAndTags(memoryId: string, text: string): Promise<v
  * content-hash cache and skips re-embedding. Exported so the encode pipeline is
  * unit-testable in-process (the worker normally runs it off pg-boss).
  */
-export async function runEncode(memoryId: string): Promise<void> {
+export async function runEncode(memoryId: string, userId: string): Promise<void> {
   // pending → encoding (we're now working on it).
   await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
-  const memory = await memoryRepository.findById(memoryId);
+  const memory = await memoryRepository.findById(userId, memoryId);
   if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
 
   // #97: summarize off the cleaned text, then embed the summary (skipping the
-  // embed when the summary is unchanged — see summarizeAndEmbed).
-  await summarizeAndEmbed(memoryId, memory.text);
+  // embed when the summary is unchanged — see summarizeAndEmbed). Both off-box
+  // steps are privacy-fenced for private rows (#112).
+  await summarizeAndEmbed(memoryId, memory.text, memory.isPrivate);
 
   // #98: extract structured entities[]/tags[] off the cleaned text — graph
   // nodes for the associative-graph doorway (#79). Runs after summarize/embed
   // and before reminder arming.
-  await extractEntitiesAndTags(memoryId, memory.text);
+  await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
@@ -215,7 +315,7 @@ async function discardAudio(audioPath: string, memoryId: string): Promise<void> 
  * upload is read by STT and then deleted in a `finally` — cleaned up even when
  * STT fails (text-only storage, #46). Idempotent on `memoryId`.
  */
-async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void> {
+async function runVoiceEncode(memoryId: string, audioPath: string, userId: string): Promise<void> {
   try {
     // pending → encoding (we're now working on it).
     await memoryRepository.updateEncodeState(memoryId, 'encoding');
@@ -225,16 +325,17 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     const transcript = await transcriber.transcribe(audioPath);
     await memoryRepository.updateText(memoryId, transcript);
 
-    const memory = await memoryRepository.findById(memoryId);
+    const memory = await memoryRepository.findById(userId, memoryId);
     if (!memory) return; // tombstoned before encode completed.
 
     // #97: summarize off the fresh transcript, then embed the summary (with the
-    // same skip-re-embed cache as the text path).
-    await summarizeAndEmbed(memoryId, transcript);
+    // same skip-re-embed cache as the text path). Both off-box steps are
+    // privacy-fenced for private rows (#112).
+    await summarizeAndEmbed(memoryId, transcript, memory.isPrivate);
 
     // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
     // text path).
-    await extractEntitiesAndTags(memoryId, transcript);
+    await extractEntitiesAndTags(memoryId, transcript, memory.isPrivate);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),
@@ -274,7 +375,7 @@ export async function startEncodeWorker(): Promise<void> {
     workOptions,
     async (jobs: Job<EncodeJob>[]) => {
       for (const job of jobs) {
-        await runEncode(job.data.memoryId);
+        await runEncode(job.data.memoryId, job.data.userId);
       }
     },
   );
@@ -284,7 +385,7 @@ export async function startEncodeWorker(): Promise<void> {
     workOptions,
     async (jobs: Job<VoiceEncodeJob>[]) => {
       for (const job of jobs) {
-        await runVoiceEncode(job.data.memoryId, job.data.audioPath);
+        await runVoiceEncode(job.data.memoryId, job.data.audioPath, job.data.userId);
       }
     },
   );
