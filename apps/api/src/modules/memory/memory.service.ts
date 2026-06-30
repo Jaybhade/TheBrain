@@ -123,6 +123,7 @@ export const memoryService = {
       links: [],
       rawRef: null,
       ttlAt: null,
+      deletedAt: null,
       // Provenance origin is set at capture; history accrues on each rewrite.
       provenance: {
         origin: { source: input.source, at: capturedAt },
@@ -202,6 +203,7 @@ export const memoryService = {
       // reserved (always null) until object storage returns.
       rawRef: null,
       ttlAt: null,
+      deletedAt: null,
       provenance: { origin: { source: 'voice', at: now }, history: [] },
       typeAttrs: { participants: [] },
       version: 1,
@@ -262,7 +264,26 @@ export const memoryService = {
   async getById(userId: string, id: string): Promise<Memory | null> {
     const memory = await memoryRepository.findById(id);
     if (!memory || memory.userId !== userId) return null;
+    // Tombstone-aware (#111): a soft-deleted memory reads as absent to the
+    // owner — the same 404 as a never-existing id (the row is retained for the
+    // audited purge job, but the request path must not surface it).
+    if (memory.status !== 'active') return null;
     return memory;
+  },
+
+  /**
+   * DELETE (#111, ADR-0003) — soft-delete a memory the user owns. Sets
+   * `status='tombstoned'` + `deleted_at=now()` and retains the source row; the
+   * request path NEVER hard-deletes. Owner-scoped: a missing memory, one owned
+   * by someone else, or one already tombstoned all resolve to `false` (the
+   * controller maps that to 404 — we never leak another user's memory, and a
+   * repeat delete is idempotent). Returns `true` when a live row was tombstoned.
+   *
+   * Hard removal is the exclusive job of the audited purge worker
+   * (`purge-queue.ts`), after the retention window — never from here.
+   */
+  async deleteMemory(userId: string, id: string): Promise<boolean> {
+    return memoryRepository.tombstone(userId, id);
   },
 
   /**

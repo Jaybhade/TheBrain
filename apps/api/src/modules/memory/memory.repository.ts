@@ -41,6 +41,7 @@ function toMemory(row: MemoryRow): Memory {
     links: row.links,
     rawRef: row.rawRef,
     ttlAt: row.ttlAt ? row.ttlAt.toISOString() : null,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
     provenance: row.provenance as Provenance,
     typeAttrs: row.typeAttrs as MemoryTypeAttrs,
     version: row.version,
@@ -76,6 +77,7 @@ class MemoryRepository {
         links: memory.links,
         rawRef: memory.rawRef,
         ttlAt: memory.ttlAt ? new Date(memory.ttlAt) : null,
+        deletedAt: memory.deletedAt ? new Date(memory.deletedAt) : null,
         provenance: memory.provenance,
         typeAttrs: memory.typeAttrs,
         version: memory.version,
@@ -88,12 +90,22 @@ class MemoryRepository {
     return toMemory(row!);
   }
 
-  /** Look up a capture by its idempotency key, scoped to the owner. */
+  /**
+   * Look up a capture by its idempotency key, scoped to the owner. Tombstoned
+   * rows are excluded (#111): a retry after a delete must not resolve to the
+   * soft-deleted row — it should be treated as absent so capture is honoured.
+   */
   async findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Memory | null> {
     const [row] = await db
       .select()
       .from(memories)
-      .where(and(eq(memories.userId, userId), eq(memories.idempotencyKey, idempotencyKey)))
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.idempotencyKey, idempotencyKey),
+          eq(memories.status, 'active'),
+        ),
+      )
       .limit(1);
     return row ? toMemory(row) : null;
   }
@@ -189,7 +201,9 @@ class MemoryRepository {
     offset = 0,
     filters: { q?: string; tier?: Tier; type?: MemoryType } = {},
   ): Promise<Memory[]> {
-    const conditions = [eq(memories.userId, userId)];
+    // Tombstone-aware (#111): list returns only `active` rows. Soft-deleted
+    // memories are hidden until the audited purge job removes them for good.
+    const conditions = [eq(memories.userId, userId), eq(memories.status, 'active')];
     if (filters.tier) conditions.push(eq(memories.tier, filters.tier));
     if (filters.type) conditions.push(eq(memories.type, filters.type));
     if (filters.q) {
@@ -214,7 +228,14 @@ class MemoryRepository {
     const rows = await db
       .select()
       .from(memories)
-      .where(and(eq(memories.userId, userId), ilike(memories.text, `%${query}%`)))
+      .where(
+        and(
+          eq(memories.userId, userId),
+          // Tombstone-aware (#111): never surface soft-deleted rows in a read.
+          eq(memories.status, 'active'),
+          ilike(memories.text, `%${query}%`),
+        ),
+      )
       .limit(limit);
     return rows.map(toMemory);
   }
@@ -255,6 +276,31 @@ class MemoryRepository {
       // unit vectors sit at ~0 → score ~1.
       score: Math.max(0, Math.min(1, 1 - Number(d))),
     }));
+  }
+
+  /**
+   * Soft-delete (#111, ADR-0003): flip an owner's memory to `tombstoned`,
+   * stamping `deleted_at = now()` and bumping `updated_at`. This is the ONLY
+   * delete the request path performs — it NEVER issues a hard `DELETE` on the
+   * source row. Owner-scoped via the `userId` predicate so a user can only
+   * tombstone their own memory. Returns true iff a row was affected (so the
+   * service can map a no-op to a 404). Already-tombstoned rows are excluded so
+   * a repeat delete is a no-op (returns false), not a re-stamp.
+   */
+  async tombstone(userId: string, id: string): Promise<boolean> {
+    const now = new Date();
+    const updated = await db
+      .update(memories)
+      .set({ status: 'tombstoned', deletedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(memories.id, id),
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+        ),
+      )
+      .returning({ id: memories.id });
+    return updated.length > 0;
   }
 }
 

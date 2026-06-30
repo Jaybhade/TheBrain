@@ -55,6 +55,15 @@ const envSchema = z.object({
   // promptly. pg-boss requires >= 0.5s.
   REMINDER_POLL_INTERVAL_SECONDS: z.coerce.number().positive().default(2),
 
+  // Soft-delete purge (#111, ADR-0003). Retention window in DAYS: the audited
+  // purge job hard-deletes ONLY tombstones whose `deleted_at` is older than
+  // this. Default 30 days — a sane reversibility window before permanent loss.
+  PURGE_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  // The purge job's cron cadence (pg-boss schedule). Default: daily at 03:00.
+  // Disabled in tests (the worker isn't scheduled there); the selection logic
+  // is exercised directly via `runPurge({ now, retentionDays })`.
+  PURGE_SCHEDULE_CRON: z.string().default('0 3 * * *'),
+
   // Push delivery (#9, Expo Push). Optional: with no key set, delivery falls
   // back to a deterministic FakePushSender that records sends in-process so
   // dev/CI/tests assert delivery without network. Set EXPO_ACCESS_TOKEN to

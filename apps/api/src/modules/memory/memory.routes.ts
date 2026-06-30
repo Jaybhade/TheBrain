@@ -52,3 +52,12 @@ memoryRouter.get(
   validate({ params: z.object({ id: uuid }) }),
   asyncHandler(memoryController.getById),
 );
+
+// Soft-delete (#111). Owner-scoped like every route above; `:id` validated as
+// a uuid. Sets status='tombstoned' (never a hard DELETE on the source) — the
+// audited purge job is the only path that may eventually hard-delete.
+memoryRouter.delete(
+  '/:id',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.remove),
+);

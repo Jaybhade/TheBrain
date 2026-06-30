@@ -61,6 +61,21 @@ export const memoryController = {
   },
 
   /**
+   * DELETE /memory/:id — soft-delete (#111). The route validates `:id` is a
+   * uuid. Owner-scoped: a missing memory, one owned by another user, or one
+   * already tombstoned all return 404 (never 403 — we don't leak the existence
+   * of someone else's memory). On success the row is tombstoned (retained, NOT
+   * hard-deleted) and we reply 204 No Content.
+   */
+  async remove(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const deleted = await memoryService.deleteMemory(userId(req), id);
+    if (!deleted) throw ApiError.notFound('Memory not found');
+    res.status(204).end();
+    return;
+  },
+
+  /**
    * POST /memories/capture-voice
    * Accepts a multipart/form-data upload with an `audio` file field and an
    * optional `idempotencyKey` text field. ACKs immediately (202); STT + embed

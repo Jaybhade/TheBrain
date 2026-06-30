@@ -198,6 +198,14 @@ export const memorySchema = z.object({
   /** Soft expiry — when the memory becomes eligible for forgetting. */
   ttlAt: isoDateTime.nullable().default(null),
 
+  /**
+   * Soft-delete tombstone marker (#111, ADR-0003). Null while `status` is
+   * `active`; set to the deletion time when the user tombstones the memory. The
+   * row is retained — only the audited purge job hard-deletes, past a retention
+   * window. Never set or read on the request path beyond delete itself.
+   */
+  deletedAt: isoDateTime.nullable().default(null),
+
   /** The trust + version trail (origin + lossy-rewrite history). */
   provenance: provenanceSchema,
   /** Per-mem_type payload (see § 11.7 / `memoryTypeAttrsFor`). */
