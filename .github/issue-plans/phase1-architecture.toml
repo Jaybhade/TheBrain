@@ -982,3 +982,129 @@ body = """
 - [ ] **A test asserts the ingest path can only use the `fast` class** (#75 AC).
 - [ ] Hermetic — runs via the fake provider, no network.
 """
+
+# ═══════════════════ NOTIFICATION POLICY IMPLEMENTATION (#77) ═══════════════
+# Filed by the fix-issue design pass on arch-notification-policy (#77), per
+# ADR-0004 (architecture/decisions/0004-notification-policy.md). All gated on the
+# Phase 0 exit-gate (#73) per §13 and the policy design issue (#77). The triage
+# scorer additionally needs real salience from the encoder (arch-encoder).
+
+[[issues]]
+key = "notif-delivery-pipe"
+title = "feat(notifications): unified delivery pipeline + idempotent delivery key"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate"]
+body = """
+**Goal:** route all notifications through one pipeline (replacing the fire-once
+`reminders-queue.ts`), keyed idempotently as `notify:{object_id}:{lead_index}` so
+retries / multi-lead timers never double-send. Per ADR-0004. Foundation for the
+triage/quiet-hours/budget stages.
+
+## Acceptance criteria
+- [ ] Every push flows through the pipeline with an idempotent key; a duplicate
+      key is a no-op.
+- [ ] **Hermetic test** via the fake push sender asserts single delivery under retry.
+"""
+
+[[issues]]
+key = "notif-triage-scorer"
+title = "feat(notifications): triage scorer + class thresholds (INTERRUPT/TIMELY/DIGEST/SILENT)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "arch-encoder", "notif-delivery-pipe"]
+body = """
+**Goal:** score `urgency × (salience × feedback_multiplier)` (context match ×1.25)
+and gate into INTERRUPT ≥0.85 / TIMELY ≥0.55 / DIGEST ≥0.25 / else SILENT. Per
+ADR-0004. Needs **real salience** from the encoder (#74).
+
+## Acceptance criteria
+- [ ] A high-salience, near-deadline item scores INTERRUPT; a low-salience distant
+      one scores SILENT.
+- [ ] **Hermetic test** asserts the class boundaries on fixture inputs.
+"""
+
+[[issues]]
+key = "notif-quiet-hours"
+title = "feat(notifications): quiet hours / circadian hold (default 22:00–08:00 local)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "notif-delivery-pipe"]
+body = """
+**Goal:** hold non-INTERRUPT notifications during quiet hours (IANA tz from
+device; default 22:00–08:00 local) and re-evaluate at window end. Per ADR-0004.
+Adds a `users.tz` field.
+
+## Acceptance criteria
+- [ ] A TIMELY/DIGEST item in quiet hours is held and released at window end;
+      INTERRUPT is exempt.
+- [ ] Test target noted: ~0% pushes land in quiet hours.
+- [ ] **Hermetic test** with a fixed clock + tz.
+"""
+
+[[issues]]
+key = "notif-token-bucket"
+title = "feat(notifications): token-bucket backpressure (refill ~4/hr, cap 6, INTERRUPT exempt)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "notif-delivery-pipe"]
+body = """
+**Goal:** rate-limit pushes per user (refill ~4/hr, capacity 6; INTERRUPT exempt);
+overflow is diverted to the digest queue. The load-bearing anti-spam P0. Per
+ADR-0004.
+
+## Acceptance criteria
+- [ ] A burst beyond capacity diverts overflow to digest; INTERRUPT bypasses the bucket.
+- [ ] **Hermetic test** with a fixed clock asserts refill + overflow behaviour.
+"""
+
+[[issues]]
+key = "notif-digest-coalescing"
+title = "feat(notifications): digest coalescing into one morning-slot (08:30 local) ping"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "notif-token-bucket"]
+body = """
+**Goal:** coalesce DIGEST-class + overflow items into a single morning-slot
+(08:30 local) digest ping. Per ADR-0004.
+
+## Acceptance criteria
+- [ ] Multiple digest items collapse into one ping at the morning slot.
+- [ ] Test target noted: ≥70% of a burst collapsed into one digest.
+- [ ] **Hermetic test** with a fixed clock.
+"""
+
+[[issues]]
+key = "notif-deadline-decay"
+title = "feat(notifications): deadline-decay urgency ramp ([7d,1d,3h,30m]) + completed cancel"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "notif-triage-scorer"]
+body = """
+**Goal:** arm a pg-boss delayed job per lead in `[7d, 1d, 3h, 30m]` with urgency
+ramping `0 → 1`; a `completed` signal cancels remaining timers. The idempotent
+key dedupes. Per ADR-0004.
+
+## Acceptance criteria
+- [ ] Each lead fires once at the right urgency; marking the intention completed
+      cancels later leads.
+- [ ] **Hermetic test** with a fixed clock over the ramp.
+"""
+
+[[issues]]
+key = "notif-feedback-loop"
+title = "feat(notifications): feedback loop — outcome → salience delta + 3-dismissal mute"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["arch-notification-policy", "phase0-exit-gate", "notif-triage-scorer"]
+body = """
+**Goal:** turn delivery outcomes into learning: engaged +0.15 / dismissed −0.18
+salience delta; topic multiplier clamped 0.4–1.6; **3 dismissals → propose mute**.
+Per ADR-0004. Needs a client signal source (mobile push action primary, admin
+feed secondary) — server-side delta logic is independently testable via a fake signal.
+
+## Acceptance criteria
+- [ ] An engaged/dismissed signal moves salience by the specified delta (clamped).
+- [ ] 3 dismissals on a topic proposes a mute.
+- [ ] **Hermetic test** drives fake signals and asserts the deltas + mute proposal.
+"""

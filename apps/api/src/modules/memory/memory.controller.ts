@@ -4,6 +4,7 @@ import type { MemoryListQuery } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
+import { recordAckLatency } from './ack-latency.js';
 import { enqueueEncode, enqueueVoiceEncode } from './encode-queue.js';
 import { memoryService } from './memory.service.js';
 
@@ -18,6 +19,9 @@ export const memoryController = {
     // The request path does ONLY the durable write — no AI work.
     const { enqueue, ...result } = await memoryService.capture(userId(req), req.body);
     const elapsedMs = performance.now() - startedAt;
+    // Record the ACK latency sample so the Phase 0 exit-gate p95 (< 400ms) is
+    // measured, not asserted — surfaced via GET /admin/stats (#73).
+    recordAckLatency(elapsedMs);
     logger.debug({ memoryId: result.memoryId, elapsedMs }, 'capture ACK');
     // ACK first, then hand off to the async encode seam (never blocks the
     // response). Only newly-written rows are enqueued; retries no-op.

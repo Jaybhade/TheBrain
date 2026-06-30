@@ -15,13 +15,22 @@ import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
 import { trimConversationHistory } from './conversation.js';
+import { selectCitations } from './recall.js';
 
 /**
  * Below this top-similarity, we treat recall as a miss: the closest memory is
  * too far from the query to ground an answer, so we return low confidence with
  * NO citations rather than fabricate (§ 13.5).
+ *
+ * Calibrated against REAL OpenAI embeddings (#67, found in #48): with real
+ * vectors, *unrelated* query/memory text scores ~0.33 cosine — well above the
+ * old 0.2, so noise leaked through and an unrelated query ("my dentist
+ * appointment") got a stray citation. 0.4 sits above that observed noise floor
+ * (~0.33) yet below genuine matches (which score far higher), so it filters
+ * unrelated text while keeping real hits. Fake (hash-based) embeddings can't
+ * inform this — identical text → ~1.0, unrelated → ~0 — so 0.4 is safe there too.
  */
-const RECALL_MIN_SCORE = 0.2;
+const RECALL_MIN_SCORE = 0.4;
 
 /**
  * A sensible default `typeAttrs` payload for a freshly captured memory of the
@@ -310,11 +319,21 @@ export const memoryService = {
       history,
     );
 
-    // Cite only the public memories the answer was grounded in. Prefer the
-    // LLM's reported usedIds; fall back to all public hits if it reported none.
-    const usedSet = new Set(usedIds);
-    const cited = publicHits.filter((h) => usedSet.has(h.memory.id));
-    const citationHits = cited.length > 0 ? cited : publicHits;
+    // Cite ONLY the public memories the answer was grounded in. An empty
+    // `usedIds` means the LLM grounded its answer in nothing — a "don't know" —
+    // so `selectCitations` returns [] (no stray-citation fallback; #67/#48).
+    const citationHits = selectCitations(publicHits, usedIds);
+
+    // A grounded "don't know" (citations dropped) must read as a miss: floor
+    // confidence to the same ceiling as the no-hits branch above rather than
+    // report the top similarity, so an ungrounded answer never looks confident.
+    if (citationHits.length === 0) {
+      return {
+        answer,
+        confidence: Math.max(0, Math.min(0.1, topScore)),
+        citations: [],
+      };
+    }
 
     return {
       answer,
