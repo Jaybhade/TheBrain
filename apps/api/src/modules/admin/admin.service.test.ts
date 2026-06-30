@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { withTimeout } from './admin.service.js';
+import {
+  getModelCostStats,
+  recordModelCost,
+  __resetModelCost,
+} from '../../platform/model-router/cost.js';
 
 /**
  * Pure unit tests for the `withTimeout` health-probe helper (#57). No DB is
@@ -31,5 +36,28 @@ describe('withTimeout', () => {
     // The probe never resolves; a tiny ms keeps the test fast.
     const result = await withTimeout(() => new Promise<never>(() => {}), 10, 'postgres');
     expect(result).toEqual({ status: 'error: timeout' });
+  });
+});
+
+/**
+ * The `/admin/stats` payload surfaces a `modelCost` aggregate (#107, ADR-0002
+ * OQ3) drawn from the same process-local cost reservoir the router records into.
+ * `getStats()` itself touches the DB, so we assert the embedded aggregate via its
+ * source — `getModelCostStats()` — which `getStats()` returns under `modelCost`.
+ */
+describe('/admin/stats modelCost aggregate', () => {
+  afterEach(() => {
+    __resetModelCost();
+  });
+
+  it('reflects recorded per-call costs in the modelCost aggregate', () => {
+    __resetModelCost();
+    recordModelCost({ modelClass: 'fast', cost: 0.002 });
+    recordModelCost({ modelClass: 'strong', cost: 0.05 });
+    const modelCost = getModelCostStats();
+    expect(modelCost.count).toBe(2);
+    expect(modelCost.totalUsd).toBeCloseTo(0.052, 12);
+    expect(modelCost.perClass.fast.count).toBe(1);
+    expect(modelCost.perClass.strong.count).toBe(1);
   });
 });

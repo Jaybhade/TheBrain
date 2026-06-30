@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   ClaudeProvider,
   FakeLlmProvider,
   OpenAiLlmProvider,
 } from '../../modules/memory/llm/index.js';
 import { MODEL_CLASS_CONFIG, complete, resolve, router } from './index.js';
+import { getModelCostStats, __resetModelCost } from './cost.js';
 
 /**
  * Hermetic, network-free tests for the model router CORE (#105, ADR-0002). They
@@ -100,6 +101,43 @@ describe('model router core', () => {
       );
       expect(out.usedIds).toEqual(['m1']);
       expect(out.answer).toContain('Priya is allergic to peanuts');
+    });
+  });
+
+  describe('AC2 (#107): a routed fake-provider call records a per-call cost', () => {
+    afterEach(() => {
+      __resetModelCost();
+    });
+
+    it('records a cost for a fake-provider complete() call (offline)', async () => {
+      __resetModelCost();
+      expect(getModelCostStats().count).toBe(0);
+      await complete(
+        {
+          class: 'fast',
+          query: 'what did I note?',
+          contexts: [{ id: 'm1', text: 'Priya is allergic to peanuts' }],
+        },
+        NO_KEYS,
+      );
+      const stats = getModelCostStats();
+      // A cost sample was recorded against the requested class; the fake is free,
+      // so totalUsd is a defined floor (>= 0), not necessarily positive.
+      expect(stats.count).toBe(1);
+      expect(stats.perClass.fast.count).toBe(1);
+      expect(stats.totalUsd).toBeGreaterThanOrEqual(0);
+    });
+
+    it('records cost even when userId is unset (telemetry is not gated on a user)', async () => {
+      __resetModelCost();
+      // No userId → budget is skipped, but AC1 still requires a logged cost.
+      await complete(
+        { class: 'strong', query: 'q', contexts: [{ id: 'm9', text: 'note' }] },
+        NO_KEYS,
+      );
+      const stats = getModelCostStats();
+      expect(stats.count).toBe(1);
+      expect(stats.perClass.strong.count).toBe(1);
     });
   });
 

@@ -4,6 +4,7 @@ import { memories, users } from '../../db/schema.js';
 import { logger } from '../../shared/logger.js';
 import { getAckLatencyStats } from '../memory/ack-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
+import { getModelCostStats } from '../../platform/model-router/cost.js';
 
 /** A single service's health as surfaced by `/admin/health`. */
 type ServiceStatus = { status: string };
@@ -65,7 +66,10 @@ export const adminService = {
     // Capture ACK latency (#73) — the Phase 0 exit gate requires p95 < 400ms to
     // be measured, not asserted. Process-local recent-sample summary.
     const captureAckLatency = getAckLatencyStats();
-    return { userCount, memoryCount, memoriesByTier, captureAckLatency };
+    // Per-call model cost (#107, ADR-0002 OQ3) — a rolling aggregate over the
+    // process-local cost reservoir the router records each routed call into.
+    const modelCost = getModelCostStats();
+    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost };
   },
 
   /**
