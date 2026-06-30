@@ -214,6 +214,33 @@ class MemoryRepository {
   }
 
   /**
+   * Persist the encoder's derived `salience` + `confidence` and the recomputed
+   * `heat`/`tier`/`ttlAt` (#99). Replaces the capture-time `0.6`/`0.7` stubs
+   * with real, signal-derived values. Heat is `f(salience)` (§06/#78), so a new
+   * salience must re-derive heat and the tier it buckets into here — leaving the
+   * capture-time heat stale would desync ranking from the real importance.
+   * `ttlAt` is the suggested forgetting horizon resolved to an absolute time (or
+   * null to never expire). Modeled on {@link setEntitiesAndTags}; the scorer is
+   * deterministic, so a re-encode overwrites with the same values (idempotent).
+   */
+  async setSalienceConfidence(
+    id: string,
+    fields: { salience: number; confidence: number; heat: number; tier: Tier; ttlAt: Date | null },
+  ): Promise<void> {
+    await db
+      .update(memories)
+      .set({
+        salience: fields.salience,
+        confidence: fields.confidence,
+        heat: fields.heat,
+        tier: fields.tier,
+        ttlAt: fields.ttlAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(memories.id, id));
+  }
+
+  /**
    * Read just the embedding column for a memory, owner-scoped (#110). Like
    * {@link findById}, `userId` is a required predicate so this read can never
    * return another user's vector (test/internal accessor).

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
 import type { Entity } from '@thebrain/types';
+import { computeHeat, tierForHeat } from '@thebrain/core';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider, type EmbeddingProvider } from './embedding/index.js';
@@ -9,6 +10,7 @@ import { getLlmProvider, type LlmProvider } from './llm/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
+import { scoreMemory, resolveTtl } from './scoring.js';
 
 /**
  * Durable encode queue (#49). Replaces the Phase-0 fire-and-forget
@@ -259,9 +261,48 @@ async function extractEntitiesAndTags(
   memoryId: string,
   text: string,
   isPrivate: boolean,
-): Promise<void> {
+): Promise<{ entities: Entity[]; tags: string[] }> {
   const { entities, tags } = await extractForEncode(getLlmProvider(), { isPrivate, text });
   await memoryRepository.setEntitiesAndTags(memoryId, entities, tags);
+  // Returned so the scoring stage (#99) can reuse these signals — entity density
+  // for salience, entity/tag agreement for confidence — without extracting twice.
+  return { entities, tags };
+}
+
+/**
+ * Scoring stage (#99): derive a REAL `salience` + `confidence` (replacing the
+ * capture-time `0.6`/`0.7` stubs) plus a suggested forgetting TTL, then persist
+ * them with a recomputed `heat`/`tier`. Pure + in-process (see {@link scoreMemory}):
+ * every signal is a feature of the capture's own text or the #98 extraction
+ * result threaded in here — NO off-box call, so this stage needs NO privacy
+ * fence (unlike summarize/extract/embed). Runs AFTER extraction so it can reuse
+ * its `entities[]`/`tags[]` rather than re-deriving them, and before reminder
+ * arming. Deterministic, so a re-encode overwrites with identical values.
+ */
+async function scoreSalienceConfidence(
+  memoryId: string,
+  text: string,
+  capturedAt: string,
+  extraction: { entities: Entity[]; tags: string[] },
+): Promise<void> {
+  const { salience, confidence, suggestedTtl } = scoreMemory({
+    text,
+    entities: extraction.entities,
+    tags: extraction.tags,
+  });
+  // Heat is f(salience) (§06/#78): a new salience re-derives heat + its tier. A
+  // freshly encoded row has been accessed 0ms ago with frequency 1 (the capture).
+  const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience });
+  // Resolve the suggested ISO-8601 duration onto the existing absolute `ttlAt`
+  // column off the capture time (no new column/migration, #99) — null = keep.
+  const ttlAt = resolveTtl(suggestedTtl, new Date(capturedAt));
+  await memoryRepository.setSalienceConfidence(memoryId, {
+    salience,
+    confidence,
+    heat,
+    tier: tierForHeat(heat),
+    ttlAt,
+  });
 }
 
 /**
@@ -285,7 +326,11 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // #98: extract structured entities[]/tags[] off the cleaned text — graph
   // nodes for the associative-graph doorway (#79). Runs after summarize/embed
   // and before reminder arming.
-  await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate);
+  const extraction = await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate);
+
+  // #99: derive real salience + confidence (+ suggested TTL) from the text and
+  // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs.
+  await scoreSalienceConfidence(memoryId, memory.text, memory.createdAt, extraction);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
@@ -335,7 +380,11 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
 
     // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
     // text path).
-    await extractEntitiesAndTags(memoryId, transcript, memory.isPrivate);
+    const extraction = await extractEntitiesAndTags(memoryId, transcript, memory.isPrivate);
+
+    // #99: derive real salience + confidence (+ suggested TTL) off the fresh
+    // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
+    await scoreSalienceConfidence(memoryId, transcript, memory.createdAt, extraction);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),
