@@ -392,6 +392,94 @@ class MemoryRepository {
   }
 
   /**
+   * Temporal doorway (#137, ADR-0004, §05.2/§05.3) — bounded time-range scan.
+   *
+   * The "when did I…" doorway: returns the owner's ACTIVE memories whose
+   * event-time anchor `createdAt` (§11.2) falls in `[from, to]`, in time order
+   * (ASCENDING — oldest → newest, the natural "what happened that week" reading),
+   * capped at `k`. Per ADR-0004 this is usually a FILTER that gates the other
+   * doorways (δ≈0), not a scorer — so it returns `{ memory, ts }` (ts = the
+   * row's createdAt), not a score; callers wanting a recency score derive it from
+   * `ts` via the pure {@link recencyPosition} helper in `recall.ts` (no fusion
+   * here — that is #80).
+   *
+   * Window is INCLUSIVE on both bounds (`created_at BETWEEN from AND to`). The
+   * optional `topic` is a case-insensitive substring match over `text` OR
+   * `summary` — the same surface {@link listByUser}/{@link search} filter on
+   * (FTS/trigram is the #79 keyword doorway, out of scope here). Owner-scoped
+   * (#110) and tombstone-aware (#111: only `active` rows), so the planner can use
+   * the partial `ix_mo_user_active_created` B-tree. Boundaries are bound as ISO
+   * strings cast to `timestamptz` (the postgres driver rejects raw Date params).
+   */
+  async searchByTimeRange(
+    userId: string,
+    range: { from: Date; to: Date; topic?: string },
+    k: number,
+  ): Promise<Array<{ memory: Memory; ts: string }>> {
+    const conditions = [
+      eq(memories.userId, userId),
+      eq(memories.status, 'active'),
+      // Inclusive both ends; bound as ISO + ::timestamptz (no raw Date params).
+      sql`${memories.createdAt} >= ${range.from.toISOString()}::timestamptz`,
+      sql`${memories.createdAt} <= ${range.to.toISOString()}::timestamptz`,
+    ];
+    if (range.topic) {
+      const pattern = `%${range.topic}%`;
+      // summary is nullable — ILIKE on null never matches, so the OR safely
+      // falls back to text (NOT NULL). Mirrors listByUser's `q` filter.
+      conditions.push(or(ilike(memories.text, pattern), ilike(memories.summary, pattern))!);
+    }
+    const rows = await db
+      .select()
+      .from(memories)
+      .where(and(...conditions))
+      // Ascending = chronological "time order" (oldest first). Documented above.
+      .orderBy(memories.createdAt)
+      .limit(k);
+    return rows.map((row) => ({ memory: toMemory(row), ts: row.createdAt.toISOString() }));
+  }
+
+  /**
+   * Temporal doorway (#137) — last occurrence: the owner's single MOST-RECENT
+   * ACTIVE memory matching an optional `topic` (`ORDER BY created_at DESC LIMIT
+   * 1`). Answers "when did I last…". Owner-scoped (#110), tombstone-aware (#111),
+   * topic filter as in {@link searchByTimeRange}. Returns null when nothing
+   * matches. {@link firstOccurrence} is the ASC mirror.
+   */
+  async lastOccurrence(userId: string, opts: { topic?: string } = {}): Promise<Memory | null> {
+    return this.occurrence(userId, opts.topic, 'desc');
+  }
+
+  /**
+   * Temporal doorway (#137) — first occurrence: the owner's single EARLIEST
+   * ACTIVE memory matching an optional `topic` (`ORDER BY created_at ASC LIMIT
+   * 1`). The ASC mirror of {@link lastOccurrence} ("when did I first…").
+   */
+  async firstOccurrence(userId: string, opts: { topic?: string } = {}): Promise<Memory | null> {
+    return this.occurrence(userId, opts.topic, 'asc');
+  }
+
+  /** Shared body for {@link lastOccurrence}/{@link firstOccurrence}. */
+  private async occurrence(
+    userId: string,
+    topic: string | undefined,
+    direction: 'asc' | 'desc',
+  ): Promise<Memory | null> {
+    const conditions = [eq(memories.userId, userId), eq(memories.status, 'active')];
+    if (topic) {
+      const pattern = `%${topic}%`;
+      conditions.push(or(ilike(memories.text, pattern), ilike(memories.summary, pattern))!);
+    }
+    const [row] = await db
+      .select()
+      .from(memories)
+      .where(and(...conditions))
+      .orderBy(direction === 'desc' ? desc(memories.createdAt) : memories.createdAt)
+      .limit(1);
+    return row ? toMemory(row) : null;
+  }
+
+  /**
    * The owner's single most-recent ACTIVE memory created STRICTLY before a given
    * time (#101 attention gate, self-cancel rule). Used to resolve which prior
    * capture a "scratch that" command should tombstone — the immediately prior

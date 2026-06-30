@@ -38,3 +38,29 @@ export function selectCitations<T extends ScoredHit>(publicHits: T[], usedIds: s
 export function isGroundedAnswer(usedIds: string[]): boolean {
   return usedIds.length > 0;
 }
+
+/**
+ * Temporal doorway (#137, ADR-0004 §05.2/§05.3) — recency POSITION in [0, 1].
+ *
+ * The temporal doorway's primary role is GATING the window, not ranking (δ≈0):
+ * `searchByTimeRange` returns `{ memory, ts }` with NO score. This pure helper
+ * is the small, optional convenience for callers that nonetheless want a recency
+ * signal — e.g. a tie-break — by mapping a row's `ts` to its position within the
+ * `[oldest, newest]` window of a result set: 0 = the oldest row, 1 = the newest.
+ *
+ * It is deliberately NOT fusion (RRF / rerank / heat-nudge — that is #80). It is
+ * a normalized position, nothing more: linear in time across the window. A
+ * degenerate window (one row, or all rows sharing a timestamp) has no spread to
+ * normalize over, so every row scores 1 (treat "the only point" as fully recent
+ * rather than dividing by zero). Inputs are ISO-8601 strings (the `ts`/createdAt
+ * shape the contract carries); an unparseable `ts` scores 0.
+ */
+export function recencyPosition(ts: string, window: { oldest: string; newest: string }): number {
+  const t = Date.parse(ts);
+  const oldest = Date.parse(window.oldest);
+  const newest = Date.parse(window.newest);
+  if (Number.isNaN(t) || Number.isNaN(oldest) || Number.isNaN(newest)) return 0;
+  const span = newest - oldest;
+  if (span <= 0) return 1; // degenerate window — no spread to normalize over.
+  return Math.max(0, Math.min(1, (t - oldest) / span));
+}
