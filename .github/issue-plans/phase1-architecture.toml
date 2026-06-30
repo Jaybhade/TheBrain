@@ -1108,3 +1108,147 @@ feed secondary) — server-side delta logic is independently testable via a fake
 - [ ] 3 dismissals on a topic proposes a mute.
 - [ ] **Hermetic test** drives fake signals and asserts the deltas + mute proposal.
 """
+
+# ═══════════════════ HEAT / TIERING IMPLEMENTATION (#78) ════════════════════
+# Filed by the fix-issue design pass on arch-heat-tiering (#78), per ADR-0003
+# (architecture/decisions/0003-heat-tiering-engine.md). The continuous tiering
+# engine, broken into independently-testable pieces. ALL are gated on the Phase 0
+# exit-gate (#73) per §13 and on the heat design issue (arch-heat-tiering) itself;
+# they also assume the encoder (#74) writes real `type`/`salience`. Scope is
+# text-only — HOT/WARM/COOL physical tiers; COLD/FROZEN freeze/thaw is Phase 2 (#46).
+
+[[issues]]
+key = "heat-per-type-halflife"
+title = "feat(memory): per-type half-life heat function (replace global 7-day stub)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: shared", "module: memory", "type: feature"]
+blocked_by = ["arch-heat-tiering", "phase0-exit-gate"]
+body = """
+**Goal:** replace the single global `DEFAULT_HALF_LIFE_MS` (7 d) + ad-hoc
+`freqBoost` in [`packages/core/src/heat.ts`](packages/core/src/heat.ts) with the
+spec's per-type half-life table and normalised heat function (§06.1). Per ADR-0003.
+
+**Why now:** every other engine piece (recompute, re-tier, GC) reads this number;
+today a fact and a one-off event decay identically.
+
+## How to do it
+- Add `HALF_LIFE[type]` (days) — finalized in ADR-0003: `prospective` 3,
+  `episodic` 14, `emotional` 30, `procedural` 180, `semantic` 365 — over the
+  code's 5-type taxonomy (no migration).
+- Implement `hl = HALF_LIFE[type] · (1 + salience)`, `λ = ln2/hl`,
+  `rec = exp(−λ·Δt_days)`, `freq = log(1+access_count)/user_freq_norm`,
+  `heat = clamp(rec·freq·salience, 0, 1)` (§06.1).
+- Retune `TIER_THRESHOLDS` in `packages/types/src/heat.ts` to the §06.2 bands
+  (HOT ≥0.60 / WARM 0.30–0.60 / COOL 0.12–0.30 / COLD 0.04–0.12 / FROZEN <0.04).
+
+## Acceptance criteria
+- [ ] A `semantic` and an `episodic` object with identical signals get different
+      heat (365 d vs 14 d half-life); higher salience cools slower.
+- [ ] `tierForHeat` buckets to the §06.2 bands.
+- [ ] **Unit tests** cover the worked §06.1 example and each per-type half-life — pure, no network.
+"""
+
+[[issues]]
+key = "heat-recompute-on-access"
+title = "feat(memory): recompute heat on access — instant re-warm to HOT"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-heat-tiering", "phase0-exit-gate", "heat-per-type-halflife"]
+body = """
+**Goal:** on every recall, do the one cheap synchronous thing (§06.3): stamp
+`last_accessed_at = now()`, bump `access_count`, recompute `heat`, and promote the
+object straight to **HOT** — bypassing dwell + bands (recall always wins). Per
+ADR-0003. The heavy physical reconciliation is left to the scheduled job.
+
+## How to do it
+- Hook the read path (`apps/api/src/modules/memory/`) to update
+  `last_accessed_at`, `access_count`, `heat`, `heat_at`, and set `tier='hot'` +
+  `tier_changed_at=now()` on a recalled object.
+- Keep it cheap: a single row update, no batch scan, no migration of cold data.
+
+## Acceptance criteria
+- [ ] Recalling a COOL object snaps its `tier` to `hot` and resets `last_accessed_at`.
+- [ ] `access_count` increments by exactly one per recall.
+- [ ] **Hermetic test** recalls a fixture object and asserts the re-warm + counter bump.
+"""
+
+[[issues]]
+key = "heat-recompute-job"
+title = "feat(memory): scheduled per-user heat recompute + re-tier job (pg-boss)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-heat-tiering", "phase0-exit-gate", "heat-per-type-halflife"]
+body = """
+**Goal:** a pg-boss job (per-user) that selects stale candidates, recomputes heat
+in 500-row batches, and re-tiers anything that crossed a band (§06.4). Per
+ADR-0003 (pg-boss now; Temporal is a later §02.5 P08 graduation shared with #81).
+
+**Why now:** without the loop, heat is still frozen-at-capture for anything you
+don't actively recall — the demotion half of "slow forgetting" never runs.
+
+## How to do it
+- Add `heat_at` (last recompute) + `tier_changed_at` columns (migration) and a
+  cached `user_freq_norm` (per ADR-0003 — refreshed inside this job).
+- Candidate SELECT: `heat_at < now() − recompute_interval(tier) OR last_accessed_at
+  > heat_at`, ordered by tier priority, `LIMIT batch`; chunk into 500-row units;
+  resumable + idempotent so a crash resumes from the last chunk.
+- Recompute heat; objects below COOL stay physically in COOL (no freeze — Phase 2).
+
+## Acceptance criteria
+- [ ] An untouched object's heat decays over simulated time and it demotes one band.
+- [ ] The job scans only stale candidates, never the full corpus; batches of ≤500.
+- [ ] Re-running the job is idempotent (no double-decay within a cycle).
+- [ ] **Hermetic test** with a fixed clock asserts decay + re-tier on a seeded set.
+"""
+
+[[issues]]
+key = "heat-hysteresis-dwell"
+title = "feat(memory): hysteresis dead-band + per-tier dwell (anti-thrash)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-heat-tiering", "phase0-exit-gate", "heat-recompute-job"]
+body = """
+**Goal:** stop objects flapping at tier boundaries (§06.5): a **0.02 dead-band**
+between promote/demote thresholds and a per-tier `min_dwell_time` (HOT 1h / WARM
+6h / COOL 24h) pinning an object after any move. An **explicit recall bypasses
+both**. Per ADR-0003.
+
+## How to do it
+- `bucket_with_hysteresis(heat, current_tier)`: only enter a hotter tier above its
+  promote threshold; only leave below the lower demote threshold; else stay put.
+- Gate automatic moves on `tier_changed_at + min_dwell_time(tier) <= now()`; a
+  re-eval inside the dwell window is a no-op. Recall-driven promotion (the
+  on-access path) ignores dwell + band entirely.
+
+## Acceptance criteria
+- [ ] An object whose heat jitters within the 0.02 band does **not** migrate.
+- [ ] A move is suppressed until the tier's dwell elapses; a recall still promotes instantly.
+- [ ] **Hermetic test** drives boundary jitter + a dwell window with a fixed clock.
+"""
+
+[[issues]]
+key = "heat-forgetting-gc"
+title = "feat(memory): forgetting GC — TTL-accelerated decay, never deletes source"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-heat-tiering", "phase0-exit-gate", "heat-recompute-job"]
+body = """
+**Goal:** accelerate decay past an object's `ttl_at` and weaken its reachability,
+**without ever issuing a DELETE on the source row** (§06.7) — the single most
+important tiering invariant. Per ADR-0003.
+
+## How to do it
+- In the recompute path, when `ttl_at` is set and `now > ttl_at`:
+  `λ_eff = base · (1 + overdue_days)` — heat decays faster, demoting the object
+  and lowering its index priority. (Graph edge-weight decay folds in once #79's
+  edges exist.)
+- Prospective items past deadline + `low_confidence` gate admissions (§04.4) carry
+  short TTLs and decay first. Heat→0 means it *would* be FROZEN (Phase 2); for now
+  it sits cold-but-present in COOL.
+- A test must prove no code path hard-deletes a memory row (soft-delete is #76).
+
+## Acceptance criteria
+- [ ] An object past `ttl_at` decays measurably faster than one without a TTL.
+- [ ] The source row is **never** deleted — only heat/tier/index-priority change.
+- [ ] **Hermetic test** with a fixed clock asserts accelerated decay + row retention.
+"""
