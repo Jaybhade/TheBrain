@@ -150,11 +150,17 @@ export interface CompleteArgs {
  * router picks the model — hot-swappable via {@link MODEL_CLASS_CONFIG}, no
  * call-site change. (Existing recall/encoder call sites are NOT migrated in this
  * ticket — that is follow-up; the router exists alongside `getLlmProvider`.)
+ *
+ * `keys` defaults to the validated process env (the production path); it is
+ * injectable so a test can resolve deterministically (e.g. `{}` → fake) WITHOUT
+ * depending on whatever keys happen to be in ambient env — the same contract as
+ * {@link resolve}.
  */
 export function complete(
   args: CompleteArgs,
+  keys: ProviderKeys = env,
 ): ReturnType<LlmProvider['answer']> {
-  const { provider } = resolve(args.class);
+  const { provider } = resolve(args.class, keys);
   return provider.answer(args.query, args.contexts, args.history);
 }
 

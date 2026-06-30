@@ -83,14 +83,21 @@ describe('model router core', () => {
   });
 
   describe('complete() pass-through delegates to the resolved provider', () => {
-    it('routes a fast completion through the fake provider when offline (default env)', async () => {
-      // Under the test env (LLM_PROVIDER=fake / no keys) complete() uses the fake
-      // seam: a grounded answer citing exactly the provided context ids (§13.5).
-      const out = await complete({
-        class: 'fast',
-        query: 'what did I note?',
-        contexts: [{ id: 'm1', text: 'Priya is allergic to peanuts' }],
-      });
+    it('routes a fast completion through the fake provider with no keys', async () => {
+      // Pass NO_KEYS explicitly so resolution is deterministic regardless of what
+      // keys happen to be in ambient env (another suite could set ANTHROPIC_API_KEY
+      // / OPENAI_API_KEY — the router keys off raw key presence, so without this
+      // injection complete() could resolve to a real provider and this fake-seam
+      // assertion would flake). With no keys it uses the fake: a grounded answer
+      // citing exactly the provided context ids (§13.5).
+      const out = await complete(
+        {
+          class: 'fast',
+          query: 'what did I note?',
+          contexts: [{ id: 'm1', text: 'Priya is allergic to peanuts' }],
+        },
+        NO_KEYS,
+      );
       expect(out.usedIds).toEqual(['m1']);
       expect(out.answer).toContain('Priya is allergic to peanuts');
     });
