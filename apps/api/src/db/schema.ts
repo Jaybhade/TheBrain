@@ -115,6 +115,12 @@ export const notifications = pgTable(
     trigger: text('trigger').notNull(),
     title: text('title').notNull(),
     body: text('body').notNull(),
+    // Idempotent delivery key (#114, ADR-0004): `notify:{object_id}:{lead_index}`.
+    // The unified delivery pipeline INSERTs ON CONFLICT (delivery_key) DO NOTHING,
+    // so a duplicate key (a pg-boss retry, a multi-lead re-fire) is a no-op that
+    // sends nothing — the INSERT, not a check-then-send, decides ownership.
+    // Nullable so pre-#114 rows migrate cleanly; the unique index ignores nulls.
+    deliveryKey: text('delivery_key'),
     // The memory that triggered this (nullable for non-memory-backed insights).
     memoryId: uuid('memory_id').references(() => memories.id, { onDelete: 'cascade' }),
     // When the reminder is due to fire.
@@ -125,7 +131,13 @@ export const notifications = pgTable(
     dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('notifications_user_idx').on(table.userId)],
+  (table) => [
+    index('notifications_user_idx').on(table.userId),
+    // Persistent dedup for the delivery pipeline (#114): one row per delivery
+    // key. INSERT … ON CONFLICT (delivery_key) DO NOTHING keys off this index,
+    // making "duplicate key → no-op" race-safe under concurrent pg-boss retries.
+    uniqueIndex('notifications_delivery_key_idx').on(table.deliveryKey),
+  ],
 );
 
 /**
