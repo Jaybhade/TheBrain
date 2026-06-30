@@ -884,3 +884,101 @@ re-encodes stale rows (`WHERE encoder_version < current`) without destroying v1
       preserves prior `provenance.history`.
 - [ ] **Hermetic test** via the fake provider asserts selective re-encode.
 """
+
+# ═══════════════════════ MODEL ROUTER IMPLEMENTATION (#75) ══════════════════
+# Filed by the fix-issue design pass on arch-model-router (#75), per ADR-0002
+# (architecture/decisions/0002-model-router.md). Thin TS class router over the
+# existing LLM seam. All gated on the Phase 0 exit-gate (#73) per §13, and on
+# the router design issue (arch-model-router) itself.
+
+[[issues]]
+key = "router-core"
+title = "feat(platform): model router core — class config (fast|strong) over the LLM seam"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["arch-model-router", "phase0-exit-gate"]
+body = """
+**Goal:** a thin TS router (`platform/model-router`) where callers request a
+**class** (`fast` | `strong`), not a vendor. Config maps class → `{ model,
+fallback[], max_budget }`, resolved through the existing LLM factory
+(`apps/api/src/modules/memory/llm/index.ts`). Per ADR-0002.
+
+## How to do it
+- Define `ModelClass = 'fast' | 'strong'` and a config map → provider+model+
+  fallback chain (`fast` → gpt-4o-mini/haiku; `strong` → sonnet, fallback opus).
+- `router.complete({ class, ... })` resolves the class and delegates to the
+  current provider seam; with no API key every class resolves to the **fake**
+  provider (CI stays offline).
+- Hot-swap model via config, no call-site change.
+
+## Acceptance criteria
+- [ ] `router.complete({ class: 'fast' })` resolves to the cheap model; `'strong'`
+      to the strong model; both fall back to fake with no key.
+- [ ] **Hermetic test** asserts class→model resolution via the fake provider.
+"""
+
+[[issues]]
+key = "router-budget-caps"
+title = "feat(platform): per-user + per-route budget caps (reject over-budget calls)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["arch-model-router", "phase0-exit-gate", "router-core"]
+body = """
+**Goal:** enforce spend ceilings at the chokepoint (§12 L5). Per ADR-0002: a
+per-user durable budget column is the source of truth; an in-memory per-(user,
+route) counter is the hot-path cache reconciled periodically.
+
+## How to do it
+- Add `users.monthly_budget_usd` + `spend_usd` (+ reset window) columns/migration.
+- Router checks the in-memory counter before a call; reject (typed error) when a
+  call would breach the cap; reconcile the counter to the DB on threshold-cross.
+- Per-route rate ceilings (e.g. ingest/day) may stay in-memory.
+
+## Acceptance criteria
+- [ ] A call that would exceed a user's budget is rejected before hitting the provider.
+- [ ] Spend persists across restart (DB-backed source of truth).
+- [ ] **Hermetic test** drives a user over budget and asserts rejection.
+"""
+
+[[issues]]
+key = "router-cost-telemetry"
+title = "feat(platform): per-call cost computation + telemetry in /admin/stats"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["arch-model-router", "phase0-exit-gate", "router-core"]
+body = """
+**Goal:** compute cost per call at the chokepoint and surface a rolling aggregate
+at `GET /admin/stats`, reusing the bounded-reservoir pattern from #73
+(`apps/api/src/modules/memory/ack-latency.ts`). Per ADR-0002.
+
+## How to do it
+- Per-call cost from token usage × per-model price table; structured cost log.
+- Aggregate (count, total, per-class) into the admin stats payload.
+- A full per-model/per-user dashboard is a later UX ticket (out of scope here).
+
+## Acceptance criteria
+- [ ] Each routed call logs a cost; `GET /admin/stats` returns a `modelCost` aggregate.
+- [ ] **Hermetic test** asserts cost is recorded for a fake-provider call.
+"""
+
+[[issues]]
+key = "router-cheap-strong-wiring"
+title = "feat(platform): wire encoder→fast, recall→strong + assert ingest is fast-only"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["arch-model-router", "phase0-exit-gate", "router-core"]
+body = """
+**Goal:** migrate the call sites to the router — the encoder (#74) requests
+`fast`, recall (`memory.service.ts`) requests `strong` — and lock in the §12
+"cardinal sin" guard with a test. Per ADR-0002.
+
+## How to do it
+- Replace direct `getLlmProvider()` use in recall with `router.complete({ class:
+  'strong' })`; the encoder stages use `{ class: 'fast' }`.
+- Add a guard so the ingest path cannot resolve a `strong` model.
+
+## Acceptance criteria
+- [ ] Recall routes through `strong`; the encoder path through `fast`.
+- [ ] **A test asserts the ingest path can only use the `fast` class** (#75 AC).
+- [ ] Hermetic — runs via the fake provider, no network.
+"""
