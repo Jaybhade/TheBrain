@@ -26,4 +26,14 @@ export interface LlmProvider {
     contexts: { id: string; text: string }[],
     history?: ConversationTurn[],
   ): Promise<{ answer: string; usedIds: string[] }>;
+
+  /**
+   * Encoder summarize stage (#97): distil `text` into a concise structured
+   * `summary` on the cheap model class. The summary is what the encoder
+   * re-embeds (it is the FTS source, #79, and the recall reconstruction source,
+   * #80), so it must be a faithful, shorter rendering of the input — never an
+   * invention. Returns the summary string; the caller persists it, re-embeds
+   * off it, bumps `version` and appends to `provenance.history`.
+   */
+  summarize(text: string): Promise<string>;
 }

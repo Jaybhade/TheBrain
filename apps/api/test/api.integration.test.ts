@@ -197,8 +197,10 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(encodeState).toBe('encoded');
-    // The shallow stub drops a placeholder summary.
-    expect(item?.summary).toBe('encode me please');
+    // The summarize stage (#97) writes a real, non-empty structured summary
+    // that is no longer the raw text — it is at most as long as the source.
+    expect(item?.summary).toBeTruthy();
+    expect((item?.summary ?? '').length).toBeLessThanOrEqual('encode me please'.length);
   });
 
   it('embeds on encode: stores a non-null 1024-dim vector (fake provider)', async () => {

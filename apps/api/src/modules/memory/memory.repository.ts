@@ -127,11 +127,62 @@ class MemoryRepository {
   /**
    * Persist the embedding vector for a memory (#4). The `embedding` column is
    * `vector(1024)`; drizzle-orm's pgvector type accepts the number[] directly.
+   * `contentHash` (#97) is the sha256 of the text that produced this vector (the
+   * summary) — stored alongside so a later re-encode of unchanged content can
+   * short-circuit the embed call (§12 L2 cache).
    */
-  async setEmbedding(id: string, vector: number[]): Promise<void> {
+  async setEmbedding(id: string, vector: number[], contentHash?: string): Promise<void> {
     await db
       .update(memories)
-      .set({ embedding: vector, updatedAt: new Date() })
+      .set({
+        embedding: vector,
+        ...(contentHash !== undefined ? { contentHash } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(memories.id, id));
+  }
+
+  /**
+   * Read the stored embedding-cache hash for a memory (#97). Null when the row
+   * has never been embedded (first encode). The encoder compares this against
+   * sha256(summary) and skips re-embedding on a match.
+   */
+  async getContentHash(id: string): Promise<string | null> {
+    const [row] = await db
+      .select({ contentHash: memories.contentHash })
+      .from(memories)
+      .where(eq(memories.id, id))
+      .limit(1);
+    return row?.contentHash ?? null;
+  }
+
+  /**
+   * Record the encoder's structured summary plus the lossy-rewrite version trail
+   * (#97). Bumps `version` to `version + 1` and appends a provenance.history
+   * entry `{ v, summary, cause: 'summarize', at }`. The existing `provenance`
+   * (origin + prior history) is preserved; only the new entry is appended.
+   */
+  async setSummaryWithProvenance(id: string, summary: string): Promise<void> {
+    const [row] = await db
+      .select({ version: memories.version, provenance: memories.provenance })
+      .from(memories)
+      .where(eq(memories.id, id))
+      .limit(1);
+    if (!row) return; // gone before encode finished — nothing to record.
+
+    const provenance = row.provenance as Provenance;
+    const newVersion = row.version + 1;
+    const nextProvenance: Provenance = {
+      ...provenance,
+      history: [
+        ...(provenance.history ?? []),
+        { v: newVersion, summary, cause: 'summarize', at: new Date().toISOString() },
+      ],
+    };
+
+    await db
+      .update(memories)
+      .set({ summary, version: newVersion, provenance: nextProvenance, updatedAt: new Date() })
       .where(eq(memories.id, id));
   }
 
@@ -180,11 +231,15 @@ class MemoryRepository {
       .where(eq(memories.id, id));
   }
 
-  /** Final encode step: mark `encoded` and record the placeholder summary. */
-  async markEncoded(id: string, summary: string): Promise<void> {
+  /**
+   * Final encode step: advance `encoding → encoded`. The structured `summary`
+   * is written separately by {@link setSummaryWithProvenance} (#97) before this
+   * runs, so this no longer overwrites it.
+   */
+  async markEncoded(id: string): Promise<void> {
     await db
       .update(memories)
-      .set({ encodeState: 'encoded', summary, updatedAt: new Date() })
+      .set({ encodeState: 'encoded', updatedAt: new Date() })
       .where(eq(memories.id, id));
   }
 

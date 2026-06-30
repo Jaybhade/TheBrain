@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider } from './embedding/index.js';
+import { getLlmProvider } from './llm/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
@@ -116,29 +118,63 @@ export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
   })();
 }
 
-/** The encode work: advance state, embed the text, mark encoded. Idempotent. */
-async function runEncode(memoryId: string): Promise<void> {
+/**
+ * Summarize stage + re-embed off the summary (#97, §04/§11). Distils `text`
+ * into a structured `summary` (cheap model), records it with a bumped `version`
+ * and a `provenance.history` entry (cause 'summarize'), then embeds the SUMMARY
+ * — not the raw text — so the FTS source (#79) and recall reconstruction source
+ * (#80) are the same field recall reads.
+ *
+ * Embedding cache (§12 L2): we key the embed on `sha256(summary)`. If that hash
+ * equals the row's stored `content_hash`, the summary is unchanged since the
+ * last embed, so we SKIP the embed call entirely (cache hit) — re-encoding an
+ * unchanged capture costs no provider call and leaves the vector intact.
+ * Returns whether an embed call was issued (false = cache hit), for observability.
+ */
+async function summarizeAndEmbed(memoryId: string, text: string): Promise<{ embedded: boolean }> {
+  // Cheap-model summarize stage. The summary is the new embed source.
+  const summary = await getLlmProvider().summarize(text);
+  await memoryRepository.setSummaryWithProvenance(memoryId, summary);
+
+  // §12 L2 cache key: same summary → same hash → skip the embed.
+  const contentHash = createHash('sha256').update(summary).digest('hex');
+  const storedHash = await memoryRepository.getContentHash(memoryId);
+  if (storedHash === contentHash) {
+    logger.debug({ memoryId }, 'encode: summary unchanged — skipping re-embed (cache hit)');
+    return { embedded: false };
+  }
+
+  // Embed the SUMMARY (not raw text) and persist vector + hash together.
+  const [vector] = await getEmbeddingProvider().embed([summary]);
+  if (vector) {
+    await memoryRepository.setEmbedding(memoryId, vector, contentHash);
+  }
+  return { embedded: true };
+}
+
+/**
+ * The encode work: advance state, summarize + embed, mark encoded. Idempotent —
+ * a retry/re-run on an unchanged capture re-derives the same summary, hits the
+ * content-hash cache and skips re-embedding. Exported so the encode pipeline is
+ * unit-testable in-process (the worker normally runs it off pg-boss).
+ */
+export async function runEncode(memoryId: string): Promise<void> {
   // pending → encoding (we're now working on it).
   await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
   const memory = await memoryRepository.findById(memoryId);
   if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
 
-  // #4: embed the text and persist the vector in pgvector so recall (#5) can do
-  // ANN search. The provider is real when an API key is set, else a fake.
-  const provider = getEmbeddingProvider();
-  const [vector] = await provider.embed([memory.text]);
-  if (vector) {
-    await memoryRepository.setEmbedding(memoryId, vector);
-  }
+  // #97: summarize off the cleaned text, then embed the summary (skipping the
+  // embed when the summary is unchanged — see summarizeAndEmbed).
+  await summarizeAndEmbed(memoryId, memory.text);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
   await maybeArmReminder(memory);
 
-  // encoding → encoded (done). The cleaned text doubles as the placeholder
-  // structured summary until #6 classification lands.
-  await memoryRepository.markEncoded(memoryId, memory.text);
+  // encoding → encoded (done).
+  await memoryRepository.markEncoded(memoryId);
 }
 
 /**
@@ -174,11 +210,9 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     const memory = await memoryRepository.findById(memoryId);
     if (!memory) return; // tombstoned before encode completed.
 
-    const provider = getEmbeddingProvider();
-    const [vector] = await provider.embed([transcript]);
-    if (vector) {
-      await memoryRepository.setEmbedding(memoryId, vector);
-    }
+    // #97: summarize off the fresh transcript, then embed the summary (with the
+    // same skip-re-embed cache as the text path).
+    await summarizeAndEmbed(memoryId, transcript);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),
@@ -186,7 +220,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     await maybeArmReminder({ ...memory, text: transcript });
 
     // encoding → encoded (done).
-    await memoryRepository.markEncoded(memoryId, transcript);
+    await memoryRepository.markEncoded(memoryId);
   } finally {
     // Discard the temp audio whether STT succeeded or threw — we keep only the
     // transcript, never the blob.

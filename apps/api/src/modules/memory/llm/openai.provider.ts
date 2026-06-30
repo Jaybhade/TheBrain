@@ -129,4 +129,47 @@ export class OpenAiLlmProvider implements LlmProvider {
       contexts.map((c) => c.id),
     );
   }
+
+  /**
+   * Encoder summarize stage (#97). Distils `text` into a concise structured
+   * summary via the chat model. The prompt forbids invention — the summary is
+   * re-embedded and used as the FTS/recall source, so it must be a faithful,
+   * shorter rendering. Returns the trimmed model text; falls back to the input
+   * on an empty response.
+   */
+  async summarize(text: string): Promise<string> {
+    const trimmed = text.trim();
+    if (!trimmed) return '';
+
+    const system =
+      'You are a memory encoder. Distil the user note into a single concise summary ' +
+      'sentence that captures its essential meaning. Use ONLY information present in the ' +
+      'note — never add facts. Output the summary text only, with no preamble or quotes.';
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: trimmed },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI summarize failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const summary = (json.choices?.[0]?.message?.content ?? '').trim();
+    return summary || trimmed;
+  }
 }

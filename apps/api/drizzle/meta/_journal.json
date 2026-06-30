@@ -43,6 +43,13 @@
       "when": 1782843327871,
       "tag": "0005_faithful_martin_li",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1782847921038,
+      "tag": "0006_foamy_inertia",
+      "breakpoints": true
     }
   ]
 }

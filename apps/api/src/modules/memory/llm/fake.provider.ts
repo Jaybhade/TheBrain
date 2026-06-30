@@ -30,4 +30,22 @@ export class FakeLlmProvider implements LlmProvider {
       usedIds: contexts.map((c) => c.id),
     };
   }
+
+  /**
+   * Deterministic, network-free summary (#97). NOT a real LLM — it returns the
+   * FIRST SENTENCE of the input. This is:
+   *  - shorter than any multi-sentence source (AC1 holds), and
+   *  - stable for the same input (so re-encoding hits the content-hash cache, AC2).
+   * A single-sentence input is returned unchanged (it IS its own first sentence)
+   * so the fake hash-embedder still treats `summary ≈ text` for short captures —
+   * keeping the offline recall tests' identical-text ANN match intact. Real
+   * summary quality is the Claude/OpenAI provider's job.
+   */
+  async summarize(text: string): Promise<string> {
+    const trimmed = text.trim();
+    // First sentence: up to (and including) the first sentence terminator that
+    // is followed by whitespace or end-of-string. No terminator → whole input.
+    const match = /^.*?[.!?](?=\s|$)/s.exec(trimmed);
+    return (match ? match[0] : trimmed).trim();
+  }
 }

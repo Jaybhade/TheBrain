@@ -89,7 +89,7 @@ describe.skipIf(!dbReachable)('Soft-delete — tombstone, tombstone-aware recall
     const { getEmbeddingProvider } = await import('../src/modules/memory/embedding/index.js');
     const [vector] = await getEmbeddingProvider().embed([text]);
     if (vector) await memoryRepository.setEmbedding(memoryId, vector);
-    await memoryRepository.markEncoded(memoryId, text);
+    await memoryRepository.markEncoded(memoryId);
     return memoryId;
   }
 
