@@ -1,0 +1,162 @@
+/**
+ * Model router core (#105, ADR-0002). A thin TypeScript chokepoint over the
+ * existing LLM provider seam (`modules/memory/llm`). Callers request a model
+ * CLASS — `fast` or `strong` — never a vendor. Config maps each class to a
+ * concrete `{ provider, model, fallback[], max_budget }`, and the router
+ * resolves that class to a live {@link LlmProvider} built from the existing
+ * provider classes.
+ *
+ *   caller → router.complete({ class }) → resolve class → { provider, model } → call seam
+ *
+ * SCOPE (this ticket = router CORE only): the `ModelClass` type, the class→config
+ * map, and class→provider/model RESOLUTION through the existing factory, with a
+ * FAKE-provider fallback when no API key is present (so dev/CI/tests stay
+ * offline). Budget ENFORCEMENT, cost telemetry, the `/admin/stats` cost
+ * aggregate and the `users` budget column are SEPARATE downstream tickets
+ * (#106/#107/#108) that this issue blocks. `max_budget` is carried in the config
+ * map as INERT DATA only — nothing here reads or enforces it yet.
+ */
+import { env } from '../../config/env.js';
+import { logger } from '../../shared/logger.js';
+import type { LlmProvider } from '../../modules/memory/llm/index.js';
+import {
+  ClaudeProvider,
+  FakeLlmProvider,
+  OpenAiLlmProvider,
+} from '../../modules/memory/llm/index.js';
+
+/**
+ * The model CLASS a caller requests. The encoder/ingest path (#74) wires to
+ * `fast` (the §12 "cardinal sin" guard: never a strong model on ingest); recall
+ * wires to `strong`. Callers pick intent, not a vendor.
+ */
+export type ModelClass = 'fast' | 'strong';
+
+/** A real provider vendor the seam can build (the fake is the offline fallback). */
+export type ModelVendor = 'claude' | 'openai';
+
+/** A single rung in a class's resolution chain: a vendor + the model id to use. */
+export interface ModelRung {
+  readonly vendor: ModelVendor;
+  readonly model: string;
+}
+
+/**
+ * The hot-swappable config for one class. `model` is the primary rung;
+ * `fallback[]` is the ordered chain tried when the primary vendor has no key.
+ * `max_budget` is INERT data here (USD/period) — enforcement lands in #106/#107;
+ * nothing in this module reads it.
+ */
+export interface ModelClassConfig {
+  readonly model: ModelRung;
+  readonly fallback: readonly ModelRung[];
+  /** Inert config DATA only — budget enforcement is #106/#107, not this ticket. */
+  readonly max_budget: number;
+}
+
+/**
+ * The class → config map. THIS is the hot-swap point: changing a model is a
+ * one-line edit here, with NO call-site change (callers only name a class).
+ *
+ *   - `fast`   → OpenAI gpt-4o-mini, fallback Claude Haiku — the cheap class.
+ *   - `strong` → Claude Sonnet, fallback Claude Opus — the capable class.
+ *
+ * Model ids follow the repo's existing Claude naming (`claude-haiku-4-5`, see
+ * `modules/memory/llm/index.ts`).
+ */
+export const MODEL_CLASS_CONFIG: Readonly<Record<ModelClass, ModelClassConfig>> = {
+  fast: {
+    model: { vendor: 'openai', model: 'gpt-4o-mini' },
+    fallback: [{ vendor: 'claude', model: 'claude-haiku-4-5' }],
+    max_budget: 1, // inert: USD/period — enforced in #106/#107, not here.
+  },
+  strong: {
+    model: { vendor: 'claude', model: 'claude-sonnet-4-5' },
+    fallback: [{ vendor: 'claude', model: 'claude-opus-4-1' }],
+    max_budget: 10, // inert: USD/period — enforced in #106/#107, not here.
+  },
+};
+
+/**
+ * The API keys the router resolves against. Defaults to the validated process
+ * `env`; tests pass an explicit set so class→provider resolution can be driven
+ * hermetically (no key → fake) without mutating global env.
+ */
+export interface ProviderKeys {
+  readonly ANTHROPIC_API_KEY?: string;
+  readonly OPENAI_API_KEY?: string;
+}
+
+/** The outcome of resolving a class: the live provider plus what it resolved TO. */
+export interface ResolvedModel {
+  readonly class: ModelClass;
+  /** The resolved vendor, or `'fake'` when no rung's key was present (offline). */
+  readonly vendor: ModelVendor | 'fake';
+  /** The model id the provider was built with (empty for the fake). */
+  readonly model: string;
+  /** The live provider instance to call (built from the existing seam). */
+  readonly provider: LlmProvider;
+}
+
+/** Build the real provider for a rung, or `undefined` if its key is absent. */
+function buildRung(rung: ModelRung, keys: ProviderKeys): LlmProvider | undefined {
+  if (rung.vendor === 'claude' && keys.ANTHROPIC_API_KEY) {
+    return new ClaudeProvider(keys.ANTHROPIC_API_KEY, rung.model);
+  }
+  if (rung.vendor === 'openai' && keys.OPENAI_API_KEY) {
+    return new OpenAiLlmProvider(keys.OPENAI_API_KEY, rung.model);
+  }
+  return undefined;
+}
+
+/**
+ * Resolve a model CLASS to a live provider. Walks the class's chain (primary
+ * `model`, then each `fallback` rung in order) and returns the first rung whose
+ * vendor key is present; with NO matching key for ANY rung it falls back to the
+ * deterministic {@link FakeLlmProvider} so dev/CI/tests run offline (preserving
+ * the seam's current behaviour). `keys` defaults to the validated process env.
+ */
+export function resolve(modelClass: ModelClass, keys: ProviderKeys = env): ResolvedModel {
+  const config = MODEL_CLASS_CONFIG[modelClass];
+
+  for (const rung of [config.model, ...config.fallback]) {
+    const provider = buildRung(rung, keys);
+    if (provider) {
+      logger.info(
+        { class: modelClass, vendor: rung.vendor, model: rung.model },
+        'model router resolved class',
+      );
+      return { class: modelClass, vendor: rung.vendor, model: rung.model, provider };
+    }
+  }
+
+  // No key for any rung → deterministic offline fake (CI stays offline).
+  logger.info({ class: modelClass, vendor: 'fake' }, 'model router resolved class to fake (no API key)');
+  return { class: modelClass, vendor: 'fake', model: '', provider: new FakeLlmProvider() };
+}
+
+/** Arguments to {@link complete}: the requested class plus the seam's `answer` inputs. */
+export interface CompleteArgs {
+  readonly class: ModelClass;
+  readonly query: string;
+  readonly contexts: { id: string; text: string }[];
+  readonly history?: Parameters<LlmProvider['answer']>[2];
+}
+
+/**
+ * Resolve `class` and delegate to the resolved provider's `answer` (the seam's
+ * completion entrypoint today; the `LlmProvider` interface has no generic
+ * `complete()`). A thin pass-through so future callers request a class and the
+ * router picks the model — hot-swappable via {@link MODEL_CLASS_CONFIG}, no
+ * call-site change. (Existing recall/encoder call sites are NOT migrated in this
+ * ticket — that is follow-up; the router exists alongside `getLlmProvider`.)
+ */
+export function complete(
+  args: CompleteArgs,
+): ReturnType<LlmProvider['answer']> {
+  const { provider } = resolve(args.class);
+  return provider.answer(args.query, args.contexts, args.history);
+}
+
+/** The router's public surface, namespaced for ergonomic `router.complete(...)` calls. */
+export const router = { resolve, complete } as const;
