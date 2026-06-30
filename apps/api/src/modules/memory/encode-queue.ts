@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
-import { getEmbeddingProvider } from './embedding/index.js';
+import { getEmbeddingProvider, type EmbeddingProvider } from './embedding/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
@@ -121,6 +121,33 @@ export function enqueueVoiceEncode(memoryId: string, audioPath: string, userId: 
   })();
 }
 
+/**
+ * Embed a memory's text for encode — UNLESS the privacy fence (#112, ADR-0003)
+ * blocks it. A private memory must never reach a third-party embedding API, so
+ * with a third-party provider we skip embedding entirely; the row stays
+ * recallable via the in-Postgres keyword/FTS doorway (#79) instead. A local
+ * provider (the deterministic fake) embeds in-process, so private rows may be
+ * embedded by it. Returns the vector to persist, or `null` when embedding was
+ * skipped (private + third-party) or the provider returned nothing.
+ *
+ * Exported so the regression test can prove a third-party provider's `embed`
+ * is NEVER called with a private memory's text (#76/#112 AC).
+ */
+export async function embedForEncode(
+  provider: EmbeddingProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<number[] | null> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.embedding-skipped' },
+      'private memory excluded from third-party embedding (privacy fence #112)',
+    );
+    return null;
+  }
+  const [vector] = await provider.embed([memory.text]);
+  return vector ?? null;
+}
+
 /** The encode work: advance state, embed the text, mark encoded. Idempotent. */
 async function runEncode(memoryId: string, userId: string): Promise<void> {
   // pending → encoding (we're now working on it).
@@ -130,9 +157,10 @@ async function runEncode(memoryId: string, userId: string): Promise<void> {
   if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
 
   // #4: embed the text and persist the vector in pgvector so recall (#5) can do
-  // ANN search. The provider is real when an API key is set, else a fake.
+  // ANN search. The provider is real when an API key is set, else a fake. The
+  // privacy fence (#112) skips third-party embedding for private rows.
   const provider = getEmbeddingProvider();
-  const [vector] = await provider.embed([memory.text]);
+  const vector = await embedForEncode(provider, { isPrivate: memory.isPrivate, text: memory.text });
   if (vector) {
     await memoryRepository.setEmbedding(memoryId, vector);
   }
@@ -179,8 +207,10 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     const memory = await memoryRepository.findById(userId, memoryId);
     if (!memory) return; // tombstoned before encode completed.
 
+    // Privacy fence (#112): skip third-party embedding for private rows. The
+    // fresh transcript is the text to embed (memory.text is still the placeholder).
     const provider = getEmbeddingProvider();
-    const [vector] = await provider.embed([transcript]);
+    const vector = await embedForEncode(provider, { isPrivate: memory.isPrivate, text: transcript });
     if (vector) {
       await memoryRepository.setEmbedding(memoryId, vector);
     }
