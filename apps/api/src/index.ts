@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { startEncodeWorker, stopEncodeQueue } from './modules/memory/encode-queue.js';
+import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
 import { startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
 
@@ -16,6 +17,12 @@ await startEncodeWorker();
 // Delayed reminder jobs persist in Postgres and fire (push notification) when due.
 await startRemindersWorker();
 
+// Start the audited soft-delete purge worker (#111) — the ONLY path that may
+// hard-delete a memory, and only past the retention window. Scheduled via
+// pg-boss cron (`PURGE_SCHEDULE_CRON`); each run removes past-retention
+// tombstones and logs the count + ids it purged.
+await startPurgeWorker();
+
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
@@ -29,8 +36,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true;
     logger.info(`${signal} received, shutting down`);
     server.close(() => {
-      // Stop pg-boss (drains workers, closes its pool) before exiting.
-      stopEncodeQueue().finally(() => process.exit(0));
+      // Stop both pg-boss instances (drain workers, close pools) before exiting.
+      Promise.allSettled([stopEncodeQueue(), stopPurgeQueue()]).finally(() =>
+        process.exit(0),
+      );
     });
   });
 }

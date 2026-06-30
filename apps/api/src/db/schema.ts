@@ -65,6 +65,11 @@ export const memories = pgTable(
     rawRef: text('raw_ref'),
     // Soft expiry (was `expires_at`): when the memory becomes eligible for forgetting.
     ttlAt: timestamp('ttl_at', { withTimezone: true }),
+    // Soft-delete tombstone marker (#111, ADR-0003). Set when a user deletes a
+    // memory: `status` flips to 'tombstoned' and this records WHEN. Null while
+    // active. The audited purge job (purge-queue.ts) — never the request path —
+    // hard-deletes tombstones once `deleted_at` is past the retention window.
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
     // Trust + version trail: { origin: {...}, history: [...] }.
     provenance: jsonb('provenance').$type<Provenance>().notNull().default({} as Provenance),
     // Per-mem_type sub-schema payload (§ 11.7).
