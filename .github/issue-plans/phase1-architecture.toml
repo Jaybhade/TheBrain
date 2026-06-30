@@ -668,3 +668,219 @@ Phase 1 exit criterion. Blocked on the encoder (needs real typed/summarized
 objects to consolidate) and heat-tiering (J3 reuses its recompute). Built late in
 Phase 1 — it needs a corpus worth consolidating.
 """
+
+# ═══════════════════════ ENCODER IMPLEMENTATION (#74) ═══════════════════════
+# Filed by the fix-issue design pass on arch-encoder (#74), per ADR-0001
+# (architecture/decisions/0001-encoder-pipeline.md). Each stage of the encode
+# worker is one independently-testable ticket. ALL are gated on the Phase 0
+# exit-gate (#73) per §13 — design is done now, but coding the stages waits for
+# the dogfood gate to close (hence blocked_by includes phase0-exit-gate). They
+# also wait on the encoder design issue (arch-encoder) itself closing.
+
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+
+[[issues]]
+key = "enc-type-classifier"
+title = "feat(memory): encoder stage — real 5-type classifier (replace hardcoded episodic)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** classify each capture into one of the 5 modeled types
+(`episodic/semantic/prospective/emotional/procedural`) instead of hardcoding
+`episodic` in `memory.service.ts`. Per ADR-0001, the taxonomy is the code's
+existing set (no migration).
+
+**Why now:** `type` drives §06 half-life and §05 ranking; every downstream stage
+(typeAttrs, heat, recall) is meaningless while it's a constant.
+
+## How to do it
+- Add a classifier stage in the encode worker (`apps/api/src/modules/memory/`)
+  that calls the **`fast`** model class (via #75 once it lands; until then the
+  existing fake/cheap LLM seam) and returns a `MemoryType` + per-type confidence.
+- Keep the deterministic `prospective` future-time rule (`reminder-arm.ts`) as a
+  high-precision override; the model fills the rest.
+- Stamp the chosen `type` on the row; bump `version`/append `provenance.history`.
+
+## Acceptance criteria
+- [ ] A captured fact ("Priya is allergic to peanuts") classifies `semantic`; an
+      event ("met Priya at the cafe") classifies `episodic`; a future intention
+      classifies `prospective`.
+- [ ] **Hermetic test** drives the classifier through the **fake** provider (no
+      network) and asserts the type per fixture — CI stays offline.
+- [ ] No strong-tier model can be selected on this path (assert the `fast` class).
+"""
+
+[[issues]]
+key = "enc-summary"
+title = "feat(memory): encoder stage — structured summary generation + re-embed off summary"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** write the structured `summary` field (today always empty) on the cheap
+model class, and re-embed off the summary rather than the raw text (§04/§11).
+
+**Why now:** `summary` is the FTS source (#79) and the recall reconstruction
+source (#80); both are blocked while it's empty.
+
+## How to do it
+- Add a summarize stage that produces a concise `summary` from `origin_text`.
+- Re-embed using the summary; **skip re-embed when the source is unchanged**
+  (embedding cache, §12 L2) to avoid churning cost.
+- Bump `version`, append to `provenance.history`.
+
+## Acceptance criteria
+- [ ] A multi-sentence capture stores a non-empty `summary` shorter than the source.
+- [ ] Re-encoding an unchanged capture does **not** re-embed (cache hit asserted).
+- [ ] **Hermetic test** via the fake provider; no network.
+"""
+
+[[issues]]
+key = "enc-entities-tags"
+title = "feat(memory): encoder stage — entities[] + tags[] extraction"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** fill `entities[]` (`{key, text, role, resolved}`) and `tags[]` (today
+always empty) so the associative-graph doorway (#79) has nodes to walk.
+
+## How to do it
+- Add an extraction stage (NER/keyword) on the `fast` class; mark each entity
+  `resolved` when it maps to a known entity key, else leave unresolved.
+- Persist `entities[]`/`tags[]`; these become graph nodes/edges in #79.
+
+## Acceptance criteria
+- [ ] "Met Priya at Blue Bottle on Friday" yields entities for Priya (person),
+      Blue Bottle (place), Friday (time) with sensible roles.
+- [ ] **Hermetic test** via the fake provider asserts extracted entities/tags.
+"""
+
+[[issues]]
+key = "enc-salience-confidence"
+title = "feat(memory): encoder stage — derive real salience + confidence (replace constants)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** derive `salience` and `confidence` per object, replacing the hardcoded
+`0.6`/`0.7`. These feed §06 heat (#78), §05 ranking (#80), and any calibration
+eval — confidence must be *real* before calibration is meaningful.
+
+## How to do it
+- Derive `salience [0..1]` from signals (explicit emphasis, entity density,
+  emotional intensity) and `confidence [0..1]` from classifier/extraction agreement.
+- Also emit `suggested_ttl` (ISO-8601 duration | null) used by the forgetting GC.
+
+## Acceptance criteria
+- [ ] Two captures of differing importance get measurably different `salience`
+      (not both 0.6).
+- [ ] `confidence` varies with input clarity; an ambiguous capture scores lower.
+- [ ] **Hermetic test** via the fake provider asserts non-constant outputs.
+"""
+
+[[issues]]
+key = "enc-typeattrs"
+title = "feat(memory): encoder stage — populate per-type typeAttrs"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate", "enc-type-classifier"]
+body = """
+**Goal:** populate the per-type `typeAttrs` payloads (today only `prospective` is
+ever written), validated against the matching sub-schema in
+`packages/types/src/memory.ts` (`memoryTypeAttrsFor`).
+
+## How to do it
+- Per classified type, fill: episodic `participants`/`location`/`eventTime`;
+  semantic `subject`/`predicate`; emotional `valence`/`arousal`; procedural `steps`.
+- Validate the payload with `memoryTypeAttrsFor(type)` before persist; `{}` stays
+  valid (defaults fill over time).
+
+## Acceptance criteria
+- [ ] Each of the 5 types stores a `typeAttrs` payload that passes its sub-schema.
+- [ ] An emotional capture stores `valence`/`arousal` in range; a procedural one
+      stores ordered `steps`.
+- [ ] **Hermetic test** via the fake provider, one case per type.
+"""
+
+[[issues]]
+key = "enc-attention-gate"
+title = "feat(memory): encoder stage — attention gate (filler / self-cancel / near-dup)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** drop filler and self-cancels ("scratch that") and fold near-duplicates
+(§04.4) so the corpus stays clean. Bias **when in doubt, keep** (tag
+`low_confidence`, short TTL) — never silently lose a real memory.
+
+## How to do it
+- Filler/self-cancel detection on the `fast` class; self-cancel removes the
+  referenced prior capture (reversibly — tombstone, not hard delete).
+- Near-duplicate: cosine **≥ 0.94** within a **5-minute** window → fold into the
+  earlier object, bump its salience.
+- VAD/audio sub-rules are OUT of scope (text-only, #46).
+
+## Acceptance criteria
+- [ ] "Scratch that" cancels the immediately prior capture (reversibly).
+- [ ] Two near-identical captures within 5 min collapse to one (salience bumped).
+- [ ] A borderline case is **kept**, tagged `low_confidence` — never dropped.
+- [ ] **Hermetic test** via the fake provider for each rule.
+"""
+
+[[issues]]
+key = "enc-multi-object-split"
+title = "feat(memory): encoder stage — multi-object split (one capture → N objects)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate", "enc-type-classifier", "enc-summary"]
+body = """
+**Goal:** let one capture yield N `memory_object`s (§04.5), each typed/embedded/
+scheduled independently, sharing `parent_capture` + `origin_text`. Per ADR-0001
+this is **deferred until single-object enrichment is proven** (hence blocked on
+the classifier + summary stages).
+
+## How to do it
+- Stamp a **UUIDv7** `parent_capture` at capture; mint child ids as
+  `uuid5(parent_capture, n)`; insert with **`ON CONFLICT DO NOTHING`** so replays
+  are idempotent at the object level.
+- The split stage proposes N drafts; each runs the remaining stages independently.
+
+## Acceptance criteria
+- [ ] "Call the dentist Friday and Priya is allergic to peanuts" yields a
+      `prospective` AND a `semantic` object, both linked to one `parent_capture`.
+- [ ] Re-processing the same capture creates **no** duplicate objects (uuid5 +
+      ON CONFLICT).
+- [ ] **Hermetic test** via the fake provider asserts the split + idempotency.
+"""
+
+[[issues]]
+key = "enc-version-backfill"
+title = "feat(memory): encoder_version stamping + versioned re-encode backfill"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-encoder", "phase0-exit-gate", "enc-type-classifier"]
+body = """
+**Goal:** stamp `encoder_version` on every object and add a backfill that
+re-encodes stale rows (`WHERE encoder_version < current`) without destroying v1
+(§04). Enables shipping classifier/summary improvements over an existing corpus.
+
+## How to do it
+- Add an `encoder_version` constant bumped when any stage's behaviour changes.
+- A pg-boss backfill job selects `encoder_version < current` in batches, re-runs
+  the encode stages, bumps `version` + appends `provenance.history` (reversible).
+
+## Acceptance criteria
+- [ ] Every newly-encoded object carries the current `encoder_version`.
+- [ ] Running the backfill after a version bump re-encodes only stale rows and
+      preserves prior `provenance.history`.
+- [ ] **Hermetic test** via the fake provider asserts selective re-encode.
+"""

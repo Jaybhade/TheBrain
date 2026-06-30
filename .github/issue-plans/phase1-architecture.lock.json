@@ -43,5 +43,45 @@
     "number": 81,
     "url": "https://github.com/Jaybhade/TheBrain/issues/81",
     "title": "arch(memory): nightly consolidation \u2014 compaction, summarize, belief migration, insight mining (\u00a708)"
+  },
+  "enc-type-classifier": {
+    "number": 96,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/96",
+    "title": "feat(memory): encoder stage \u2014 real 5-type classifier (replace hardcoded episodic)"
+  },
+  "enc-summary": {
+    "number": 97,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/97",
+    "title": "feat(memory): encoder stage \u2014 structured summary generation + re-embed off summary"
+  },
+  "enc-entities-tags": {
+    "number": 98,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/98",
+    "title": "feat(memory): encoder stage \u2014 entities[] + tags[] extraction"
+  },
+  "enc-salience-confidence": {
+    "number": 99,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/99",
+    "title": "feat(memory): encoder stage \u2014 derive real salience + confidence (replace constants)"
+  },
+  "enc-typeattrs": {
+    "number": 100,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/100",
+    "title": "feat(memory): encoder stage \u2014 populate per-type typeAttrs"
+  },
+  "enc-attention-gate": {
+    "number": 101,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/101",
+    "title": "feat(memory): encoder stage \u2014 attention gate (filler / self-cancel / near-dup)"
+  },
+  "enc-multi-object-split": {
+    "number": 102,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/102",
+    "title": "feat(memory): encoder stage \u2014 multi-object split (one capture \u2192 N objects)"
+  },
+  "enc-version-backfill": {
+    "number": 103,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/103",
+    "title": "feat(memory): encoder_version stamping + versioned re-encode backfill"
   }
 }
