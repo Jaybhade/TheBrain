@@ -178,5 +178,50 @@
     "number": 138,
     "url": "https://github.com/Jaybhade/TheBrain/issues/138",
     "title": "feat(recall): graph doorway \u2014 entity/edge model + recursive-CTE associative walk (\u00a705.3 \u03b3)"
+  },
+  "recall-query-planner": {
+    "number": 149,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/149",
+    "title": "feat(recall): query planner \u2014 classify ask + budget the fan-out (\u00a705.2)"
+  },
+  "recall-rrf-fusion": {
+    "number": 150,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/150",
+    "title": "feat(recall): reciprocal-rank fusion (RRF, K=60) over the doorway lists (\u00a705.4)"
+  },
+  "recall-rerank-heat-bonus": {
+    "number": 151,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/151",
+    "title": "feat(recall): cross-encoder rerank (top ~30) + \u03b4\u00b7heat warmth bonus (\u00a705.4)"
+  },
+  "recall-grounded-reconstruction": {
+    "number": 152,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/152",
+    "title": "feat(recall): grounded reconstruction \u2014 answer from top-k only, cite every claim (\u00a705.5)"
+  },
+  "recall-citation-verifier": {
+    "number": 153,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/153",
+    "title": "feat(recall): citation verifier \u2014 strip uncited claims, never ship a hallucination (\u00a705.5)"
+  },
+  "recall-confidence-bands": {
+    "number": 154,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/154",
+    "title": "feat(recall): 3-signal confidence bands \u2014 answer / hedge / miss (\u00a705.6)"
+  },
+  "recall-spreading-activation": {
+    "number": 155,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/155",
+    "title": "feat(recall): bounded spreading activation on a miss (\u22643 iters) (\u00a705.7)"
+  },
+  "recall-is-rewrite": {
+    "number": 156,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/156",
+    "title": "feat(recall): recall-is-rewrite \u2014 re-warm + optional summary rewrite via the write path (\u00a705.8)"
+  },
+  "recall-tiny-eval": {
+    "number": 157,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/157",
+    "title": "feat(recall): tiny held-out eval \u2014 graph-walk vs pure-vector (Phase 1 exit gate) (\u00a705/\u00a712)"
   }
 }
