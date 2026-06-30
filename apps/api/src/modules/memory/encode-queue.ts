@@ -294,6 +294,7 @@ async function extractEntitiesAndTags(
  */
 async function scoreSalienceConfidence(
   memoryId: string,
+  type: Memory['type'],
   text: string,
   capturedAt: string,
   extraction: { entities: Entity[]; tags: string[] },
@@ -303,9 +304,10 @@ async function scoreSalienceConfidence(
     entities: extraction.entities,
     tags: extraction.tags,
   });
-  // Heat is f(salience) (§06/#78): a new salience re-derives heat + its tier. A
-  // freshly encoded row has been accessed 0ms ago with frequency 1 (the capture).
-  const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience });
+  // Heat is f(type, salience) (§06.1/#130): a new salience re-derives heat + its
+  // tier under the memory's per-type half-life. A freshly encoded row has been
+  // accessed 0ms ago with access_count 1 (the capture).
+  const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
   // Resolve the suggested ISO-8601 duration onto the existing absolute `ttlAt`
   // column off the capture time (no new column/migration, #99) — null = keep.
   const ttlAt = resolveTtl(suggestedTtl, new Date(capturedAt));
@@ -394,7 +396,12 @@ async function runAttentionGate(memory: Memory): Promise<GateVerdict> {
         const earlier = await memoryRepository.findById(memory.userId, candidate.id);
         if (earlier) {
           const bumped = Math.min(1, earlier.salience + 0.1);
-          const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience: bumped });
+          const heat = computeHeat({
+            type: earlier.type,
+            lastAccessedMsAgo: 0,
+            accessCount: 1,
+            salience: bumped,
+          });
           await memoryRepository.bumpSalience(earlier.id, {
             salience: bumped,
             heat,
@@ -464,7 +471,7 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
 
   // #99: derive real salience + confidence (+ suggested TTL) from the text and
   // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs.
-  await scoreSalienceConfidence(memoryId, memory.text, memory.createdAt, extraction);
+  await scoreSalienceConfidence(memoryId, memory.type, memory.text, memory.createdAt, extraction);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
@@ -533,7 +540,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
 
     // #99: derive real salience + confidence (+ suggested TTL) off the fresh
     // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
-    await scoreSalienceConfidence(memoryId, transcript, memory.createdAt, extraction);
+    await scoreSalienceConfidence(memoryId, memory.type, transcript, memory.createdAt, extraction);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),

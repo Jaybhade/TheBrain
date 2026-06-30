@@ -394,7 +394,9 @@ const FIXTURES: Record<string, FixtureSpec> = {
     type: 'emotional',
     text: 'Was nervous on the first day of the project.',
     summary: 'Nervous on day one.',
-    heat: 0.05,
+    // Coldest fixture — below the §06.2 FROZEN band (<0.04) so the corpus spans
+    // every tier under the retuned thresholds (ADR-0003 / #130).
+    heat: 0.02,
     salience: 0.2,
     confidence: 0.6,
     accessCount: 0,
