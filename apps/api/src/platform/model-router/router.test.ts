@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ClaudeProvider,
+  FakeLlmProvider,
+  OpenAiLlmProvider,
+} from '../../modules/memory/llm/index.js';
+import { MODEL_CLASS_CONFIG, complete, resolve, router } from './index.js';
+
+/**
+ * Hermetic, network-free tests for the model router CORE (#105, ADR-0002). They
+ * assert CLASS→MODEL resolution over the existing LLM seam: `fast` resolves to
+ * the configured cheap model, `strong` to the strong model, and with NO API key
+ * BOTH resolve to the deterministic FAKE provider (offline CI). Resolution is
+ * driven by an explicit `keys` arg so the suite never touches global env or the
+ * network. NO budget/cost code is exercised — that is #106/#107/#108.
+ */
+describe('model router core', () => {
+  // A key set with both vendors present (real-path resolution).
+  const BOTH_KEYS = { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-oai-test' };
+  // No keys → every class must fall back to the fake (offline).
+  const NO_KEYS = {} as const;
+
+  describe('AC1: class → cheap/strong model resolution', () => {
+    it("resolves 'fast' to the configured cheap model via the existing seam", () => {
+      const resolved = resolve('fast', BOTH_KEYS);
+      // fast → gpt-4o-mini on the OpenAI seam (the cheap class).
+      expect(resolved.vendor).toBe('openai');
+      expect(resolved.model).toBe('gpt-4o-mini');
+      expect(resolved.model).toBe(MODEL_CLASS_CONFIG.fast.model.model);
+      expect(resolved.provider).toBeInstanceOf(OpenAiLlmProvider);
+    });
+
+    it("resolves 'strong' to the configured strong model via the existing seam", () => {
+      const resolved = resolve('strong', BOTH_KEYS);
+      // strong → a sonnet-class Claude model (the capable class).
+      expect(resolved.vendor).toBe('claude');
+      expect(resolved.model).toBe('claude-sonnet-4-5');
+      expect(resolved.model).toBe(MODEL_CLASS_CONFIG.strong.model.model);
+      expect(resolved.provider).toBeInstanceOf(ClaudeProvider);
+    });
+
+    it('falls back along the chain when the primary vendor key is absent', () => {
+      // fast's primary is OpenAI; with only an Anthropic key it must fall back to
+      // the configured Claude Haiku rung — still a class resolution, no call-site change.
+      const resolved = resolve('fast', { ANTHROPIC_API_KEY: 'sk-ant-test' });
+      expect(resolved.vendor).toBe('claude');
+      expect(resolved.model).toBe(MODEL_CLASS_CONFIG.fast.fallback[0]!.model);
+      expect(resolved.provider).toBeInstanceOf(ClaudeProvider);
+    });
+  });
+
+  describe('AC1 + AC2: both classes fall back to the FAKE provider with no key', () => {
+    it("resolves 'fast' to the fake provider when no API key is set", () => {
+      const resolved = resolve('fast', NO_KEYS);
+      expect(resolved.vendor).toBe('fake');
+      expect(resolved.provider).toBeInstanceOf(FakeLlmProvider);
+    });
+
+    it("resolves 'strong' to the fake provider when no API key is set", () => {
+      const resolved = resolve('strong', NO_KEYS);
+      expect(resolved.vendor).toBe('fake');
+      expect(resolved.provider).toBeInstanceOf(FakeLlmProvider);
+    });
+  });
+
+  describe('hot-swap: changing the config map changes resolution with NO call-site change', () => {
+    it('a one-field model swap is reflected by resolve() without touching the caller', () => {
+      // Snapshot the live config, mutate the model id (simulating a config edit),
+      // assert resolution follows, then restore so the suite stays order-independent.
+      const original = MODEL_CLASS_CONFIG.strong.model.model;
+      try {
+        // The map is the single source of truth — a model swap is a one-line edit here.
+        (MODEL_CLASS_CONFIG.strong.model as { model: string }).model = 'claude-opus-4-1';
+        const resolved = resolve('strong', BOTH_KEYS);
+        // Same call site (`resolve('strong', ...)`), new model — proves hot-swap.
+        expect(resolved.model).toBe('claude-opus-4-1');
+      } finally {
+        (MODEL_CLASS_CONFIG.strong.model as { model: string }).model = original;
+      }
+      // Restored for any later assertion.
+      expect(MODEL_CLASS_CONFIG.strong.model.model).toBe(original);
+    });
+  });
+
+  describe('complete() pass-through delegates to the resolved provider', () => {
+    it('routes a fast completion through the fake provider when offline (default env)', async () => {
+      // Under the test env (LLM_PROVIDER=fake / no keys) complete() uses the fake
+      // seam: a grounded answer citing exactly the provided context ids (§13.5).
+      const out = await complete({
+        class: 'fast',
+        query: 'what did I note?',
+        contexts: [{ id: 'm1', text: 'Priya is allergic to peanuts' }],
+      });
+      expect(out.usedIds).toEqual(['m1']);
+      expect(out.answer).toContain('Priya is allergic to peanuts');
+    });
+  });
+
+  it('exposes router.resolve and router.complete as the public surface', () => {
+    expect(router.resolve).toBe(resolve);
+    expect(router.complete).toBe(complete);
+  });
+
+  it('carries max_budget as inert config data only (no enforcement in this ticket)', () => {
+    // Present as DATA per ADR-0002; enforcement is #106/#107. We only assert the
+    // field exists and is a number — nothing reads/enforces it here.
+    expect(typeof MODEL_CLASS_CONFIG.fast.max_budget).toBe('number');
+    expect(typeof MODEL_CLASS_CONFIG.strong.max_budget).toBe('number');
+  });
+});
