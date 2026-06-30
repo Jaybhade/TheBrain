@@ -392,6 +392,93 @@ class MemoryRepository {
   }
 
   /**
+   * The owner's single most-recent ACTIVE memory created STRICTLY before a given
+   * time (#101 attention gate, self-cancel rule). Used to resolve which prior
+   * capture a "scratch that" command should tombstone — the immediately prior
+   * active capture by the SAME user. Owner-scoped (#110) and tombstone-aware
+   * (#111): only `active` rows are eligible. Returns null when there is no prior
+   * capture (then the self-cancel is a no-op — we keep it, never error).
+   */
+  async findPriorActive(userId: string, beforeCreatedAt: Date): Promise<Memory | null> {
+    const [row] = await db
+      .select()
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          // Bind the boundary as an ISO string + cast to timestamptz; the
+          // postgres driver rejects a raw Date instance in a parameter slot.
+          sql`${memories.createdAt} < ${beforeCreatedAt.toISOString()}::timestamptz`,
+        ),
+      )
+      .orderBy(desc(memories.createdAt))
+      .limit(1);
+    return row ? toMemory(row) : null;
+  }
+
+  /**
+   * The owner's ACTIVE memories created within a recent window before `id`'s own
+   * creation time, that already carry an embedding — the near-duplicate fold
+   * candidates (#101 attention gate, §04.4). Owner-scoped (#110) and
+   * tombstone-aware (#111). Excludes `id` itself and any row WITHOUT an embedding
+   * (a private/fenced row may have none — never fold without a vector). Returned
+   * EARLIEST first so the caller folds into the earliest qualifying match.
+   * Modeled on {@link searchByVector}'s active+embedding predicate, but window-
+   * scoped by `createdAt` rather than ordered by cosine — the cosine compare runs
+   * in-process over these few recent vectors (no off-box call, #112).
+   */
+  async findRecentActiveWithEmbedding(
+    userId: string,
+    id: string,
+    sinceCreatedAt: Date,
+    beforeCreatedAt: Date,
+  ): Promise<Array<{ id: string; embedding: number[] }>> {
+    const rows = await db
+      .select({ id: memories.id, embedding: memories.embedding })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          isNotNull(memories.embedding),
+          sql`${memories.id} <> ${id}`,
+          // Bind window boundaries as ISO strings + cast to timestamptz; the
+          // postgres driver rejects a raw Date instance in a parameter slot.
+          sql`${memories.createdAt} >= ${sinceCreatedAt.toISOString()}::timestamptz`,
+          sql`${memories.createdAt} < ${beforeCreatedAt.toISOString()}::timestamptz`,
+        ),
+      )
+      .orderBy(memories.createdAt);
+    return rows
+      .filter((r): r is { id: string; embedding: number[] } => r.embedding != null)
+      .map((r) => ({ id: r.id, embedding: r.embedding }));
+  }
+
+  /**
+   * Bump an active memory's `salience` (clamped ≤ 1) and re-derive its
+   * `heat`/`tier` so ranking stays in sync (#101 near-duplicate fold). Modeled on
+   * {@link setSalienceConfidence} but salience-only — confidence/ttl are left
+   * untouched; this is a reinforcement, not a re-score. The caller supplies the
+   * recomputed heat/tier (it owns the `computeHeat`/`tierForHeat` import). Returns
+   * the new salience for logging/tests.
+   */
+  async bumpSalience(
+    id: string,
+    fields: { salience: number; heat: number; tier: Tier },
+  ): Promise<void> {
+    await db
+      .update(memories)
+      .set({
+        salience: fields.salience,
+        heat: fields.heat,
+        tier: fields.tier,
+        updatedAt: new Date(),
+      })
+      .where(eq(memories.id, id));
+  }
+
+  /**
    * Soft-delete (#111, ADR-0003): flip an owner's memory to `tombstoned`,
    * stamping `deleted_at = now()` and bumping `updated_at`. This is the ONLY
    * delete the request path performs — it NEVER issues a hard `DELETE` on the
