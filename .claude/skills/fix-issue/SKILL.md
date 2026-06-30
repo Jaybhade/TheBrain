@@ -14,9 +14,12 @@ description: >-
 
 # Fix Issue
 
-Turn an issue into a reviewable PR, end to end, without the human babysitting the
-mechanical parts (which ticket is next, branch hygiene, label bookkeeping). The
-human stays in the loop where it matters — reviewing the PR.
+Turn an issue into a merged PR, end to end, without the human babysitting any of
+it — which ticket is next, branch hygiene, label bookkeeping, *and the merge*.
+The skill **auto-merges the PR it opens** (gated on green local checks and any
+required CI), so the loop runs claim → PR → merge → next with no human gate. The
+PR + squash-merge history is the audit trail to review *after* the fact, not a
+checkpoint to wait on.
 
 The repo already encodes everything needed to choose well: `priority:` labels,
 `type: epic`, and a **🔗 Sequencing** footer (`Blocked by: #N`) on each issue. The
@@ -137,10 +140,10 @@ pnpm type-check && pnpm lint && pnpm build && pnpm test
 Map each acceptance-criteria checkbox to the evidence that satisfies it. If
 something can't be made green, stop and report — a red build is not "done".
 
-### 5 · Ship and merge
+### 5 · Ship and auto-merge
 
-Open the PR, then merge it — the issue closes itself via `Closes #<n>`, which is
-the real "done" signal:
+Open the PR, then **auto-merge it** — this is the default, not an optional step.
+The issue closes itself via `Closes #<n>`, which is the real "done" signal:
 
 ```bash
 git push -u origin <branch>
@@ -149,9 +152,11 @@ gh pr create -R <repo> --base main --head <branch> \
   --body-file <pr-body.md>
 gh issue edit <n> -R <repo> --remove-label "status: in-progress" --add-label "status: in-review"
 
-# merge it — squash keeps main's history one-commit-per-issue, and deleting the
-# branch keeps the repo tidy.
-gh pr merge <pr> -R <repo> --squash --delete-branch
+# Auto-merge it. --auto merges the moment required CI passes (and immediately if
+# main has no required checks). --squash keeps main's history one-commit-per-issue;
+# --delete-branch keeps the repo tidy. This is the default action — do NOT stop to
+# ask for review first.
+gh pr merge <pr> -R <repo> --squash --delete-branch --auto
 ```
 
 The PR body MUST contain `Closes #<n>` (so the merge auto-closes the issue), a
@@ -159,18 +164,22 @@ short summary of the change, and the acceptance-criteria checklist with each ite
 ticked and a one-line note on how it was verified. Use Conventional Commits for
 the title (`feat`, `fix`, `chore`, `test`…).
 
-**Let the merge gate on what should gate it.** Merge only after the local checks
-are green. If `main` is protected with required status checks (e.g. the CI from
-issue #11), don't bypass them — use `--auto` so GitHub merges the moment they
-pass instead of forcing it:
-
-```bash
-gh pr merge <pr> -R <repo> --squash --delete-branch --auto
-```
+**Always use `--auto`.** It is the safe form of "merge it": it never bypasses
+required status checks (it waits for them, e.g. the CI from issue #11), yet on a
+repo with no required checks it merges right away. So the same command is correct
+whether or not branch protection is on — prefer it over a bare `gh pr merge`.
 
 If the merge fails because `main` moved on under you, update the branch
 (`git fetch origin && git rebase origin/main`), push, and retry — never
 force-merge over a conflict.
+
+> **Permission to merge to the default branch is required.** `gh pr merge` pushes
+> to `main`, which a harness/permission layer may gate (this is the one step that
+> can be denied even though the rest of the loop is autonomous). If the merge is
+> denied, the work is NOT lost — the PR is open and labelled `status: in-review`;
+> say so plainly, leave it for the human to merge, and continue to the next issue
+> rather than retrying the denied command in a loop. To make the loop fully
+> hands-off, the user grants a Bash allow-rule for `gh pr merge`.
 
 **"Done" = merged.** Once the squash merge lands, the issue auto-closes (the
 `in-review` label rides along on the now-closed issue, which is fine). Report the
