@@ -50,6 +50,13 @@
       "when": 1782847921038,
       "tag": "0006_foamy_inertia",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1782858298346,
+      "tag": "0007_fancy_bloodstorm",
+      "breakpoints": true
     }
   ]
 }

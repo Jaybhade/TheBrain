@@ -52,6 +52,39 @@ class NotificationsRepository {
     return toNotification(row!);
   }
 
+  /**
+   * Claim a delivery key (#114, ADR-0004). INSERT … ON CONFLICT (delivery_key)
+   * DO NOTHING … RETURNING: the INSERT — not a check-then-insert — decides
+   * ownership. Returns the created row when THIS call won the key (so the
+   * pipeline sends the push), or `null` on a conflict (a duplicate key — the
+   * caller is a no-op that sends nothing). Race-safe under concurrent pg-boss
+   * retries: at most one INSERT can ever succeed for a given key.
+   */
+  async claim(input: {
+    userId: string;
+    deliveryKey: string;
+    trigger: NotificationTrigger;
+    title: string;
+    body: string;
+    memoryId: string | null;
+    deliverAt: Date;
+  }): Promise<Notification | null> {
+    const [row] = await db
+      .insert(notifications)
+      .values({
+        userId: input.userId,
+        deliveryKey: input.deliveryKey,
+        trigger: input.trigger,
+        title: input.title,
+        body: input.body,
+        memoryId: input.memoryId,
+        deliverAt: input.deliverAt,
+      })
+      .onConflictDoNothing({ target: notifications.deliveryKey })
+      .returning();
+    return row ? toNotification(row) : null;
+  }
+
   /** Mark a notification delivered (push sent). */
   async markDelivered(id: string, at: Date = new Date()): Promise<void> {
     await db.update(notifications).set({ deliveredAt: at }).where(eq(notifications.id, id));

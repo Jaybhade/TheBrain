@@ -4,8 +4,8 @@ import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getBoss } from '../memory/encode-queue.js';
 import { memoryRepository } from '../memory/memory.repository.js';
-import { notificationsRepository } from './notifications.repository.js';
-import { getPushSender } from './push/index.js';
+import { deliverNotification } from './delivery.js';
+import { deliveryKey } from './delivery-key.js';
 
 /**
  * Durable reminders queue (#9). Reuses the single pg-boss instance from the
@@ -72,11 +72,12 @@ export function scheduleReminder(memoryId: string, userId: string, deliverAt: Da
 }
 
 /**
- * The fire work: create the notification row, push to every registered device,
- * mark it delivered, and flip the memory's prospective fireState → 'fired'.
- * Idempotent enough for pg-boss retries — a re-fire creates at most one extra
- * row and re-sends; we guard on the memory's fireState so an already-fired
- * reminder is a no-op.
+ * The fire work: route the reminder push through the unified delivery pipeline
+ * (#114, ADR-0004), keyed `notify:{memoryId}:0` (lead 0 — the single fire today;
+ * the key shape already supports the multi-lead ramp for #115). The pipeline's
+ * INSERT-on-conflict on that key is the persistent dedup, so a pg-boss retry is
+ * a no-op that sends nothing. We still flip the memory's prospective fireState →
+ * 'fired' once delivered.
  */
 async function runReminder(memoryId: string, userId: string): Promise<void> {
   const memory = await memoryRepository.findById(userId, memoryId);
@@ -90,8 +91,9 @@ async function runReminder(memoryId: string, userId: string): Promise<void> {
   // The captured text is the reminder body — that's the whole "dumb rule".
   const body = memory.text;
 
-  const notification = await notificationsRepository.create({
+  const result = await deliverNotification({
     userId,
+    deliveryKey: deliveryKey(memoryId, 0),
     trigger: 'time',
     title,
     body,
@@ -99,19 +101,13 @@ async function runReminder(memoryId: string, userId: string): Promise<void> {
     deliverAt: memory.ttlAt ? new Date(memory.ttlAt) : new Date(),
   });
 
-  // Deliver to every registered device. The FakePushSender (default) just
-  // records the send so tests/CI assert delivery without a device/network.
-  const sender = getPushSender();
-  const tokens = await notificationsRepository.tokensForUser(userId);
-  for (const { token } of tokens) {
-    await sender.send(token, { title, body, data: { memoryId, notificationId: notification.id } });
-  }
-
-  await notificationsRepository.markDelivered(notification.id);
   // Flip the trigger state so a retry/duplicate is a no-op.
   await memoryRepository.setTypeAttrs(memoryId, { ...attrs, fireState: 'fired' });
 
-  logger.info({ memoryId, notificationId: notification.id, devices: tokens.length }, 'reminder fired');
+  logger.info(
+    { memoryId, notificationId: result.notificationId, devices: result.devices, delivered: result.delivered },
+    'reminder fired',
+  );
 }
 
 let workerStarted = false;
