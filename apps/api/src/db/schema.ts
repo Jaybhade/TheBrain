@@ -26,6 +26,23 @@ export const users = pgTable('users', {
   displayName: text('display_name').notNull(),
   role: text('role').notNull().default('user'),
   passwordHash: text('password_hash').notNull(),
+  // Per-user budget cap (#106, ADR-0002 §2). The DB column is the SOURCE OF
+  // TRUTH for spend enforcement — it survives restart. The model router holds an
+  // in-memory per-(user,route) counter as the hot-path cache and reconciles it
+  // here on threshold-cross (not a DB write per call).
+  //
+  // `monthly_budget_usd`: the spend ceiling per rolling month, in USD. A
+  // generous default (1000) so existing callers are never suddenly rejected;
+  // a low value is set explicitly when a cap is intended.
+  monthlyBudgetUsd: real('monthly_budget_usd').notNull().default(1000),
+  // `spend_usd`: accumulated spend in the CURRENT budget window, in USD. The
+  // router reconciles its in-memory counter into this column; on cold start the
+  // counter is re-seeded FROM this column, so spend survives restart.
+  spendUsd: real('spend_usd').notNull().default(0),
+  // `budget_reset_at`: the monthly ROLLING reset anchor. When `now >=
+  // budget_reset_at`, `spend_usd` resets to 0 and the anchor advances one month.
+  // Defaults to now() at row creation; the first reset is one month later.
+  budgetResetAt: timestamp('budget_reset_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

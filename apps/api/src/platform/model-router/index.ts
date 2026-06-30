@@ -24,6 +24,12 @@ import {
   FakeLlmProvider,
   OpenAiLlmProvider,
 } from '../../modules/memory/llm/index.js';
+import {
+  BudgetTracker,
+  type BudgetRoute,
+  defaultBudgetTracker,
+  estimateCost,
+} from './budget.js';
 
 /**
  * The model CLASS a caller requests. The encoder/ingest path (#74) wires to
@@ -141,6 +147,34 @@ export interface CompleteArgs {
   readonly query: string;
   readonly contexts: { id: string; text: string }[];
   readonly history?: Parameters<LlmProvider['answer']>[2];
+  /**
+   * The owner this call is billed to (#106). When set, the router enforces that
+   * user's budget cap BEFORE the provider call and records spend AFTER. When
+   * OMITTED, budget enforcement is skipped entirely — existing #105 call sites
+   * that don't bill a user (and their tests) stay unaffected.
+   */
+  readonly userId?: string;
+  /** The route this call is attributed to for per-route counters. Default `'default'`. */
+  readonly route?: BudgetRoute;
+  /**
+   * INJECTED per-call cost in USD (#106 seam for #107). When omitted, a minimal
+   * per-class estimate is used. Tests drive spend over the cap by injecting this.
+   */
+  readonly cost?: number;
+}
+
+/**
+ * The budget tracker {@link complete} enforces against. Defaults to the
+ * process-wide DB-backed singleton; injectable so a test can drive a hermetic
+ * tracker (fake store) without the production DB.
+ */
+let activeBudgetTracker: BudgetTracker = defaultBudgetTracker;
+
+/** Override the tracker used by {@link complete} (test seam). Returns the previous one. */
+export function setBudgetTracker(tracker: BudgetTracker): BudgetTracker {
+  const previous = activeBudgetTracker;
+  activeBudgetTracker = tracker;
+  return previous;
 }
 
 /**
@@ -156,12 +190,28 @@ export interface CompleteArgs {
  * depending on whatever keys happen to be in ambient env — the same contract as
  * {@link resolve}.
  */
-export function complete(
+export async function complete(
   args: CompleteArgs,
   keys: ProviderKeys = env,
-): ReturnType<LlmProvider['answer']> {
+): Promise<Awaited<ReturnType<LlmProvider['answer']>>> {
   const { provider } = resolve(args.class, keys);
-  return provider.answer(args.query, args.contexts, args.history);
+
+  // No owner → no billing: skip budget entirely (preserves #105 callers/tests).
+  if (args.userId === undefined) {
+    return provider.answer(args.query, args.contexts, args.history);
+  }
+
+  const route = args.route ?? 'default';
+  const cost = args.cost ?? estimateCost(args.class);
+
+  // Reject BEFORE the provider call when this call would breach the cap.
+  await activeBudgetTracker.checkBudget(args.userId, route, cost);
+
+  const result = await provider.answer(args.query, args.contexts, args.history);
+
+  // Record spend only AFTER a successful provider call (reconciled on threshold-cross).
+  await activeBudgetTracker.recordSpend(args.userId, route, cost);
+  return result;
 }
 
 /** The router's public surface, namespaced for ergonomic `router.complete(...)` calls. */
