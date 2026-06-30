@@ -153,5 +153,45 @@
     "number": 120,
     "url": "https://github.com/Jaybhade/TheBrain/issues/120",
     "title": "feat(notifications): feedback loop \u2014 outcome \u2192 salience delta + 3-dismissal mute"
+  },
+  "heat-per-type-halflife": {
+    "number": 130,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/130",
+    "title": "feat(memory): per-type half-life heat function (replace global 7-day stub)"
+  },
+  "heat-recompute-on-access": {
+    "number": 131,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/131",
+    "title": "feat(memory): recompute heat on access \u2014 instant re-warm to HOT"
+  },
+  "heat-recompute-job": {
+    "number": 132,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/132",
+    "title": "feat(memory): scheduled per-user heat recompute + re-tier job (pg-boss)"
+  },
+  "heat-hysteresis-dwell": {
+    "number": 133,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/133",
+    "title": "feat(memory): hysteresis dead-band + per-tier dwell (anti-thrash)"
+  },
+  "heat-forgetting-gc": {
+    "number": 134,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/134",
+    "title": "feat(memory): forgetting GC \u2014 TTL-accelerated decay, never deletes source"
+  },
+  "recall-keyword-retriever": {
+    "number": 136,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/136",
+    "title": "feat(recall): keyword doorway \u2014 Postgres FTS + pg_trgm retriever (\u00a705.3 \u03b2)"
+  },
+  "recall-temporal-retriever": {
+    "number": 137,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/137",
+    "title": "feat(recall): temporal doorway \u2014 B-tree range + last/first-occurrence retriever (\u00a705.3)"
+  },
+  "recall-graph-retriever": {
+    "number": 138,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/138",
+    "title": "feat(recall): graph doorway \u2014 entity/edge model + recursive-CTE associative walk (\u00a705.3 \u03b3)"
   }
 }
