@@ -30,6 +30,7 @@ import {
   defaultBudgetTracker,
   estimateCost,
 } from './budget.js';
+import { captureModelCost } from './cost.js';
 
 /**
  * The model CLASS a caller requests. The encoder/ingest path (#74) wires to
@@ -194,23 +195,45 @@ export async function complete(
   args: CompleteArgs,
   keys: ProviderKeys = env,
 ): Promise<Awaited<ReturnType<LlmProvider['answer']>>> {
-  const { provider } = resolve(args.class, keys);
+  const { provider, model } = resolve(args.class, keys);
+  const route = args.route ?? 'default';
+
+  // The prompt the provider answers over (query + retrieved contexts) — the
+  // input-token source for the cost estimate (#107). Cheap to build; pure string.
+  const promptText = [args.query, ...args.contexts.map((c) => c.text)].join('\n');
 
   // No owner → no billing: skip budget entirely (preserves #105 callers/tests).
+  // Cost telemetry is NOT gated on a user (AC1: "each routed call logs a cost"),
+  // so we still compute + record + log cost for the unbilled path.
   if (args.userId === undefined) {
-    return provider.answer(args.query, args.contexts, args.history);
+    const result = await provider.answer(args.query, args.contexts, args.history);
+    captureModelCost({ modelClass: args.class, model, promptText, answerText: result.answer });
+    return result;
   }
 
-  const route = args.route ?? 'default';
-  const cost = args.cost ?? estimateCost(args.class);
+  // Budget check runs BEFORE the call, so it must use a pre-call estimate: an
+  // injected override (tests drive over the cap), else the flat per-class floor.
+  const preCost = args.cost ?? estimateCost(args.class);
 
   // Reject BEFORE the provider call when this call would breach the cap.
-  await activeBudgetTracker.checkBudget(args.userId, route, cost);
+  await activeBudgetTracker.checkBudget(args.userId, route, preCost);
 
   const result = await provider.answer(args.query, args.contexts, args.history);
 
+  // Compute the REAL per-call cost from token usage × price (#107), record it to
+  // the reservoir + structured log. An injected `args.cost` still wins (the #106
+  // seam) so callers/tests can force an exact spend; otherwise the computed cost
+  // supersedes the flat estimate and feeds #106's budget.
+  const computed = captureModelCost({
+    modelClass: args.class,
+    model,
+    promptText,
+    answerText: result.answer,
+  });
+  const spend = args.cost ?? computed;
+
   // Record spend only AFTER a successful provider call (reconciled on threshold-cross).
-  await activeBudgetTracker.recordSpend(args.userId, route, cost);
+  await activeBudgetTracker.recordSpend(args.userId, route, spend);
   return result;
 }
 
