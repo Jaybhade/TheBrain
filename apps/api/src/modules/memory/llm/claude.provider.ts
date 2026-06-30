@@ -91,6 +91,54 @@ export class ClaudeProvider implements LlmProvider {
     return { answer: text || `I don't have a memory about "${query}".`, usedIds: [...providedIds] };
   }
 
+  /**
+   * Encoder summarize stage (#97). Distils `text` into a concise structured
+   * summary on the cheap Haiku model. The prompt forbids invention — the
+   * summary is re-embedded and used as the FTS/recall source, so it must be a
+   * faithful, shorter rendering. Returns the raw model text (whitespace
+   * trimmed); falls back to the input on an empty response.
+   */
+  async summarize(text: string): Promise<string> {
+    const trimmed = text.trim();
+    if (!trimmed) return '';
+
+    const system =
+      'You are a memory encoder. Distil the user note into a single concise summary ' +
+      'sentence that captures its essential meaning. Use ONLY information present in the ' +
+      'note — never add facts. Output the summary text only, with no preamble or quotes.';
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 256,
+        system,
+        messages: [{ role: 'user', content: trimmed }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic summarize failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      content?: { type: string; text?: string }[];
+    };
+    const summary = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return summary || trimmed;
+  }
+
   private tryParse(text: string): { answer: string; usedIds: string[] } | null {
     // Tolerate a fenced code block or surrounding prose by extracting the JSON object.
     const start = text.indexOf('{');

@@ -50,6 +50,11 @@ export const memories = pgTable(
     text: text('text').notNull(),
     // Encoder's structured form — distinct from raw text/content.
     summary: text('summary'),
+    // Embedding cache key (#97, §12 L2): sha256 of the text last embedded (the
+    // summary). On re-encode, an unchanged summary yields the same hash → the
+    // encoder skips the embed call rather than churning provider cost. Null
+    // until the first embed; nullable so existing rows migrate cleanly.
+    contentHash: text('content_hash'),
     heat: real('heat').notNull(),
     tier: text('tier').notNull(),
     salience: real('salience').notNull().default(0.5),
