@@ -1367,3 +1367,234 @@ be evaluated until it exists. Blocked on the encoder writing real `entities[]` (
 - [ ] Entity nodes dedup by normalized name; re-indexing a capture is idempotent.
 - [ ] **Test on the #59 seed corpus** asserts a 1–2 hop walk returns the linked set.
 """
+
+# ════════════════ READ-PATH STATE MACHINE (#80) ════════════════════════════
+# Filed by the fix-issue design pass on arch-read-path (#80), per ADR-0005
+# (architecture/decisions/0005-read-path-state-machine.md). The §05 recall state
+# machine — plan → fan-out → fuse → rerank → reconstruct → confidence → spread →
+# rewrite. ALL gated on the Phase 0 exit-gate (#73) per §13 and on the read-path
+# design issue (#80). They build on the doorways (#79), the encoder's summary/
+# entities (#74), and per-tier heat (#78) — all closed. The cross-encoder rides a
+# fake-by-default seam (RRF + δ·heat is the no-key baseline); CI stays offline.
+
+[[issues]]
+key = "rp-query-planner"
+title = "feat(recall): query planner — classify LOOKUP/TEMPORAL/SUMMARIZE/OPEN → retrieval plan"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate"]
+body = """
+**Goal:** a fast classifier that turns a query (+ optional session ctx) into a
+**retrieval plan** — which doorways to open, per-doorway `k`, fusion weights
+`{α,β,γ,δ}`, `budget_ms`, and `reconstruct` mode — replacing the unconditional
+single-ANN call in `recall()` (§05.2). Per ADR-0005. Introduces the recall
+state-machine skeleton the later nodes plug into.
+
+## How to do it
+- Classify into LOOKUP (keyword+vector shallow, skip graph/temporal) / TEMPORAL
+  (B-tree first, `δ≈0`) / SUMMARIZE (wide + cluster) / OPEN (graph walk primary,
+  depth 2) per the §05.2 table; emit the plan object (doorways+roles, k, weights,
+  budget_ms, reconstruct).
+- The plan is a **budget**: a doorway that exceeds its `budget_ms` slice is
+  cancelled and the machine proceeds with whatever returned (degrade, don't time out).
+- Accept an **optional** `session_ctx` input (entities/topics) for #55 to fill —
+  do not own conversation state here.
+
+## Acceptance criteria
+- [ ] "What's Dr. Reyes' office number?" plans LOOKUP (keyword+vector, no graph);
+      "when did I last call mom?" plans TEMPORAL (B-tree primary, `δ≈0`).
+- [ ] A doorway exceeding its budget is dropped; the plan still returns.
+- [ ] **Hermetic test** asserts the plan per fixture query — no network.
+"""
+
+[[issues]]
+key = "rp-rrf-fusion"
+title = "feat(recall): reciprocal-rank fusion (K=60) over heterogeneous doorway lists"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: shared", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-query-planner"]
+body = """
+**Goal:** merge the four heterogeneous doorway lists (cosine, bm25, graph_prox, ts)
+into one shortlist by **rank position**, not raw score: `rrf(d) = Σ 1/(K + rank_i(d))`,
+**K=60** (§05.4). Per ADR-0005. Scale-free — never adds a cosine to a BM25.
+
+## How to do it
+- Pure function over `Array<Array<{objectId, score}>>` → ranked `[{objectId, rrf}]`;
+  a doc strong in two lists outranks one strong in a single list.
+- Lives in `packages/core` (pure, reusable); the recall machine calls it after fan-out.
+
+## Acceptance criteria
+- [ ] A doc ranked highly in two lists beats a doc ranked #1 in only one.
+- [ ] K=60 head-damping verified; identical inputs are order-stable.
+- [ ] **Unit test** over fixture lists asserts the fused order — pure, no network.
+"""
+
+[[issues]]
+key = "rp-rerank-heat"
+title = "feat(recall): cross-encoder rerank (fake-by-default seam) + δ·heat bonus"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-rrf-fusion"]
+body = """
+**Goal:** re-score the RRF top ~30 by reading `(query, summary)` jointly and add
+the warmth nudge: `final = w_rrf·rrf + w_ce·ce + δ·heat` (§05.4). Per ADR-0005.
+
+## How to do it
+- Add a **reranker seam** mirroring the embedding/LLM seams: fake/deterministic by
+  default (CI offline), a hosted rerank API (bge-class / Voyage) when keyed, routed
+  through the model router (#75) for cost governance.
+- The cross-encoder runs **only on the ~30-doc shortlist**, never the corpus.
+- With no reranker, the baseline is **RRF + δ·heat** — the machine still works.
+- `heat` is the per-tier value from #78; `δ` comes from the planner (≈0 for temporal).
+
+## Acceptance criteria
+- [ ] The §05.4 worked example orders `m-4471` first and buries the lexical false
+      friend `m-7740`.
+- [ ] With no rerank key, RRF + δ·heat still produces a sane order (no crash).
+- [ ] **Hermetic test** via the fake reranker asserts the final order + heat nudge.
+"""
+
+[[issues]]
+key = "rp-reconstruct"
+title = "feat(recall): grounded reconstruction — answer from top-k only, cite every claim"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-rerank-heat"]
+body = """
+**Goal:** synthesize the answer using **only** the top-k reranked evidence, with a
+`[m-id]` citation on every factual span — verbatim for numbers/names, paraphrase-
+with-attribution otherwise (§05.5). Per ADR-0005. Extends today's `llm.answer`.
+
+## How to do it
+- Format top-k as a numbered evidence list (`m-id`, summary, timestamp, optional
+  raw); instruct the model to answer ONLY from it and cite every claim.
+- Support `single_answer` vs `cluster_summary` reconstruct modes from the plan.
+- Runs on the `strong` class via the router (#75); recall is the cardinal-sin-safe
+  strong path.
+
+## Acceptance criteria
+- [ ] An answer over fixture evidence carries a `[m-id]` for each factual claim.
+- [ ] Empty corpus → explicit empty-state, reconstruct skipped, nothing invented (§05.10).
+- [ ] **Hermetic test** via the fake LLM asserts grounded, cited output.
+"""
+
+[[issues]]
+key = "rp-citation-verifier"
+title = "feat(recall): citation verifier — strip uncited claims, regenerate or downgrade"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-reconstruct"]
+body = """
+**Goal:** confirm every cited id was in the supplied set and no claim is uncited;
+an uncited claim is a hallucination — strip it and regenerate, or downgrade the
+answer rather than ship an unsupported sentence (§05.5). Per ADR-0005. Hardens
+today's `selectCitations`.
+
+## How to do it
+- Post-check the reconstructed answer: every `[m-id]` resolves to a supplied
+  candidate; every factual span is cited.
+- On a violation: regenerate once, else downgrade (drop to the confidence-miss path).
+
+## Acceptance criteria
+- [ ] An answer citing an id not in the supplied set is rejected/regenerated.
+- [ ] An uncited factual claim is stripped; a fully-uncited answer downgrades to "not sure".
+- [ ] **Hermetic test** drives a fake LLM emitting a bad citation and asserts the strip.
+"""
+
+[[issues]]
+key = "rp-confidence-bands"
+title = "feat(recall): confidence bands (§05.6) — answer / hedge-clarify / honest miss"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-reconstruct"]
+body = """
+**Goal:** compute confidence from three signals — retrieval agreement, reranker
+margin, coverage — and gate: **≥0.75 answer · 0.45–0.75 hedge or one clarifying
+question · <0.45 honest miss** (§05.6). Per ADR-0005. **Replaces the single
+`RECALL_MIN_SCORE` floor** and subsumes #67 (no citations on a sub-threshold miss).
+
+## How to do it
+- Derive confidence from: top hit's presence across multiple doorway lists; the
+  cross-encoder margin to #2; whether evidence covers the ask.
+- Bands: answer with citations / hedge ("I think you said…") or — on a fork (which
+  Sarah?) — ask ONE clarifying question / honest miss with no fabrication.
+- Conflicting top candidates → surface both with timestamps + a conflict flag (§05.10).
+
+## Acceptance criteria
+- [ ] A strong multi-list match scores ≥0.75 and answers; a thin single-list one
+      scores <0.45 and reports a miss with **no citations** (#67 folded in).
+- [ ] Two contradictory candidates are surfaced both, timestamped, flagged.
+- [ ] **Hermetic test** asserts the band per fixture; `RECALL_MIN_SCORE` is gone.
+"""
+
+[[issues]]
+key = "rp-spreading-activation"
+title = "feat(recall): spreading activation on a miss (≤3 iters, bounded wall-clock)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-rerank-heat", "rp-confidence-bands"]
+body = """
+**Goal:** on a low-confidence miss, do the "it'll come to me" loop (§05.7): seed
+from the best partial hits, walk their graph neighbours one hop (#79 CTE), widen
+the temporal window, lower thresholds, re-fuse — **bounded to ≤3 iterations and a
+hard wall-clock ceiling**, stopping the instant confidence clears. Per ADR-0005.
+
+## How to do it
+- Seed activation from the top partials; one-hop `searchByGraph` expansion; widen
+  the window (week → quarter); drop the similarity floor; add trigram variants;
+  re-run fusion over the enlarged pool.
+- Re-check confidence each iteration; stop on clear or at the iteration/clock cap →
+  honest miss.
+
+## Acceptance criteria
+- [ ] An associative query that misses on pass 1 is found via a 1-hop graph walk.
+- [ ] The loop never exceeds 3 iterations or the wall-clock ceiling.
+- [ ] **Hermetic test** on the #59 seed corpus asserts a miss→spread→hit and the bound.
+"""
+
+[[issues]]
+key = "rp-recall-rewrite"
+title = "feat(recall): recall-is-rewrite — re-warm heat + optional summary refine (async)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-reconstruct"]
+body = """
+**Goal:** make every successful recall a small write (§05.8), fired **async after
+the answer ships** (off the latency budget): bump `access_count`, refresh
+`last_accessed_at`, recompute/re-warm `heat` (the #78 on-access path), and
+optionally fold recall context into `summary` (+`version`, append
+`provenance.history`). Per ADR-0005.
+
+## How to do it
+- After the answer returns, emit a `memory.touched` event re-entering the write
+  path so the same indexers re-embed (if summary changed) and re-tier (on new heat).
+- The rewrite never blocks the response; a recall with no context-add only re-warms.
+
+## Acceptance criteria
+- [ ] A recalled memory's `access_count` bumps and it re-warms toward HOT (#78).
+- [ ] A context-adding recall rewrites `summary`, bumps `version`, appends provenance.
+- [ ] The rewrite runs after the answer is returned (asserted not on the hot path).
+- [ ] **Hermetic test** via the fake LLM asserts the touched-event + re-warm.
+"""
+
+[[issues]]
+key = "rp-eval"
+title = "feat(recall): tiny held-out eval — graph-walk recall beats pure-vector"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "rp-spreading-activation"]
+body = """
+**Goal:** a hand-curated held-out question set that proves **graph-walk recall
+beats pure-vector** — the Phase 1 exit criterion (§13). Per ADR-0005. The full
+CI-gated harness is Phase 2 (epic #22); this is the minimal proof.
+
+## How to do it
+- Curate ~15–25 Q/A pairs over the #59 seed corpus, including associative questions
+  a pure-vector pass misses but the graph doorway + spreading activation finds.
+- Run the full machine vs a vector-only baseline; report recall@k / answer-correct.
+
+## Acceptance criteria
+- [ ] The full read-path SM measurably outscores the vector-only baseline on the set.
+- [ ] The eval is repeatable offline (fake providers) and checked into the repo.
+- [ ] Result recorded as the Phase 1 "graph-walk beats vector" exit-criterion evidence.
+"""
