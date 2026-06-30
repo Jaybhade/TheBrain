@@ -163,5 +163,20 @@
     "number": 134,
     "url": "https://github.com/Jaybhade/TheBrain/issues/134",
     "title": "feat(memory): forgetting GC \u2014 TTL-accelerated decay, never deletes source"
+  },
+  "recall-keyword-retriever": {
+    "number": 136,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/136",
+    "title": "feat(recall): keyword doorway \u2014 Postgres FTS + pg_trgm retriever (\u00a705.3 \u03b2)"
+  },
+  "recall-temporal-retriever": {
+    "number": 137,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/137",
+    "title": "feat(recall): temporal doorway \u2014 B-tree range + last/first-occurrence retriever (\u00a705.3)"
+  },
+  "recall-graph-retriever": {
+    "number": 138,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/138",
+    "title": "feat(recall): graph doorway \u2014 entity/edge model + recursive-CTE associative walk (\u00a705.3 \u03b3)"
   }
 }
