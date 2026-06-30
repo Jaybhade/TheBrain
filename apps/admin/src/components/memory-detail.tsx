@@ -265,7 +265,9 @@ function DetailBody({
 
       {memory.entities.length > 0 && (
         <Field label="Entities">
-          <ChipRow items={memory.entities} />
+          {/* Entities are now structured `{ key, text, role, resolved }` (#98); */}
+          {/* show the surface form with its role, e.g. "Priya (person)". */}
+          <ChipRow items={memory.entities.map((e) => `${e.text} (${e.role})`)} />
         </Field>
       )}
 

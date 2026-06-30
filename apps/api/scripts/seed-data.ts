@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { tierForHeat } from '@thebrain/core';
-import type { Memory, MemoryType } from '@thebrain/types';
+import type { Entity, Memory, MemoryType } from '@thebrain/types';
 
 /**
  * Deterministic fixture builder for the dev seed (#59). Pure and side-effect
@@ -484,6 +484,22 @@ const FIXTURES: Record<string, FixtureSpec> = {
 };
 
 /**
+ * Map a fixture's human-friendly entity names to the structured `Entity[]` the
+ * `Memory` contract now carries (#98). The seed is illustrative dev data, not
+ * the real extraction stage, so each name becomes a `thing`-role, unresolved
+ * node with a slug `key` (the encoder's extractor produces properly-typed roles
+ * at runtime). Deterministic — preserves fixture order.
+ */
+function toSeedEntities(names: string[] | undefined): Entity[] {
+  return (names ?? []).map((text) => ({
+    key: text.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-'),
+    text,
+    role: 'thing' as const,
+    resolved: false,
+  }));
+}
+
+/**
  * Build the deterministic seed corpus for a user. Pure: same `userId` always
  * yields a deeply-equal array. Ids and links are derived from stable fixture
  * names; `tier` is always derived from `heat` via {@link tierForHeat} so the two
@@ -517,7 +533,7 @@ export function buildSeedMemories(userId: string): Memory[] {
       salience: spec.salience,
       confidence: spec.confidence,
       accessCount: spec.accessCount,
-      entities: spec.entities ?? [],
+      entities: toSeedEntities(spec.entities),
       tags: spec.tags ?? [],
       links,
       rawRef: null,

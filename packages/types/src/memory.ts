@@ -50,6 +50,47 @@ export const ENCODE_STATES = ['pending', 'encoding', 'encoded'] as const;
 export const encodeStateSchema = z.enum(ENCODE_STATES);
 export type EncodeState = z.infer<typeof encodeStateSchema>;
 
+/**
+ * The semantic role an extracted entity plays (#98). A small CLOSED set chosen
+ * so the associative-graph doorway (#79) can type its nodes. The encoder's
+ * extraction stage tags each entity with exactly one of these:
+ *  - person       — a named individual ("Priya")
+ *  - place        — a location or venue ("Blue Bottle")
+ *  - time         — a temporal reference ("Friday", "tomorrow")
+ *  - organization — a company / team / institution
+ *  - thing        — a concrete object
+ *  - concept      — an abstract topic / idea
+ */
+export const ENTITY_ROLES = [
+  'person',
+  'place',
+  'time',
+  'organization',
+  'thing',
+  'concept',
+] as const;
+export const entityRoleSchema = z.enum(ENTITY_ROLES);
+export type EntityRole = z.infer<typeof entityRoleSchema>;
+
+/**
+ * A single entity extracted from a memory by the encoder's extraction stage
+ * (#98). Entities become nodes/edges in the associative graph (#79).
+ *  - `key`      — a stable normalized slug for the entity (lowercase, spaces→'-')
+ *                 so the same surface form maps to the same graph node.
+ *  - `text`     — the surface form as it appeared in the memory.
+ *  - `role`     — the semantic role (see {@link entityRoleSchema}).
+ *  - `resolved` — true once `key` maps to a KNOWN canonical entity. There is no
+ *                 canonical entity store yet (full resolution is #79/graph work),
+ *                 so the encoder currently leaves this `false` for every entity.
+ */
+export const entitySchema = z.object({
+  key: z.string(),
+  text: z.string(),
+  role: entityRoleSchema,
+  resolved: z.boolean().default(false),
+});
+export type Entity = z.infer<typeof entitySchema>;
+
 /** A typed link between two memories in the knowledge graph. */
 export const memoryLinkSchema = z.object({
   toId: uuid,
@@ -183,7 +224,12 @@ export const memorySchema = z.object({
   confidence: z.number().min(0).max(1).default(0.7),
   accessCount: z.number().int().nonnegative(),
 
-  entities: z.array(z.string()).default([]),
+  /**
+   * Structured entities extracted by the encoder (#98). Each is a typed graph
+   * node candidate `{ key, text, role, resolved }` for the associative-graph
+   * doorway (#79). Was a bare `string[]`; now carries role + resolution state.
+   */
+  entities: z.array(entitySchema).default([]),
   tags: z.array(z.string()).default([]),
   links: z.array(memoryLinkSchema).default([]),
 

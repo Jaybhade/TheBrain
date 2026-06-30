@@ -2,7 +2,7 @@ import { and, desc, eq, ilike, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
-
+  Entity,
   Memory,
   MemoryStatus,
   MemoryType,
@@ -183,6 +183,21 @@ class MemoryRepository {
     await db
       .update(memories)
       .set({ summary, version: newVersion, provenance: nextProvenance, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /**
+   * Persist the encoder's extracted `entities[]` + `tags[]` (#98). Entities are
+   * structured graph-node candidates `{ key, text, role, resolved }` for the
+   * associative-graph doorway (#79); tags are lowercased salient keywords. A
+   * simple set-and-bump-updatedAt, modeled on {@link setEmbedding}; the
+   * extraction stage is deterministic, so a re-encode overwrites with the same
+   * values (idempotent).
+   */
+  async setEntitiesAndTags(id: string, entities: Entity[], tags: string[]): Promise<void> {
+    await db
+      .update(memories)
+      .set({ entities, tags, updatedAt: new Date() })
       .where(eq(memories.id, id));
   }
 

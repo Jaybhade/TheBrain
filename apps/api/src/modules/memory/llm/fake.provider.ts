@@ -1,5 +1,100 @@
-import type { ConversationTurn } from '@thebrain/types';
+import type { ConversationTurn, Entity, EntityRole } from '@thebrain/types';
 import type { LlmProvider } from './provider.js';
+
+/** Lowercased temporal words that always classify as role 'time'. */
+const TIME_WORDS = new Set([
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'today',
+  'tomorrow',
+  'yesterday',
+  'tonight',
+  'morning',
+  'afternoon',
+  'evening',
+  'noon',
+  'midnight',
+]);
+
+/**
+ * Prepositions that, when they immediately precede a capitalized proper noun,
+ * signal a PLACE ("at Blue Bottle", "in Berlin", "near the office"). A bare
+ * capitalized name with no place-preposition in front defaults to a person.
+ */
+const PLACE_PREPS = new Set(['at', 'in', 'near', 'by', 'to', 'from', 'on']);
+
+/** Common sentence-initial verbs/words we never treat as a proper-noun entity. */
+const STOP_CAPS = new Set([
+  'met',
+  'saw',
+  'had',
+  'the',
+  'a',
+  'an',
+  'i',
+  'we',
+  'they',
+  'he',
+  'she',
+  'it',
+  'my',
+  'our',
+  'called',
+  'went',
+  'talked',
+]);
+
+/** Lowercased tokens never worth surfacing as a tag. */
+const TAG_STOPWORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'and',
+  'or',
+  'but',
+  'with',
+  'at',
+  'in',
+  'on',
+  'of',
+  'to',
+  'for',
+  'from',
+  'by',
+  'near',
+  'met',
+  'saw',
+  'had',
+  'this',
+  'that',
+  'we',
+  'i',
+  'she',
+  'he',
+  'it',
+  'they',
+  'my',
+  'our',
+  'is',
+  'was',
+  'were',
+  'are',
+  'be',
+]);
+
+/** Normalize a surface form to a stable graph-node slug (lowercase, spaces→'-'). */
+function slug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+}
 
 /**
  * A deterministic, network-free Recall answerer. It composes a short grounded
@@ -47,5 +142,88 @@ export class FakeLlmProvider implements LlmProvider {
     // is followed by whitespace or end-of-string. No terminator → whole input.
     const match = /^.*?[.!?](?=\s|$)/s.exec(trimmed);
     return (match ? match[0] : trimmed).trim();
+  }
+
+  /**
+   * Deterministic, network-free entity + tag extraction (#98). NOT a real NER —
+   * a small rule set good enough to satisfy AC1 hermetically and stay STABLE
+   * across re-encodes:
+   *  - temporal words (weekdays, "today/tomorrow", times of day) → role 'time';
+   *  - a capitalized proper noun immediately after a place-preposition
+   *    ("at Blue Bottle") → role 'place'; a bare capitalized proper noun
+   *    → role 'person';
+   *  - capitalized runs are greedily merged so "Blue Bottle" is one entity.
+   * `key` is a normalized slug of the surface form; `resolved` is always false
+   * (no canonical entity store exists yet — full resolution is #79/graph work).
+   * `tags` are the deterministic set of lowercased salient keywords (stopwords
+   * and pure entity tokens removed), in first-seen order. Real extraction
+   * quality is the Claude/OpenAI provider's job.
+   */
+  async extract(text: string): Promise<{ entities: Entity[]; tags: string[] }> {
+    const trimmed = text.trim();
+    if (!trimmed) return { entities: [], tags: [] };
+
+    // Tokenize on whitespace, keeping a stripped (punctuation-free) view.
+    const rawTokens = trimmed.split(/\s+/);
+    const entities: Entity[] = [];
+    const seenKeys = new Set<string>();
+
+    const pushEntity = (surface: string, role: EntityRole) => {
+      const key = slug(surface);
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      entities.push({ key, text: surface, role, resolved: false });
+    };
+
+    for (let i = 0; i < rawTokens.length; i++) {
+      const bare = rawTokens[i]!.replace(/[^A-Za-z0-9-]/g, '');
+      if (!bare) continue;
+      const lower = bare.toLowerCase();
+
+      // Temporal words are role 'time' regardless of capitalization.
+      if (TIME_WORDS.has(lower)) {
+        pushEntity(bare, 'time');
+        continue;
+      }
+
+      // Capitalized proper noun (not a known sentence-initial stop word). Greedily
+      // merge a run of capitalized tokens into one surface form ("Blue Bottle").
+      const isCap = /^[A-Z][a-z]/.test(bare);
+      if (isCap && !STOP_CAPS.has(lower)) {
+        const parts = [bare];
+        let j = i + 1;
+        while (j < rawTokens.length) {
+          const nextBare = rawTokens[j]!.replace(/[^A-Za-z0-9-]/g, '');
+          if (nextBare && /^[A-Z][a-z]/.test(nextBare) && !TIME_WORDS.has(nextBare.toLowerCase())) {
+            parts.push(nextBare);
+            j++;
+          } else break;
+        }
+        const surface = parts.join(' ');
+
+        // Place vs person: a place-preposition immediately before the run ⇒ place.
+        const prevBare = i > 0 ? rawTokens[i - 1]!.replace(/[^A-Za-z0-9-]/g, '').toLowerCase() : '';
+        const role: EntityRole = PLACE_PREPS.has(prevBare) ? 'place' : 'person';
+        pushEntity(surface, role);
+        i = j - 1; // skip the merged tokens
+      }
+    }
+
+    // Tags: deterministic salient keywords — lowercased word tokens (>= 3 chars)
+    // that are not stopwords, in first-seen order. Entity surface words ARE kept
+    // (they are the most salient terms), so a sentence whose only content words
+    // are entities still yields tags.
+    const tags: string[] = [];
+    const seenTags = new Set<string>();
+    for (const raw of rawTokens) {
+      const word = raw.replace(/[^A-Za-z0-9-]/g, '').toLowerCase();
+      if (!word || word.length < 3) continue;
+      if (TAG_STOPWORDS.has(word)) continue;
+      if (seenTags.has(word)) continue;
+      seenTags.add(word);
+      tags.push(word);
+    }
+
+    return { entities, tags };
   }
 }

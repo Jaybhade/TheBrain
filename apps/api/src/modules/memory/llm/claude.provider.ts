@@ -1,6 +1,6 @@
-import type { ConversationTurn } from '@thebrain/types';
+import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
-import type { LlmProvider } from './provider.js';
+import { EXTRACT_SYSTEM_PROMPT, parseExtractResponse, type LlmProvider } from './provider.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -137,6 +137,49 @@ export class ClaudeProvider implements LlmProvider {
       .trim();
 
     return summary || trimmed;
+  }
+
+  /**
+   * Encoder extraction stage (#98). Pulls structured `entities[]` + `tags[]`
+   * from `text` on the cheap Haiku model. The prompt forbids invention and fixes
+   * the role set + JSON shape; {@link parseExtractResponse} defensively parses
+   * the reply (dropping untyped/unknown-role entities) so a malformed response
+   * degrades to empty arrays rather than throwing. Returns empty on empty input.
+   */
+  async extract(text: string): Promise<{ entities: Entity[]; tags: string[] }> {
+    const trimmed = text.trim();
+    if (!trimmed) return { entities: [], tags: [] };
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 512,
+        system: EXTRACT_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: trimmed }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic extract failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      content?: { type: string; text?: string }[];
+    };
+    const out = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return parseExtractResponse(out);
   }
 
   private tryParse(text: string): { answer: string; usedIds: string[] } | null {
