@@ -1367,3 +1367,277 @@ be evaluated until it exists. Blocked on the encoder writing real `entities[]` (
 - [ ] Entity nodes dedup by normalized name; re-indexing a capture is idempotent.
 - [ ] **Test on the #59 seed corpus** asserts a 1–2 hop walk returns the linked set.
 """
+
+# ════════════════ READ-PATH STATE MACHINE (#80) ════════════════════════════
+# Filed by the fix-issue design pass on arch-read-path (#80), per ADR-0005
+# (architecture/decisions/0005-read-path-state-machine.md). The §05 recall state
+# machine — plan → fuse → rerank → reconstruct → confidence → (miss) spread —
+# built as 9 independently-testable stages over the hybrid doorways (#79 →
+# #136/#137/#138). ALL are gated on the Phase 0 exit-gate (#73) and this design
+# issue (arch-read-path). Stages are sequenced so the pipeline builds in order;
+# the privacy fence + #67 "no citation on don't-know" are preserved at every step.
+# Each stage ships a test on the #59 seed corpus with FAKE model providers (no
+# hosted call in CI). Session cache (§05.9) + CI eval gate (#22) are deferred per
+# the ADR, NOT filed here.
+
+[[issues]]
+key = "recall-query-planner"
+title = "feat(recall): query planner — classify ask + budget the fan-out (§05.2)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate"]
+body = """
+**Goal:** a fast (no-LLM) classifier that turns a query into a **retrieval plan**
+(§05.2): query class (`lookup|temporal|summarize|open`), seed entities, per-doorway
+`role`+`k`, fusion weights `{α,β,γ,δ}`, `budget_ms`, and reconstruct mode. Per
+ADR-0005.
+
+**Why now:** the plan is a *budget, not a guess* — it's what keeps p95 bounded by
+trimming the fan-out and cancelling slow doorways. Everything downstream consumes it.
+
+## How to do it
+- Pure `planQuery(query, sessionCtx?) → RetrievalPlan` in the recall module; a
+  heuristic/keyword + intent classifier (the encoder's `type` + query shape
+  suffice — no model call). Add the `RetrievalPlan` type to `packages/types`.
+- LOOKUP → high α/β, shallow k, skip graph/temporal. TEMPORAL → temporal primary,
+  δ≈0. SUMMARIZE → wide vector + temporal window, `cluster_summary`. OPEN → graph
+  primary, depth 2, high γ. Mirror the §05.2 worked plans.
+- Budget is advisory output here; cancellation is wired in fusion/the orchestrator.
+
+## Acceptance criteria
+- [ ] Each of the 4 query classes produces the §05.2-shaped plan (indexes + weights).
+- [ ] A temporal "when did I…" plan sets δ≈0 and temporal as primary.
+- [ ] **Hermetic test** asserts classification + plan for a table of example queries.
+"""
+
+[[issues]]
+key = "recall-rrf-fusion"
+title = "feat(recall): reciprocal-rank fusion (RRF, K=60) over the doorway lists (§05.4)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-keyword-retriever", "recall-temporal-retriever", "recall-graph-retriever"]
+body = """
+**Goal:** merge the heterogeneous doorway result lists with **reciprocal-rank
+fusion**, `rrf(d) = Σ 1/(K + rank_i(d))`, **K=60** (§05.4). Rank-based and
+scale-free — never compares a cosine to a bm25 to a graph-proximity. Per ADR-0005.
+
+**Why now:** fusion is the move that lets a memory strong in two doorways beat one
+strong in a single list; it needs ≥2 doorways, which now exist (#136/#137/#138).
+
+## How to do it
+- `fuse(lists: ScoredHit[][], k=60) → FusedHit[]` — pure, in the recall module.
+  Score by rank position across lists; dedup by `objectId`; return ordered.
+- Drive the parallel fan-out from the planner's per-doorway `k`/`role`; a doorway
+  that exceeds its `budget_ms` slice is cancelled and fusion proceeds with what
+  returned (degrade to fewer doorways, never time out).
+- Rerank/heat (#80 rerank ticket) consumes this; do not cross-encode here.
+
+## Acceptance criteria
+- [ ] A doc ranked highly in two lists outranks one ranked highly in only one.
+- [ ] Fusion is scale-free (raw score magnitudes don't change the order).
+- [ ] A cancelled/empty doorway list degrades gracefully (no crash, fewer inputs).
+- [ ] **Hermetic test** on synthetic + #59-seed doorway lists asserts the RRF order.
+"""
+
+[[issues]]
+key = "recall-rerank-heat-bonus"
+title = "feat(recall): cross-encoder rerank (top ~30) + δ·heat warmth bonus (§05.4)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-rrf-fusion", "arch-heat-tiering"]
+body = """
+**Goal:** re-score the RRF shortlist (top ~30) with a cross-encoder reading query +
+`summary` jointly, then add the warmth bonus:
+`final = w_rrf·rrf + w_ce·ce + δ·heat` (§05.4). Per ADR-0005.
+
+**Why now:** the cross-encoder is what separates "matched a word" from "answers the
+question" (the §05.4 false-friend example); `δ·heat` surfaces what's on your mind.
+
+## How to do it
+- Add a `RerankProvider` interface + `fake.provider.ts` (deterministic order for
+  tests) + a hosted default (Voyage `rerank`), following the embedding/llm provider
+  pattern. Register "rerank" as a model-router (#75) class for cost/telemetry.
+- Run the cross-encoder ONLY on the top ~30 from fusion. Compute `heat` with the
+  per-tier half-life from arch-heat-tiering (#78); δ near-zero for temporal plans.
+- Return the reranked top-k for reconstruction.
+
+## Acceptance criteria
+- [ ] A lexical false-friend (high bm25, wrong meaning) is buried after rerank.
+- [ ] A warm memory outranks a cold one of equal relevance via `δ·heat`.
+- [ ] The cross-encoder runs on the shortlist only, never the full candidate set.
+- [ ] **Hermetic test** with the FAKE reranker asserts the final ordering + heat bonus.
+"""
+
+[[issues]]
+key = "recall-grounded-reconstruction"
+title = "feat(recall): grounded reconstruction — answer from top-k only, cite every claim (§05.5)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-rerank-heat-bonus", "enc-summary"]
+body = """
+**Goal:** the single LLM call on the read path — answer using **only** the top-k
+reranked memories, every factual span carrying a `[m-id]` citation (§05.5). Per
+ADR-0005. Generalizes the current `ask()` grounding to the reranked set.
+
+**Why now:** this is the stage that turns retrieved evidence into the user-facing
+answer; it must paraphrase-with-provenance, never answer from parametric knowledge.
+
+## How to do it
+- Format top-k as a numbered evidence list (id + summary + timestamp + optional
+  capture text). Prompt: "answer ONLY from this list; cite the id of every claim."
+- Preserve the **privacy fence** (private memories already excluded from context)
+  and **multi-turn history** (context-only, never grounds/cites — #55, already wired).
+- Return `{answer, usedIds}` plus `used_indexes`/`candidates_seen` metadata.
+
+## Acceptance criteria
+- [ ] The answer cites `[m-id]`s drawn only from the supplied top-k set.
+- [ ] An unsupported question yields "I couldn't find that" (no fabrication).
+- [ ] Private memories never enter the model context; history never grounds a cite.
+- [ ] **Hermetic test** with the FAKE llm provider asserts grounded, cited output.
+"""
+
+[[issues]]
+key = "recall-citation-verifier"
+title = "feat(recall): citation verifier — strip uncited claims, never ship a hallucination (§05.5)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-grounded-reconstruction"]
+body = """
+**Goal:** a post-check on the reconstructed answer (§05.5): every cited id must have
+been in the supplied set, and no factual claim may be uncited. An uncited claim is
+a hallucination — **strip it and regenerate/downgrade**, never ship. Per ADR-0005.
+This is the #67 fix made structural.
+
+**Why now:** "a memory that lies once is never trusted again" (§05.6) — the verifier
+is the guarantee that the read path never ships an unsupported sentence.
+
+## How to do it
+- `verifyCitations(answer, suppliedIds) → {clean, strippedClaims}`: confirm each
+  `[m-id]` resolves to a supplied id; flag spans with no citation.
+- On a violation: strip the offending span and downgrade confidence, or regenerate
+  once. Builds on the existing `selectCitations`/`isGroundedAnswer` (#67) in recall.ts.
+
+## Acceptance criteria
+- [ ] A hallucinated/uncited claim is stripped (or the answer is regenerated).
+- [ ] A citation to an id NOT in the supplied set is rejected (can't conjure a cite).
+- [ ] A grounded "don't know" still ships zero citations (#67 preserved).
+- [ ] **Hermetic test** drives uncited + bad-id answers and asserts they're caught.
+"""
+
+[[issues]]
+key = "recall-confidence-bands"
+title = "feat(recall): 3-signal confidence bands — answer / hedge / miss (§05.6)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-rerank-heat-bonus", "recall-citation-verifier"]
+body = """
+**Goal:** replace the single `RECALL_MIN_SCORE = 0.4` floor with a calibrated
+confidence from **three signals** — retrieval agreement, reranker margin, coverage —
+that gates the response (§05.6): ≥0.75 answer · 0.45–0.75 hedge/clarify · <0.45
+honest miss. Per ADR-0005.
+
+**Why now:** confidence is a first-class output; the conservative bands are what make
+honesty structural ("under-promise a thousand times than confidently invent once").
+
+## How to do it
+- `scoreConfidence({fusionAgreement, rerankerMargin, coverage}) → number` in recall.
+- Wire the bands in `ask()`: ≥0.75 → answer+cite; 0.45–0.75 → hedge, or ask ONE
+  clarifying question on an entity fork (≥2 strong distinct matches); <0.45 (after
+  the miss-loop) → "I couldn't find that", optional closest-partial framed as a guess.
+- Remove the `RECALL_MIN_SCORE` scalar; keep the #67 grounded-"don't-know" → miss path.
+
+## Acceptance criteria
+- [ ] Strong multi-doorway agreement + clear margin → ≥0.75 answer band.
+- [ ] An ambiguous fork (two strong entities) → a single clarifying question, not a guess.
+- [ ] Thin evidence → <0.45 honest miss, no fabrication, no stray citation.
+- [ ] **Hermetic test** drives the three signals across the band boundaries.
+"""
+
+[[issues]]
+key = "recall-spreading-activation"
+title = "feat(recall): bounded spreading activation on a miss (≤3 iters) (§05.7)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-confidence-bands", "recall-graph-retriever"]
+body = """
+**Goal:** the "it'll come to me" miss-loop (§05.7): on a sub-threshold result, seed
+from the best partial hits, walk **one hop** in the graph, widen the time window,
+lower thresholds + add trigram variants, and **re-fuse** — bounded at **≤3 iters** +
+a wall-clock ceiling. Per ADR-0005.
+
+**Why now:** many real recalls are associative, not direct ("the restaurant the
+night we met the Acme folks") — following the edge finds what similarity never would.
+
+## How to do it
+- On `confidence < band` and `iters < 3`: take top partials as seeds → `searchByGraph`
+  one hop (#138) → widen temporal window + lower similarity floor + trigram variants
+  → re-run fusion (#80 fusion) over the enlarged pool → re-check confidence.
+- Stop the instant confidence clears the bar; past the iter/wall-clock cap, return
+  the honest miss. Each iteration must be cheaper than reconstruct.
+
+## Acceptance criteria
+- [ ] An associative query that misses on pass 1 is recovered via a 1-hop graph walk.
+- [ ] The loop is hard-capped at ≤3 iterations and a wall-clock ceiling.
+- [ ] A genuine miss still ends in "I couldn't find that" after the cap.
+- [ ] **Hermetic test** asserts recovery on a seeded associative case + the iter cap.
+"""
+
+[[issues]]
+key = "recall-is-rewrite"
+title = "feat(recall): recall-is-rewrite — re-warm + optional summary rewrite via the write path (§05.8)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "arch-heat-tiering"]
+body = """
+**Goal:** make a successful recall a small write (§05.8): bump `access_count`,
+refresh `accessed_at`/`lastAccessedAt`, recompute heat (re-warm → may promote a
+tier), and OPTIONALLY fold recall context into a lightly-rewritten `summary`
+(`version++`, append `provenance.history`). Per ADR-0005. Fired **async, after the
+answer ships** — never on the latency budget.
+
+**Why now:** "reads are lossy writes" — this is the data signal that powers tiering
+and personalization, and it closes the loop with heat-recompute-on-access (#78).
+
+## How to do it
+- After `ask()` returns, publish a `memory.touched.{user}` event per cited memory.
+- The handler re-enters the SAME idempotent §04 index path: re-embed if summary
+  changed, re-tier on new heat, refresh FTS — no special path. Reuse the heat
+  recompute from arch-heat-tiering (#78).
+- The summary rewrite is optional + guarded (only when recall adds context); old
+  version retained (never destroy v1).
+
+## Acceptance criteria
+- [ ] A recall bumps `access_count` + `accessed_at` and recomputes heat (re-warm).
+- [ ] The update runs async and never counts against recall latency.
+- [ ] A summary rewrite bumps `version` and retains the prior version + provenance.
+- [ ] **Hermetic test** asserts the touch event + re-warm + version bump on recall.
+"""
+
+[[issues]]
+key = "recall-tiny-eval"
+title = "feat(recall): tiny held-out eval — graph-walk vs pure-vector (Phase 1 exit gate) (§05/§12)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["arch-read-path", "phase0-exit-gate", "recall-grounded-reconstruction", "recall-graph-retriever"]
+body = """
+**Goal:** a hand-curated held-out question set + a runner that compares
+**graph-walk-enabled recall vs pure-vector recall** on it (§05). This is the
+*Phase 1* eval that proves the exit criterion — the full CI-gated harness is
+Phase 2 (epic #22). Per ADR-0005.
+
+**Why now:** the §13 Phase 1 exit criterion is literally "graph-walk recall beats
+pure-vector recall on a held-out question set (a real eval, even a tiny one)."
+
+## How to do it
+- A small fixture: ~15–30 (question, expected-memory-ids) pairs over the #59 seed
+  corpus, including associative questions a pure-vector path should miss.
+- A runner that scores recall@k for (a) vector-only and (b) full SM (fusion +
+  graph + rerank), and reports the delta. Hand-run (a script/test), not CI-gated.
+- Keep it tiny + honest per §13; do NOT build the #22 harness here.
+
+## Acceptance criteria
+- [ ] The eval runs both modes over the fixture and reports recall@k for each.
+- [ ] The full SM measurably beats vector-only on the associative subset.
+- [ ] The fixture + runner are committed and reproducible (fixed seed corpus).
+- [ ] Results are recorded (a short table) so the Phase 1 exit gate can cite them.
+"""
