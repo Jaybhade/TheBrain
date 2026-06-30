@@ -83,5 +83,25 @@
     "number": 103,
     "url": "https://github.com/Jaybhade/TheBrain/issues/103",
     "title": "feat(memory): encoder_version stamping + versioned re-encode backfill"
+  },
+  "router-core": {
+    "number": 105,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/105",
+    "title": "feat(platform): model router core \u2014 class config (fast|strong) over the LLM seam"
+  },
+  "router-budget-caps": {
+    "number": 106,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/106",
+    "title": "feat(platform): per-user + per-route budget caps (reject over-budget calls)"
+  },
+  "router-cost-telemetry": {
+    "number": 107,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/107",
+    "title": "feat(platform): per-call cost computation + telemetry in /admin/stats"
+  },
+  "router-cheap-strong-wiring": {
+    "number": 108,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/108",
+    "title": "feat(platform): wire encoder\u2192fast, recall\u2192strong + assert ingest is fast-only"
   }
 }
