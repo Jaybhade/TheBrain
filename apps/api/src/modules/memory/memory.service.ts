@@ -98,8 +98,8 @@ export const memoryService = {
     const capturedAt = input.capturedAt ?? now;
     const salience = 0.6; // a real encoder infers this; fixed for the stub.
     const confidence = 0.7; // trustworthiness; the encoder refines this later.
-    const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience });
     const type: Memory['type'] = 'episodic'; // a real encoder classifies this.
+    const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
     const memory: Memory = {
       id: randomUUID(),
@@ -177,12 +177,13 @@ export const memoryService = {
     const now = new Date().toISOString();
     const salience = 0.6;
     const confidence = 0.7;
-    const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience });
+    const type: Memory['type'] = 'episodic'; // a real encoder classifies this.
+    const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
     const memory: Memory = {
       id: randomUUID(),
       userId,
-      type: 'episodic',
+      type,
       status: 'active',
       encodeState: 'pending',
       source: 'voice',

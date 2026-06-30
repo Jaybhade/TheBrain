@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { isoDateTime, paginationQuerySchema, uuid } from './common.js';
-import { tierSchema } from './heat.js';
+
+/**
+ * Storage tiers, hottest → coldest. Defined here (a tier is a memory attribute)
+ * so the heat math in `./heat.ts` can import it without a circular dependency —
+ * heat depends on the memory taxonomy, not the other way round.
+ */
+export const TIERS = ['hot', 'warm', 'cool', 'cold', 'frozen'] as const;
+export const tierSchema = z.enum(TIERS);
+export type Tier = z.infer<typeof tierSchema>;
 
 /**
  * The memory object — MNEMO's central record (deep-dive § 11).

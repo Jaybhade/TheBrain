@@ -1,53 +1,59 @@
 import { describe, expect, it } from 'vitest';
-import { TIER_THRESHOLDS } from '@thebrain/types';
-import {
-  DEFAULT_HALF_LIFE_MS,
-  computeHeat,
-  recencyDecay,
-  retrievalScore,
-  tierForHeat,
-} from './heat.js';
+import { type HeatSignals, HALF_LIFE, TIER_THRESHOLDS } from '@thebrain/types';
+import { DEFAULT_USER_FREQ_NORM, computeHeat, retrievalScore, tierForHeat } from './heat.js';
 
-describe('recencyDecay', () => {
-  it('is 1.0 at Δt=0', () => {
-    expect(recencyDecay(0)).toBe(1);
-  });
-
-  it('treats negative Δt as no decay', () => {
-    expect(recencyDecay(-1000)).toBe(1);
-  });
-
-  it('is ~0.5 at one half-life', () => {
-    expect(recencyDecay(DEFAULT_HALF_LIFE_MS)).toBeCloseTo(0.5, 10);
-  });
-
-  it('is ~0.25 at two half-lives', () => {
-    expect(recencyDecay(2 * DEFAULT_HALF_LIFE_MS)).toBeCloseTo(0.25, 10);
-  });
-
-  it('honours a custom half-life', () => {
-    const halfLife = 1000;
-    expect(recencyDecay(1000, halfLife)).toBeCloseTo(0.5, 10);
-  });
-
-  it('decreases monotonically with age', () => {
-    const a = recencyDecay(1 * DEFAULT_HALF_LIFE_MS);
-    const b = recencyDecay(2 * DEFAULT_HALF_LIFE_MS);
-    const c = recencyDecay(3 * DEFAULT_HALF_LIFE_MS);
-    expect(a).toBeGreaterThan(b);
-    expect(b).toBeGreaterThan(c);
-  });
-});
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 describe('computeHeat', () => {
-  const base = { lastAccessedMsAgo: 0, frequency: 1, salience: 0.6 };
+  const base: HeatSignals = {
+    type: 'episodic',
+    lastAccessedMsAgo: 0,
+    accessCount: 1,
+    salience: 0.6,
+  };
+
+  // The §06.1 WORKED EXAMPLE (ADR-0003): an episodic memory (half-life 14d) with
+  // salience 0.5 has an effective half-life of 14 × 1.5 = 21d. Touched once
+  // (access_count 1 → log(2)/user_freq_norm ≈ 0.4) and read 7 days ago:
+  //   rec  = exp(−ln2/21 × 7) ≈ 0.79
+  //   heat = 0.79 × 0.4 × 0.5 ≈ 0.16 → cool
+  it('reproduces the §06.1 worked example (episodic, sal 0.5, 7d ago → ~0.16, cool)', () => {
+    const heat = computeHeat({
+      type: 'episodic',
+      lastAccessedMsAgo: 7 * DAY_MS,
+      accessCount: 1,
+      salience: 0.5,
+    });
+    expect(heat).toBeCloseTo(0.16, 2);
+    expect(tierForHeat(heat)).toBe('cool');
+  });
+
+  it('uses freq ≈ 0.4 at access_count = 1 (the worked-example normaliser)', () => {
+    // freq = log(1 + 1) / user_freq_norm
+    expect(Math.log1p(1) / DEFAULT_USER_FREQ_NORM).toBeCloseTo(0.4, 10);
+  });
+
+  it('decays by exactly the half-life: rec = 0.5 at one effective half-life', () => {
+    // salience 0 zeroes heat, so probe the recency factor via the ratio of two
+    // ages a half-life apart at fixed salience/accessCount.
+    const sal = 0.5;
+    const hlDays = HALF_LIFE.episodic * (1 + sal); // 21d
+    const atZero = computeHeat({ type: 'episodic', lastAccessedMsAgo: 0, accessCount: 1, salience: sal });
+    const atHalf = computeHeat({
+      type: 'episodic',
+      lastAccessedMsAgo: hlDays * DAY_MS,
+      accessCount: 1,
+      salience: sal,
+    });
+    expect(atHalf / atZero).toBeCloseTo(0.5, 10);
+  });
 
   it('stays within [0, 1]', () => {
-    const samples = [
-      { lastAccessedMsAgo: 0, frequency: 0, salience: 0 },
-      { lastAccessedMsAgo: 0, frequency: 1_000_000, salience: 1 },
-      { lastAccessedMsAgo: DEFAULT_HALF_LIFE_MS, frequency: 50, salience: 0.5 },
-      { lastAccessedMsAgo: 100 * DEFAULT_HALF_LIFE_MS, frequency: 5, salience: 1 },
+    const samples: HeatSignals[] = [
+      { type: 'episodic', lastAccessedMsAgo: 0, accessCount: 0, salience: 0 },
+      { type: 'semantic', lastAccessedMsAgo: 0, accessCount: 1_000_000, salience: 1 },
+      { type: 'prospective', lastAccessedMsAgo: 14 * DAY_MS, accessCount: 50, salience: 0.5 },
+      { type: 'procedural', lastAccessedMsAgo: 100 * 365 * DAY_MS, accessCount: 5, salience: 1 },
     ];
     for (const s of samples) {
       const h = computeHeat(s);
@@ -56,7 +62,8 @@ describe('computeHeat', () => {
     }
   });
 
-  it('is non-decreasing in salience', () => {
+  it('is non-decreasing in salience for fresh memories', () => {
+    // For Δt=0 the recency factor is 1, so heat = freq · salience — monotone in salience.
     const low = computeHeat({ ...base, salience: 0.2 });
     const mid = computeHeat({ ...base, salience: 0.5 });
     const high = computeHeat({ ...base, salience: 0.9 });
@@ -64,18 +71,18 @@ describe('computeHeat', () => {
     expect(high).toBeGreaterThanOrEqual(mid);
   });
 
-  it('is non-decreasing in frequency', () => {
-    const f1 = computeHeat({ ...base, frequency: 1 });
-    const f10 = computeHeat({ ...base, frequency: 10 });
-    const f100 = computeHeat({ ...base, frequency: 100 });
+  it('is non-decreasing in access_count', () => {
+    const f1 = computeHeat({ ...base, accessCount: 1 });
+    const f10 = computeHeat({ ...base, accessCount: 10 });
+    const f100 = computeHeat({ ...base, accessCount: 100 });
     expect(f10).toBeGreaterThanOrEqual(f1);
     expect(f100).toBeGreaterThanOrEqual(f10);
   });
 
   it('decays with age (older memories are cooler)', () => {
     const fresh = computeHeat({ ...base, lastAccessedMsAgo: 0 });
-    const aged = computeHeat({ ...base, lastAccessedMsAgo: DEFAULT_HALF_LIFE_MS });
-    const ancient = computeHeat({ ...base, lastAccessedMsAgo: 10 * DEFAULT_HALF_LIFE_MS });
+    const aged = computeHeat({ ...base, lastAccessedMsAgo: 14 * DAY_MS });
+    const ancient = computeHeat({ ...base, lastAccessedMsAgo: 140 * DAY_MS });
     expect(fresh).toBeGreaterThan(aged);
     expect(aged).toBeGreaterThan(ancient);
   });
@@ -83,15 +90,65 @@ describe('computeHeat', () => {
   it('is 0 when salience is 0', () => {
     expect(computeHeat({ ...base, salience: 0 })).toBe(0);
   });
+
+  it('is 0 when access_count is 0 (never accessed ⇒ freq term is 0)', () => {
+    expect(computeHeat({ ...base, accessCount: 0 })).toBe(0);
+  });
+});
+
+describe('per-type half-life', () => {
+  // Identical signals; the only difference is the type → its half-life.
+  const signals = { lastAccessedMsAgo: 60 * DAY_MS, accessCount: 5, salience: 0.5 } as const;
+
+  it('semantic (365d) decays slower than episodic (14d) for identical signals', () => {
+    const semantic = computeHeat({ ...signals, type: 'semantic' });
+    const episodic = computeHeat({ ...signals, type: 'episodic' });
+    expect(semantic).toBeGreaterThan(episodic);
+  });
+
+  it('orders all five types by their half-life (longer hl ⇒ hotter)', () => {
+    // After a fixed age, hotter ↔ longer half-life: prospective < episodic <
+    // emotional < procedural < semantic (3 < 14 < 30 < 180 < 365 days).
+    const age = { lastAccessedMsAgo: 30 * DAY_MS, accessCount: 5, salience: 0.5 } as const;
+    const prospective = computeHeat({ ...age, type: 'prospective' });
+    const episodic = computeHeat({ ...age, type: 'episodic' });
+    const emotional = computeHeat({ ...age, type: 'emotional' });
+    const procedural = computeHeat({ ...age, type: 'procedural' });
+    const semantic = computeHeat({ ...age, type: 'semantic' });
+    expect(prospective).toBeLessThan(episodic);
+    expect(episodic).toBeLessThan(emotional);
+    expect(emotional).toBeLessThan(procedural);
+    expect(procedural).toBeLessThan(semantic);
+  });
+
+  it('higher salience cools slower (longer effective half-life) for the same type', () => {
+    // At a fixed age, compare the recency factor at two saliences by dividing
+    // out the f₃ salience term: heat / salience = rec · freq, monotone in hl.
+    const age = 60 * DAY_MS;
+    const lowSal = 0.2;
+    const highSal = 0.8;
+    const low = computeHeat({ type: 'episodic', lastAccessedMsAgo: age, accessCount: 5, salience: lowSal });
+    const high = computeHeat({ type: 'episodic', lastAccessedMsAgo: age, accessCount: 5, salience: highSal });
+    // rec(low) = (heat/freq)/salience; freq is identical, so compare heat/salience.
+    expect(high / highSal).toBeGreaterThan(low / lowSal);
+  });
 });
 
 describe('tierForHeat', () => {
-  it('maps each threshold lower-bound to its tier', () => {
-    expect(tierForHeat(TIER_THRESHOLDS.hot)).toBe('hot');
-    expect(tierForHeat(TIER_THRESHOLDS.warm)).toBe('warm');
-    expect(tierForHeat(TIER_THRESHOLDS.cool)).toBe('cool');
-    expect(tierForHeat(TIER_THRESHOLDS.cold)).toBe('cold');
-    expect(tierForHeat(TIER_THRESHOLDS.frozen)).toBe('frozen');
+  it('buckets each §06.2 band lower-bound to its tier', () => {
+    expect(tierForHeat(TIER_THRESHOLDS.hot)).toBe('hot'); // 0.60
+    expect(tierForHeat(TIER_THRESHOLDS.warm)).toBe('warm'); // 0.30
+    expect(tierForHeat(TIER_THRESHOLDS.cool)).toBe('cool'); // 0.12
+    expect(tierForHeat(TIER_THRESHOLDS.cold)).toBe('cold'); // 0.04
+    expect(tierForHeat(TIER_THRESHOLDS.frozen)).toBe('frozen'); // 0
+  });
+
+  it('buckets representative values inside each §06.2 band', () => {
+    expect(tierForHeat(0.9)).toBe('hot');
+    expect(tierForHeat(0.45)).toBe('warm');
+    expect(tierForHeat(0.2)).toBe('cool');
+    expect(tierForHeat(0.08)).toBe('cold');
+    expect(tierForHeat(0.01)).toBe('frozen');
   });
 
   it('maps values just below a boundary to the cooler tier', () => {

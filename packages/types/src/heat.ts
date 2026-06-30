@@ -1,9 +1,13 @@
 import { z } from 'zod';
+import { type MemoryType, type Tier, memoryTypeSchema } from './memory.js';
 
 /**
- * The heat / tiering model — the heart of the MNEMO spec.
+ * The heat / tiering model — the heart of the MNEMO spec (§06).
  *
- *   heat(m)          = recency_decay(Δt, half_life) · log(1 + freq) · salience
+ *   hl   = HALF_LIFE[type] · (1 + salience)        // salience stretches half-life
+ *   λ    = ln2 / hl ;  rec = exp(−λ · Δt_days)     // f₁ — Ebbinghaus decay
+ *   freq = log(1 + access_count) / user_freq_norm  // f₂ — damped + normalised
+ *   heat = clamp(rec · freq · salience, 0, 1)      // f₁ · f₂ · f₃
  *   retrieval_score  = α·vector_sim + β·bm25 + γ·graph_prox + δ·heat
  *   tier             = bucket(heat) → { hot · warm · cool · cold · frozen }
  *
@@ -11,18 +15,31 @@ import { z } from 'zod';
  * lives in and how it ranks at recall time.
  */
 
-/** Storage tiers, hottest → coldest. */
-export const TIERS = ['hot', 'warm', 'cool', 'cold', 'frozen'] as const;
-export const tierSchema = z.enum(TIERS);
-export type Tier = z.infer<typeof tierSchema>;
-
-/** Inclusive lower-bound heat thresholds for each tier, hottest first. */
+/**
+ * Inclusive lower-bound heat thresholds for each tier, hottest first — retuned
+ * to the §06.2 bands (HOT ≥0.60 · WARM 0.30–0.60 · COOL 0.12–0.30 · COLD
+ * 0.04–0.12 · FROZEN <0.04). Per ADR-0003; the bands are logarithmic by intent.
+ */
 export const TIER_THRESHOLDS: Readonly<Record<Tier, number>> = {
-  hot: 0.8,
-  warm: 0.6,
-  cool: 0.4,
-  cold: 0.2,
+  hot: 0.6,
+  warm: 0.3,
+  cool: 0.12,
+  cold: 0.04,
   frozen: 0,
+};
+
+/**
+ * Per-type half-lives in DAYS — the recency-decay constant per memory type
+ * (§06.1, finalized in ADR-0003 over the code's 5-type taxonomy). A `semantic`
+ * fact barely decays (365 d); a `prospective` intention goes stale fast (3 d).
+ * The effective half-life is stretched by salience: `HALF_LIFE[type]·(1+salience)`.
+ */
+export const HALF_LIFE: Readonly<Record<MemoryType, number>> = {
+  prospective: 3,
+  episodic: 14,
+  emotional: 30,
+  procedural: 180,
+  semantic: 365,
 };
 
 /** Weights for the hybrid retrieval score (α, β, γ, δ). */
@@ -34,13 +51,15 @@ export const retrievalWeightsSchema = z.object({
 });
 export type RetrievalWeights = z.infer<typeof retrievalWeightsSchema>;
 
-/** Inputs to the heat function for a single memory. */
+/** Inputs to the §06.1 heat function for a single memory. */
 export const heatSignalsSchema = z.object({
-  /** Milliseconds since the memory was last accessed. */
+  /** Memory type — selects the per-type half-life from {@link HALF_LIFE}. */
+  type: memoryTypeSchema,
+  /** Milliseconds since the memory was last accessed (Δt; converted to days). */
   lastAccessedMsAgo: z.number().nonnegative(),
-  /** Access frequency counter. */
-  frequency: z.number().int().nonnegative(),
-  /** Importance in [0, 1], assigned at encode time. */
+  /** Access counter — the `access_count` on the metadata row (f₂'s input). */
+  accessCount: z.number().int().nonnegative(),
+  /** Importance in [0, 1], assigned at encode time (f₃, and stretches the half-life). */
   salience: z.number().min(0).max(1),
 });
 export type HeatSignals = z.infer<typeof heatSignalsSchema>;
