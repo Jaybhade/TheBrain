@@ -7,6 +7,36 @@ the right moment. This is the Turborepo monorepo that implements the architectur
 > Four verbs — **capture · remember · inform · ask** — over one memory substrate.
 > Every memory carries a recomputed **heat** score that decides its storage tier and recall rank.
 
+## Phase 0 status
+
+The single gate that decides when Phase 0 is **done** — and therefore when we start
+*implementing* Phase 1 ("make it a brain"). Per §13.2, the gate is not a dashboard metric;
+it is _"do you reach for it without being told to."_ When all five are met, [#73](https://github.com/Jaybhade/TheBrain/issues/73)
+is closed — and that close is the signal to begin Phase 1.
+
+_Tracking since 2026-06-29._
+
+| ✓ | Exit criterion (§13.2) | Status / date |
+| --- | --- | --- |
+| ☐ | Founder uses it **daily, unprompted, for 14 consecutive days**. | not yet |
+| ☐ | **capture → recallable in < 10s** (spoken thought findable before you put the phone down). | not yet |
+| ☐ | At least one reminder fires **reliably and on time, end-to-end, for a week with zero misses**. | not yet |
+| ☐ | **ACK latency p95 < 400ms** — capture never feels like it's "thinking". | measuring |
+| ☐ | Asked it something you'd **forgotten** and it answered correctly **at least once**. | not yet |
+
+**ACK p95 is measured, not asserted.** Each `POST /capture` records its ACK latency into a
+bounded in-memory reservoir (`apps/api/src/modules/memory/ack-latency.ts`); the rolling
+summary is exposed at `GET /admin/stats` → `captureAckLatency.p95` (also `count`, `p50`,
+`max`). Mark the criterion met once p95 settles below 400ms over real daily use.
+
+**Deliberately faked in Phase 0** (these are Phase 1/2, _not_ gate requirements): no
+tiering · no triage (one dumb reminder rule) · no graph · no consolidation · no
+multi-agent · no encryption tier.
+
+**Running notes** — update as evidence lands:
+- Daily-use streak: _0 days (start tracking on first unprompted daily use)._
+- First correct "forgotten" recall: _not yet — record the date + what it surfaced._
+
 ## Architecture
 
 Two clients talk to one Express **modular monolith**. Writes are acknowledged fast and the
