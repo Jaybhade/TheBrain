@@ -178,5 +178,50 @@
     "number": 138,
     "url": "https://github.com/Jaybhade/TheBrain/issues/138",
     "title": "feat(recall): graph doorway \u2014 entity/edge model + recursive-CTE associative walk (\u00a705.3 \u03b3)"
+  },
+  "rp-query-planner": {
+    "number": 140,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/140",
+    "title": "feat(recall): query planner \u2014 classify LOOKUP/TEMPORAL/SUMMARIZE/OPEN \u2192 retrieval plan"
+  },
+  "rp-rrf-fusion": {
+    "number": 141,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/141",
+    "title": "feat(recall): reciprocal-rank fusion (K=60) over heterogeneous doorway lists"
+  },
+  "rp-rerank-heat": {
+    "number": 142,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/142",
+    "title": "feat(recall): cross-encoder rerank (fake-by-default seam) + \u03b4\u00b7heat bonus"
+  },
+  "rp-reconstruct": {
+    "number": 143,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/143",
+    "title": "feat(recall): grounded reconstruction \u2014 answer from top-k only, cite every claim"
+  },
+  "rp-citation-verifier": {
+    "number": 144,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/144",
+    "title": "feat(recall): citation verifier \u2014 strip uncited claims, regenerate or downgrade"
+  },
+  "rp-confidence-bands": {
+    "number": 145,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/145",
+    "title": "feat(recall): confidence bands (\u00a705.6) \u2014 answer / hedge-clarify / honest miss"
+  },
+  "rp-spreading-activation": {
+    "number": 146,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/146",
+    "title": "feat(recall): spreading activation on a miss (\u22643 iters, bounded wall-clock)"
+  },
+  "rp-recall-rewrite": {
+    "number": 147,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/147",
+    "title": "feat(recall): recall-is-rewrite \u2014 re-warm heat + optional summary refine (async)"
+  },
+  "rp-eval": {
+    "number": 148,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/148",
+    "title": "feat(recall): tiny held-out eval \u2014 graph-walk recall beats pure-vector"
   }
 }
