@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -96,6 +97,23 @@ export const memories = pgTable(
     uniqueIndex('memories_user_idempotency_key_idx').on(table.userId, table.idempotencyKey),
     // ANN index for recall (#5): HNSW over cosine distance on the embedding.
     index('memories_embedding_hnsw').using('hnsw', table.embedding.op('vector_cosine_ops')),
+    // Temporal doorway (#137, ADR-0004, §05.2/§05.3 + §11.4): `created_at` is the
+    // immutable event-time anchor (§11.2). These B-trees give the "when did I…"
+    // doorway an index path for bounded time-range scans and last/first-occurrence
+    // — usually a FILTER that gates the other doorways (δ≈0), not a scorer.
+    //
+    // Timeline recall ("what happened around last Tuesday"): leads with user_id
+    // (tenancy is always first, #110), DESC on created_at so the common
+    // newest-first / last-occurrence (`ORDER BY created_at DESC LIMIT 1`) read is
+    // a forward index scan.
+    index('ix_mo_user_created').on(table.userId, table.createdAt.desc()),
+    // The same shape but PARTIAL on `status = 'active'`: recall must never surface
+    // tombstones (#111), and most reads carry that predicate, so an active-only
+    // index keeps the "exclude tombstones" range scan index-only and shrinks with
+    // the working set rather than the whole corpus.
+    index('ix_mo_user_active_created')
+      .on(table.userId, table.createdAt.desc())
+      .where(sql`status = 'active'`),
   ],
 );
 

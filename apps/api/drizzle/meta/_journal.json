@@ -57,6 +57,13 @@
       "when": 1782858298346,
       "tag": "0007_fancy_bloodstorm",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1782860563875,
+      "tag": "0008_small_freak",
+      "breakpoints": true
     }
   ]
 }

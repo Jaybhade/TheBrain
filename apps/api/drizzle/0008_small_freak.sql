@@ -1,0 +1,2 @@
+CREATE INDEX "ix_mo_user_created" ON "memories" USING btree ("user_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ix_mo_user_active_created" ON "memories" USING btree ("user_id","created_at" DESC NULLS LAST) WHERE status = 'active';
