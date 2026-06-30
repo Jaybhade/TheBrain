@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
-import type { Entity } from '@thebrain/types';
+import type { Entity, Memory } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
@@ -11,6 +11,14 @@ import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
 import { scoreMemory, resolveTtl } from './scoring.js';
+import {
+  cosineSimilarity,
+  isFiller,
+  isSelfCancel,
+  LOW_CONFIDENCE_TAG,
+  NEAR_DUP_COSINE_THRESHOLD,
+  NEAR_DUP_WINDOW_MS,
+} from './attention-gate.js';
 
 /**
  * Durable encode queue (#49). Replaces the Phase-0 fire-and-forget
@@ -261,12 +269,17 @@ async function extractEntitiesAndTags(
   memoryId: string,
   text: string,
   isPrivate: boolean,
+  extraTags: string[] = [],
 ): Promise<{ entities: Entity[]; tags: string[] }> {
   const { entities, tags } = await extractForEncode(getLlmProvider(), { isPrivate, text });
-  await memoryRepository.setEntitiesAndTags(memoryId, entities, tags);
+  // The attention gate (#101) may flag a borderline capture `low_confidence`;
+  // append those tags here (de-duped) so the gate's verdict survives this stage's
+  // overwrite of the tags column.
+  const merged = [...tags, ...extraTags.filter((t) => !tags.includes(t))];
+  await memoryRepository.setEntitiesAndTags(memoryId, entities, merged);
   // Returned so the scoring stage (#99) can reuse these signals — entity density
   // for salience, entity/tag agreement for confidence — without extracting twice.
-  return { entities, tags };
+  return { entities, tags: merged };
 }
 
 /**
@@ -306,6 +319,114 @@ async function scoreSalienceConfidence(
 }
 
 /**
+ * Attention gate (#101, §04.4): the verdict for the capture under encode.
+ *  - `removed`  — a CLEAR self-cancel command or a CLEAR near-dup (≥0.94): this
+ *                 capture was tombstoned (reversibly). The pipeline short-circuits.
+ *  - `flagged`  — a BORDERLINE capture (weak filler signal): KEPT, but the
+ *                 `low_confidence` tag must be appended to its tags downstream.
+ *  - `kept`     — a normal capture: proceed unchanged.
+ */
+type GateVerdict = 'removed' | 'flagged' | 'kept';
+
+/**
+ * Attention gate stage (#101): drop filler/self-cancels and fold near-duplicates
+ * so the corpus stays clean — biased HARD to KEEP. Runs AFTER summarize+embed so
+ * the near-dup rule has this memory's vector to compare, and BEFORE
+ * extract/score/arm so a removed capture never wastes that work (and a
+ * self-cancel command is never armed as a reminder).
+ *
+ * Pure + in-process: text matching plus cosine over ALREADY-STORED vectors. No
+ * off-box call → NO #112 privacy fence is needed. A private memory may have NO
+ * embedding (its embed was fenced/skipped, see {@link embedForEncode}); the
+ * near-dup rule then simply finds no comparable vector and skips the fold — we
+ * never fold without a vector.
+ *
+ * Rules (only a CLEAR signal removes a memory; everything else is kept):
+ *  1. Self-cancel: if the WHOLE text is a tight self-cancel command ("scratch
+ *     that"), tombstone the immediately-prior active capture by the same user,
+ *     then tombstone this command itself (it's a command, not a memory). No prior
+ *     capture → keep this one (no-op, never error).
+ *  2. Near-duplicate: if this memory's embedding has cosine ≥ 0.94 to an EARLIER
+ *     active capture by the same user within the last 5 minutes, fold — tombstone
+ *     THIS (newer) memory and bump the EARLIER one's salience (heat/tier
+ *     recomputed). Earliest qualifying match wins. No embedding → skip.
+ *  3. When in doubt, keep: a borderline capture (weak filler signal) is KEPT and
+ *     flagged `low_confidence`. We NEVER silently drop a real memory.
+ */
+async function runAttentionGate(memory: Memory): Promise<GateVerdict> {
+  // ---- Rule 1: self-cancel command ("scratch that", …) ---------------------
+  if (isSelfCancel(memory.text)) {
+    // Tombstone the immediately-prior active capture by the same user, if any.
+    const prior = await memoryRepository.findPriorActive(
+      memory.userId,
+      new Date(memory.createdAt),
+    );
+    if (prior) {
+      await memoryRepository.tombstone(memory.userId, prior.id);
+    }
+    // The self-cancel utterance is a command, not a memory — tombstone it too.
+    await memoryRepository.tombstone(memory.userId, memory.id);
+    logger.info(
+      { event: 'attention-gate.self-cancel', memoryId: memory.id, cancelled: prior?.id ?? null },
+      'self-cancel command tombstoned prior capture (#101)',
+    );
+    return 'removed';
+  }
+
+  // ---- Rule 2: near-duplicate fold (cosine ≥ 0.94 within 5 min) ------------
+  // Read this memory's own (already-stored) embedding. A private/fenced memory
+  // may have none → we skip the fold entirely (never fold without a vector).
+  const myVector = await memoryRepository.getEmbedding(memory.userId, memory.id);
+  if (myVector) {
+    const createdAt = new Date(memory.createdAt);
+    const since = new Date(createdAt.getTime() - NEAR_DUP_WINDOW_MS);
+    // Earlier active captures (earliest first) within the window that have a vector.
+    const candidates = await memoryRepository.findRecentActiveWithEmbedding(
+      memory.userId,
+      memory.id,
+      since,
+      createdAt,
+    );
+    for (const candidate of candidates) {
+      if (cosineSimilarity(myVector, candidate.embedding) >= NEAR_DUP_COSINE_THRESHOLD) {
+        // Fold into the EARLIER memory: bump its salience (clamped ≤ 1) and
+        // re-derive heat/tier so ranking stays in sync, then tombstone THIS one.
+        const earlier = await memoryRepository.findById(memory.userId, candidate.id);
+        if (earlier) {
+          const bumped = Math.min(1, earlier.salience + 0.1);
+          const heat = computeHeat({ lastAccessedMsAgo: 0, frequency: 1, salience: bumped });
+          await memoryRepository.bumpSalience(earlier.id, {
+            salience: bumped,
+            heat,
+            tier: tierForHeat(heat),
+          });
+        }
+        await memoryRepository.tombstone(memory.userId, memory.id);
+        logger.info(
+          { event: 'attention-gate.near-dup', memoryId: memory.id, foldedInto: candidate.id },
+          'near-duplicate folded into earlier capture (#101)',
+        );
+        return 'removed';
+      }
+    }
+  }
+
+  // ---- Rule 3: when in doubt, KEEP (flag weak filler as low_confidence) ----
+  // A pure-filler utterance ("ok", "um") is a weak/ambiguous signal — we do NOT
+  // drop it (it could be a real fragment). We keep it and flag it low_confidence
+  // so ranking can discount it. Everything else is a normal keep.
+  if (isFiller(memory.text)) {
+    logger.info(
+      { event: 'attention-gate.low-confidence', memoryId: memory.id },
+      'borderline capture kept and flagged low_confidence (#101)',
+    );
+    return 'flagged';
+  }
+
+  return 'kept';
+}
+
+/**
  * The encode work: advance state, summarize + embed, mark encoded. Idempotent —
  * a retry/re-run on an unchanged capture re-derives the same summary, hits the
  * content-hash cache and skips re-embedding. Exported so the encode pipeline is
@@ -323,10 +444,23 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // steps are privacy-fenced for private rows (#112).
   await summarizeAndEmbed(memoryId, memory.text, memory.isPrivate);
 
+  // #101: attention gate — drop clear filler/self-cancels and fold near-dups
+  // (reversibly, via tombstone), biased hard to KEEP. Runs AFTER embed (the
+  // near-dup rule needs this memory's vector) and BEFORE extract/score/arm so a
+  // removed capture never wastes that work. A `removed` verdict short-circuits
+  // the rest of the pipeline (the row is now tombstoned); a `flagged` verdict
+  // keeps the capture but tags it `low_confidence`.
+  const verdict = await runAttentionGate(memory);
+  if (verdict === 'removed') {
+    await memoryRepository.markEncoded(memoryId);
+    return;
+  }
+  const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
+
   // #98: extract structured entities[]/tags[] off the cleaned text — graph
   // nodes for the associative-graph doorway (#79). Runs after summarize/embed
   // and before reminder arming.
-  const extraction = await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate);
+  const extraction = await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate, gateTags);
 
   // #99: derive real salience + confidence (+ suggested TTL) from the text and
   // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs.
@@ -378,9 +512,24 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     // privacy-fenced for private rows (#112).
     await summarizeAndEmbed(memoryId, transcript, memory.isPrivate);
 
+    // #101: attention gate on the FRESH transcript (memory.text is stale here —
+    // it's the placeholder). Same slot/contract as the text path: after embed,
+    // before extract/score/arm; a `removed` verdict short-circuits the rest.
+    const verdict = await runAttentionGate({ ...memory, text: transcript });
+    if (verdict === 'removed') {
+      await memoryRepository.markEncoded(memoryId);
+      return;
+    }
+    const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
+
     // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
     // text path).
-    const extraction = await extractEntitiesAndTags(memoryId, transcript, memory.isPrivate);
+    const extraction = await extractEntitiesAndTags(
+      memoryId,
+      transcript,
+      memory.isPrivate,
+      gateTags,
+    );
 
     // #99: derive real salience + confidence (+ suggested TTL) off the fresh
     // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
