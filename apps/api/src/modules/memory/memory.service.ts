@@ -267,6 +267,18 @@ export const memoryService = {
   },
 
   /**
+   * DELETE (#111) — soft-delete, owner-scoped. Tombstones the row (status →
+   * `tombstoned`, `deletedAt` stamped); the source is retained for the audited
+   * purge job, never hard-deleted on the request path. Returns `true` when an
+   * active owned row was tombstoned; a miss (unknown / not-owned / already
+   * deleted) returns `false` so the controller maps it to 404 — existence is
+   * never leaked, same as `getById`.
+   */
+  async delete(userId: string, id: string): Promise<boolean> {
+    return memoryRepository.softDelete(userId, id);
+  },
+
+  /**
    * ASK — the single Recall agent (§ 13.5): embed the query, ANN top-k over
    * pgvector, hand the hits to a fast LLM, and return a GROUNDED answer with
    * citations to the source memories + a calibrated confidence.

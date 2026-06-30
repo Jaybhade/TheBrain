@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNotNull, lt, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
@@ -111,7 +111,12 @@ class MemoryRepository {
     const [row] = await db
       .select()
       .from(memories)
-      .where(and(eq(memories.userId, userId), eq(memories.id, id)))
+      // Tombstoned rows are soft-deleted (#111): hidden from every read (detail,
+      // and — via this method — the encode/reminder workers, which then no-op on
+      // a row deleted before they ran). Only the audited purge job sees them.
+      .where(
+        and(eq(memories.userId, userId), eq(memories.id, id), eq(memories.status, 'active')),
+      )
       .limit(1);
     return row ? toMemory(row) : null;
   }
@@ -205,7 +210,8 @@ class MemoryRepository {
     offset = 0,
     filters: { q?: string; tier?: Tier; type?: MemoryType } = {},
   ): Promise<Memory[]> {
-    const conditions = [eq(memories.userId, userId)];
+    // Soft-delete (#111): the working set never includes tombstones.
+    const conditions = [eq(memories.userId, userId), eq(memories.status, 'active')];
     if (filters.tier) conditions.push(eq(memories.tier, filters.tier));
     if (filters.type) conditions.push(eq(memories.type, filters.type));
     if (filters.q) {
@@ -230,7 +236,14 @@ class MemoryRepository {
     const rows = await db
       .select()
       .from(memories)
-      .where(and(eq(memories.userId, userId), ilike(memories.text, `%${query}%`)))
+      // Soft-delete (#111): tombstones never surface in recall.
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          ilike(memories.text, `%${query}%`),
+        ),
+      )
       .limit(limit);
     return rows.map(toMemory);
   }
@@ -271,6 +284,40 @@ class MemoryRepository {
       // unit vectors sit at ~0 → score ~1.
       score: Math.max(0, Math.min(1, 1 - Number(d))),
     }));
+  }
+
+  /**
+   * Soft-delete a memory (#111, §11/§12 "never hard-delete"). Flips an active,
+   * owner-owned row to `tombstoned` and stamps `deletedAt`; the source row is
+   * retained (reversible + audited). Owner-scoped (#110) and idempotent: the
+   * `status = 'active'` predicate means a re-delete of an already-tombstoned row
+   * affects nothing. Returns `true` only when an active row was tombstoned, so
+   * the caller maps a miss (unknown / not-owned / already-deleted) to 404.
+   */
+  async softDelete(userId: string, id: string, deletedAt = new Date()): Promise<boolean> {
+    const affected = await db
+      .update(memories)
+      .set({ status: 'tombstoned', deletedAt, updatedAt: deletedAt })
+      .where(
+        and(eq(memories.userId, userId), eq(memories.id, id), eq(memories.status, 'active')),
+      )
+      .returning({ id: memories.id });
+    return affected.length > 0;
+  }
+
+  /**
+   * The audited purge (#111): hard-DELETE only tombstones whose `deletedAt` is
+   * strictly before `cutoff` (now − retention window). This is the ONLY path
+   * that may physically remove a row, and never runs on the request path — the
+   * purge job calls it. Returns the purged ids so the job can write an audit
+   * log line. Active rows and not-yet-expired tombstones are never touched.
+   */
+  async purgeTombstonedBefore(cutoff: Date): Promise<string[]> {
+    const purged = await db
+      .delete(memories)
+      .where(and(eq(memories.status, 'tombstoned'), lt(memories.deletedAt, cutoff)))
+      .returning({ id: memories.id });
+    return purged.map((r) => r.id);
   }
 }
 

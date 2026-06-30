@@ -52,3 +52,11 @@ memoryRouter.get(
   validate({ params: z.object({ id: uuid }) }),
   asyncHandler(memoryController.getById),
 );
+
+// Owner-scoped soft-delete (#111): tombstones the row (never hard-deletes on the
+// request path). 204 on success, 404 for a missing/other-user id (no leak).
+memoryRouter.delete(
+  '/:id',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.remove),
+);

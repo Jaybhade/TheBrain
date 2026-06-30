@@ -56,6 +56,21 @@ export const memoryController = {
     return ok(res, memory);
   },
 
+  /**
+   * DELETE /memory/:id — owner-scoped soft-delete (#111). Tombstones the row so
+   * it vanishes from recall/list while the source is retained for the audited
+   * purge job; the request path NEVER hard-deletes. A missing memory OR one
+   * owned by another user returns 404 (never 403) — existence is not leaked,
+   * matching `getById`. On success returns 204 (no body).
+   */
+  async remove(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const deleted = await memoryService.delete(userId(req), id);
+    if (!deleted) throw ApiError.notFound('Memory not found');
+    res.status(204).end();
+    return;
+  },
+
   async ask(req: Request, res: Response) {
     const result = await memoryService.ask(userId(req), req.body);
     return ok(res, result);

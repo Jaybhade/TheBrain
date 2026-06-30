@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { startEncodeWorker, stopEncodeQueue } from './modules/memory/encode-queue.js';
+import { startPurgeWorker } from './modules/memory/purge-queue.js';
 import { startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
 
@@ -15,6 +16,10 @@ await startEncodeWorker();
 // Start the durable reminders worker (#9) — reuses the same pg-boss instance.
 // Delayed reminder jobs persist in Postgres and fire (push notification) when due.
 await startRemindersWorker();
+
+// Start the audited purge worker (#111) — the only path that hard-deletes, and
+// only tombstones past the retention window. Self-reschedules off the request path.
+await startPurgeWorker();
 
 const app = createApp();
 

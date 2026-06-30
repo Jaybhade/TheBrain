@@ -36,6 +36,13 @@
       "when": 1782601778842,
       "tag": "0004_sturdy_maggott",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1782844784287,
+      "tag": "0005_mixed_tigra",
+      "breakpoints": true
     }
   ]
 }
