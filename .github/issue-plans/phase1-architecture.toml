@@ -1675,3 +1675,211 @@ CI-gated harness is Phase 2 (epic #22); this is the minimal proof.
 - [ ] The eval is repeatable offline (fake providers) and checked into the repo.
 - [ ] Result recorded as the Phase 1 "graph-walk beats vector" exit-criterion evidence.
 """
+
+# ═══════════════════ CONSOLIDATION IMPLEMENTATION (#81) ═══════════════════
+# Filed by the fix-issue design pass on arch-consolidation (#81), per ADR-0006
+# (architecture/decisions/0006-nightly-consolidation.md). The nightly workflow
+# is split into a scheduler/resume harness + one ticket per job (J1, J2, J3, J5,
+# J6) + the reversal path. J4 Hebbian strengthening is deferred (needs a
+# co-activation recall log + weighted graph that don't exist yet). ALL are gated
+# on the Phase 0 exit-gate (#73) per §13, and on the encoder (#74 — nothing to
+# consolidate without typed/summarized objects); J3 also waits on heat-tiering
+# (#78), whose recompute it reuses.
+
+[[issues]]
+key = "cons-scheduler"
+title = "feat(memory): nightly consolidation scheduler — per-user pg-boss workflow, idempotent + resumable on (user_id, night)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "arch-encoder", "phase0-exit-gate"]
+body = """
+**Goal:** the harness the five consolidation jobs plug into — a per-user nightly
+pg-boss workflow scheduled ~03:00 in the user's local timezone, idempotent on
+`(user_id, night)`, short-circuiting on a quiet day, and **resumable** job-by-job.
+Per ADR-0006 (orchestration = emulate idempotent+resumable on pg-boss, not
+Temporal yet).
+
+## How to do it
+- New `consolidation` worker under `apps/api/src/modules/memory/` modelled on
+  `encode-queue.ts` / `reminders-queue.ts` (getBoss, createQueue, work).
+- `singletonKey = "consolidate:<user_id>:<night>"` so a night never runs twice
+  concurrently and re-running a completed night is a safe no-op.
+- Add **`users.timezone TEXT`** (IANA, device-reported; **null ⇒ treated as UTC**);
+  schedule each user's run at ~03:00 in that zone.
+- Add a `consolidation_progress(user_id, night, last_completed_job, started_at,
+  finished_at)` row; on retry, resume at the next unfinished job (do NOT re-run
+  completed jobs). Each job is keyed by `(user_id, night, job)` (overwrite-safe).
+- Quiet-day short-circuit: no new captures AND nothing due for re-tier → record
+  the night and exit early.
+- Jobs run in order J1 → J2 → J3 → J5 → J6 (each its own ticket); this ticket
+  ships the ordering + resume + dispatch with the jobs stubbed.
+
+## Acceptance criteria
+- [ ] A user's run fires at ~03:00 *their* tz (null tz ⇒ UTC); two schedules for
+      the same `(user_id, night)` do not both execute.
+- [ ] **Resume test:** kill the worker after J2; on retry J1/J2 are NOT re-run and
+      the workflow continues at J3.
+- [ ] A quiet day short-circuits (records the night, runs no jobs).
+- [ ] **Hermetic test** drives the harness with fake jobs + a fake clock — no network.
+"""
+
+[[issues]]
+key = "cons-j1-compaction"
+title = "feat(memory): consolidation J1 — compact same-event captures (cosine ≥ 0.86 ∧ ~90-min) into one reversible object"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "phase0-exit-gate", "cons-scheduler"]
+body = """
+**Goal:** merge the day's fragments that describe the *same event* into one richer
+object, reversibly. Per ADR-0006 §J1. High similarity *alone* is a theme (J2's
+job), not a merge — the time window is what makes it the same moment.
+
+## How to do it
+- Cluster the day's captures requiring **both** embedding `cosine ≥ 0.86` **and** a
+  **~90-minute** window (entity overlap breaks ties).
+- A strong-model pass (router `strong`/`batch` capability, fake-by-default) writes
+  one object: **union of entities, max salience** of the set.
+- Add `memories.superseded_by UUID` and `memories.merged_from JSONB`; tombstone the
+  fragments (`status='tombstoned'`, `superseded_by = merged_id`), set
+  `merged_from = [fragment ids]` on the survivor, and re-point graph edges so no
+  association orphans. Reversible (see cons-merge-reversal).
+
+## Acceptance criteria
+- [ ] Two captures of the same event inside 90 min with cosine ≥ 0.86 merge into one;
+      two similar captures hours apart do NOT (left for J2).
+- [ ] Fragments are tombstoned with `superseded_by`/`merged_from`, never hard-deleted;
+      the merged object unions entities and takes max salience.
+- [ ] **Hermetic test** over a fixture day asserts the cluster boundary + reversibility
+      fields — fake embeddings + fake model, no network.
+"""
+
+[[issues]]
+key = "cons-j2-summarize"
+title = "feat(memory): consolidation J2 — roll clusters up the abstraction ladder with derived_from back-edges"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "phase0-exit-gate", "cons-j1-compaction"]
+body = """
+**Goal:** roll related clusters up the ladder (episodic → semantic → thematic) into
+gist-level objects, each provably grounded in its sources. Per ADR-0006 §J2.
+
+## How to do it
+- Group the week's related objects (theme-level, not same-event); a strong-model
+  roll-up writes a new `semantic`/`thematic` object.
+- Add `memories.derived_from JSONB`; the new object **must** carry `derived_from =
+  [source ids]` for every source — a summary that can't cite its sources is a
+  hallucination and is rejected. The back-edges let J3 re-embed when a source changes.
+
+## Acceptance criteria
+- [ ] A cluster of related captures yields one higher-abstraction object whose
+      `derived_from` lists every source; an ungrounded summary is rejected.
+- [ ] Source objects are retained (summary is additive, not destructive).
+- [ ] **Hermetic test** asserts the roll-up + `derived_from` edges with a fake model.
+"""
+
+[[issues]]
+key = "cons-j3-decay-retier"
+title = "feat(memory): consolidation J3 — decay & re-tier the corpus (reuse heat recompute) + re-embed changed objects"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "arch-heat-tiering", "phase0-exit-gate", "cons-scheduler"]
+body = """
+**Goal:** the nightly sweep that decays heat, migrates tiers, and re-embeds the
+objects J1/J2 changed. Per ADR-0006 §J3 — a thin orchestration over ADR-0003's
+heat engine, **not** a reimplementation.
+
+## How to do it
+- Call the ADR-0003 recompute (`hl = HALF_LIFE[type]·(1+salience)`,
+  `heat = clamp(rec·freq·salience, 0, 1)`) over the user's corpus in batches.
+- Apply tier migrations under ADR-0003's hysteresis (dead-band) + min-dwell rules.
+- Re-embed objects whose text changed tonight (merged in J1, summarized in J2) via
+  the embedding seam (fake-by-default), refreshing their vector.
+
+## Acceptance criteria
+- [ ] A cold object past its dwell migrates HOT→WARM→COOL; a hot one stays; moves
+      respect the hysteresis dead-band.
+- [ ] Objects changed by J1/J2 are re-embedded; untouched objects are not.
+- [ ] **Hermetic test** over a fixture corpus asserts tier moves + selective re-embed
+      — reuses the heat-engine unit, no network.
+"""
+
+[[issues]]
+key = "cons-j5-belief-migration"
+title = "feat(memory): consolidation J5 — belief migration (agree/refine/contradict), supersede only when newer ∧ +0.2 confident"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "phase0-exit-gate", "cons-j2-summarize"]
+body = """
+**Goal:** reconcile new semantic objects against existing beliefs on the same
+subject/predicate without ever silently overwriting one. Per ADR-0006 §J5 (beliefs
+are semantic memory objects — no new table in Phase 1).
+
+## How to do it
+- For each new semantic object, find existing semantic objects on the same
+  subject/predicate; a strong-model pass classifies `agree | refine | contradict |
+  unrelated`.
+- On **contradict**: supersede the old belief (`superseded_by`, keep history) **only
+  if** the new one is both more recent AND **≥0.2 more confident**; otherwise keep
+  both and set a `CHANGED_VIEW` flag (column or tag) for a gentle §12 question.
+- Never delete or silently overwrite — every change is a reversible link/flag.
+
+## Acceptance criteria
+- [ ] A more-recent, +0.2-confident contradiction supersedes (with history); an
+      ambiguous contradiction keeps both and flags `CHANGED_VIEW`.
+- [ ] agree/refine record the relationship; nothing is hard-overwritten.
+- [ ] **Hermetic test** covers all three stances with a fake model — no network.
+"""
+
+[[issues]]
+key = "cons-j6-insight-mining"
+title = "feat(memory): consolidation J6 — mine insights, score usefulness − cost, hand survivors to the §07 notification policy"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "phase0-exit-gate", "cons-j2-summarize", "arch-notification-policy"]
+body = """
+**Goal:** turn the consolidated corpus into candidate nudges for tomorrow, gated so
+the user feels *served, not surveilled*. Per ADR-0006 §J6 → §07.
+
+## How to do it
+- Mine three signal classes: recurring **themes** (rising frequency), **neglected
+  intents** (prospective objects past a soft deadline), **emotional patterns**.
+- Score each on **`usefulness − cost_of_surfacing`**; only survivors above the
+  threshold pass to the §07 notification policy. Sensitive/emotional insights get a
+  higher threshold and are in-context-only (never cold-pushed).
+- Output is candidates handed to the notification pipe (arch-notification-policy) —
+  J6 decides *what's worth saying*, §07 decides *when/whether* to say it.
+
+## Acceptance criteria
+- [ ] A theme repeated across the window and an overdue prospective intent surface
+      as candidates; a low-usefulness or high-cost signal is suppressed.
+- [ ] Emotional-pattern candidates clear a higher bar and are flagged in-context-only.
+- [ ] **Hermetic test** asserts the scoring gate + that survivors reach the notif
+      policy seam — fake inputs, no network.
+"""
+
+[[issues]]
+key = "cons-merge-reversal"
+title = "feat(memory): consolidation reversal — undo a J1 merge or J5 supersession (restore tombstoned originals)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P2", "size: S", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-consolidation", "phase0-exit-gate", "cons-j1-compaction"]
+body = """
+**Goal:** make consolidation's reversibility a first-class, tested path — the
+inverse of J1 merge and J5 supersession. Per ADR-0006 (reversibility is a design
+invariant: consolidation can be wrong and recoverable, never destructive).
+
+## How to do it
+- Given a merged object, restore its `merged_from` fragments: clear their
+  `status='tombstoned'`/`superseded_by`, re-point graph edges back, and tombstone or
+  remove the synthetic merged object.
+- Given a superseded belief, clear `superseded_by` to restore the prior belief.
+- Expose as an internal service method (admin/repair surface; no public UI this
+  phase per §08 scope).
+
+## Acceptance criteria
+- [ ] Reversing a J1 merge restores every original fragment to active and removes the
+      synthetic object; associations are intact.
+- [ ] Reversing a J5 supersession restores the prior belief.
+- [ ] **Hermetic test** merges then reverses and asserts the corpus is byte-for-byte
+      back (modulo timestamps) — no network.
+"""
