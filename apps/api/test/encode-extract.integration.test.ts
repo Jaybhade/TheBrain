@@ -34,6 +34,9 @@ describe.skipIf(!dbReachable)('encoder extraction stage (#98)', () => {
   let sql: typeof import('../src/db/client.js')['sql'];
   let memoryRepository: typeof import('../src/modules/memory/memory.repository.js')['memoryRepository'];
   let runEncode: typeof import('../src/modules/memory/encode-queue.js')['runEncode'];
+  // The owner all seeded memories belong to — threaded into the owner-scoped
+  // repository reads (#110) and the encode worker's row read.
+  let owner: string;
 
   beforeEach(async () => {
     const clientMod = await import('../src/db/client.js');
@@ -43,6 +46,11 @@ describe.skipIf(!dbReachable)('encoder extraction stage (#98)', () => {
     memoryRepository = repoMod.memoryRepository;
     runEncode = queueMod.runEncode;
     await sql`TRUNCATE TABLE refresh_tokens, notifications, device_tokens, memories, users RESTART IDENTITY CASCADE`;
+    owner = randomUUID();
+    await sql`
+      INSERT INTO users (id, email, display_name, password_hash)
+      VALUES (${owner}, ${`u-${owner}@test.local`}, 'Extract User', 'x')
+    `;
     vi.restoreAllMocks();
   });
 
@@ -53,16 +61,11 @@ describe.skipIf(!dbReachable)('encoder extraction stage (#98)', () => {
 
   /** Insert a minimal active, pending memory directly (bypasses the HTTP path). */
   async function seedMemory(text: string): Promise<string> {
-    const userId = randomUUID();
-    await sql`
-      INSERT INTO users (id, email, display_name, password_hash)
-      VALUES (${userId}, ${`u-${userId}@test.local`}, 'Extract User', 'x')
-    `;
     const now = new Date().toISOString();
     const id = randomUUID();
     await memoryRepository.insert({
       id,
-      userId,
+      userId: owner,
       type: 'episodic',
       status: 'active',
       encodeState: 'pending',
@@ -96,9 +99,9 @@ describe.skipIf(!dbReachable)('encoder extraction stage (#98)', () => {
 
   it('AC1: encode persists Priya(person)/Blue Bottle(place)/Friday(time) entities + tags', async () => {
     const id = await seedMemory(AC_TEXT);
-    await runEncode(id);
+    await runEncode(id, owner);
 
-    const mem = await memoryRepository.findById(id);
+    const mem = await memoryRepository.findById(owner, id);
     expect(mem?.encodeState).toBe('encoded');
 
     const entities = mem?.entities ?? [];
@@ -122,11 +125,11 @@ describe.skipIf(!dbReachable)('encoder extraction stage (#98)', () => {
 
   it('stability: re-encoding the same text persists identical entities + tags', async () => {
     const id = await seedMemory(AC_TEXT);
-    await runEncode(id);
-    const first = await memoryRepository.findById(id);
+    await runEncode(id, owner);
+    const first = await memoryRepository.findById(owner, id);
 
-    await runEncode(id);
-    const second = await memoryRepository.findById(id);
+    await runEncode(id, owner);
+    const second = await memoryRepository.findById(owner, id);
 
     expect(second?.entities).toEqual(first?.entities);
     expect(second?.tags).toEqual(first?.tags);

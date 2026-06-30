@@ -93,6 +93,17 @@ export const EXTRACT_SYSTEM_PROMPT =
 
 export interface LlmProvider {
   /**
+   * Whether this provider sends text off-box to a third-party API. The privacy
+   * fence (#112, ADR-0003) uses this to exclude private memories from the
+   * encoder's third-party summarize step (#97): a private memory's text must
+   * never leave the box, so it is not summarized by a third-party LLM (the raw
+   * text remains its own summary and stays recallable via the in-Postgres
+   * keyword/FTS doorway). The local fake is `false` — it summarizes in-process,
+   * so private rows may be summarized by it.
+   */
+  readonly isThirdParty: boolean;
+
+  /**
    * Answer `query` using ONLY the supplied `contexts` (retrieved memories).
    * Returns the prose answer plus the ids of the contexts it actually used.
    *

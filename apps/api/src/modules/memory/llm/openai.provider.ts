@@ -75,6 +75,8 @@ function tryParse(text: string): { answer: string; usedIds: string[] } | null {
  * provided ids so a hallucinated id can never become a citation (§ 13.5).
  */
 export class OpenAiLlmProvider implements LlmProvider {
+  /** Sends text to OpenAI's API — off-box, so private memories are excluded (#112). */
+  readonly isThirdParty = true;
   private readonly apiKey: string;
   private readonly model: string;
 

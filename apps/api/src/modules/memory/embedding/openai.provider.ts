@@ -10,6 +10,8 @@ const OPENAI_URL = 'https://api.openai.com/v1/embeddings';
  */
 export class OpenAIProvider implements EmbeddingProvider {
   readonly dimensions: number;
+  /** Sends text to OpenAI's API — off-box, so private memories are excluded (#112). */
+  readonly isThirdParty = true;
   private readonly apiKey: string;
   private readonly model: string;
 

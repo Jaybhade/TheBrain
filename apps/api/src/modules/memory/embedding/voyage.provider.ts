@@ -9,6 +9,8 @@ const VOYAGE_URL = 'https://api.voyageai.com/v1/embeddings';
  */
 export class VoyageProvider implements EmbeddingProvider {
   readonly dimensions: number;
+  /** Sends text to Voyage's API — off-box, so private memories are excluded (#112). */
+  readonly isThirdParty = true;
   private readonly apiKey: string;
   private readonly model: string;
 

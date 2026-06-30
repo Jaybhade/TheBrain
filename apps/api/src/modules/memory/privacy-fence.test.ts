@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import type { Entity } from '@thebrain/types';
+import type { EmbeddingProvider } from './embedding/provider.js';
+import type { LlmProvider } from './llm/provider.js';
+import { embedForEncode, extractForEncode, summarizeForEncode } from './encode-queue.js';
+
+/**
+ * Privacy fence for third-party encode work (#112, §11/§12, ADR-0003).
+ *
+ * The invariant: a private memory's text MUST NEVER be sent to a third-party
+ * API. The encoder (#97) has TWO off-box steps — summarize (LLM) and embed
+ * (embedding API) — and each goes through a single choke point
+ * (`summarizeForEncode` / `embedForEncode`). These tests fail the moment a
+ * third-party provider could receive a private memory's text, which is exactly
+ * the regression #76/#112 asks for. Pure: no DB, no network — spy providers
+ * record every text they are asked to process.
+ */
+
+/** An embedding provider that records every batch it is asked to embed. */
+function spyEmbedder(isThirdParty: boolean): EmbeddingProvider & { calls: string[][] } {
+  const calls: string[][] = [];
+  return {
+    dimensions: 8,
+    isThirdParty,
+    async embed(texts: string[]): Promise<number[][]> {
+      calls.push(texts);
+      return texts.map(() => new Array(8).fill(0.125));
+    },
+    calls,
+  };
+}
+
+/** An LLM provider that records every text it is asked to summarize / extract. */
+function spyLlm(
+  isThirdParty: boolean,
+): LlmProvider & { summarizeCalls: string[]; extractCalls: string[] } {
+  const summarizeCalls: string[] = [];
+  const extractCalls: string[] = [];
+  return {
+    isThirdParty,
+    async answer(): Promise<{ answer: string; usedIds: string[] }> {
+      return { answer: '', usedIds: [] };
+    },
+    async summarize(text: string): Promise<string> {
+      summarizeCalls.push(text);
+      return `summary: ${text}`;
+    },
+    async extract(text: string): Promise<{ entities: Entity[]; tags: string[] }> {
+      extractCalls.push(text);
+      return { entities: [], tags: [`tag:${text}`] };
+    },
+    summarizeCalls,
+    extractCalls,
+  };
+}
+
+describe('embedForEncode — embedding privacy fence (#112)', () => {
+  it('NEVER sends a private memory to a third-party embedder (and skips persisting)', async () => {
+    const provider = spyEmbedder(true); // e.g. Voyage / OpenAI
+    const vector = await embedForEncode(provider, { isPrivate: true, text: 'my secret thought' });
+
+    // The whole point: the third-party API saw nothing, and there is no vector
+    // to persist (the row stays recallable via the keyword/FTS doorway instead).
+    expect(provider.calls).toEqual([]);
+    expect(vector).toBeNull();
+  });
+
+  it('embeds a PUBLIC memory with a third-party provider as normal', async () => {
+    const provider = spyEmbedder(true);
+    const vector = await embedForEncode(provider, { isPrivate: false, text: 'shareable note' });
+
+    expect(provider.calls).toEqual([['shareable note']]);
+    expect(vector).toHaveLength(8);
+  });
+
+  it('a LOCAL provider (the fake) may embed a private memory — it never leaves the box', async () => {
+    const provider = spyEmbedder(false); // in-process fake
+    const vector = await embedForEncode(provider, { isPrivate: true, text: 'private but local' });
+
+    expect(provider.calls).toEqual([['private but local']]);
+    expect(vector).toHaveLength(8);
+  });
+});
+
+describe('summarizeForEncode — LLM privacy fence (#97 × #112)', () => {
+  it('NEVER sends a private memory to a third-party LLM (raw text is its own summary)', async () => {
+    const provider = spyLlm(true); // e.g. Claude / OpenAI
+    const summary = await summarizeForEncode(provider, { isPrivate: true, text: 'my secret thought' });
+
+    // The third-party LLM saw nothing; the raw text stands in as the summary so
+    // the row stays recallable in-box via the keyword/FTS doorway.
+    expect(provider.summarizeCalls).toEqual([]);
+    expect(summary).toBe('my secret thought');
+  });
+
+  it('summarizes a PUBLIC memory with a third-party LLM as normal', async () => {
+    const provider = spyLlm(true);
+    const summary = await summarizeForEncode(provider, { isPrivate: false, text: 'shareable note' });
+
+    expect(provider.summarizeCalls).toEqual(['shareable note']);
+    expect(summary).toBe('summary: shareable note');
+  });
+
+  it('a LOCAL LLM (the fake) may summarize a private memory — it never leaves the box', async () => {
+    const provider = spyLlm(false); // in-process fake
+    const summary = await summarizeForEncode(provider, { isPrivate: true, text: 'private but local' });
+
+    expect(provider.summarizeCalls).toEqual(['private but local']);
+    expect(summary).toBe('summary: private but local');
+  });
+});
+
+describe('extractForEncode — entity/tag privacy fence (#98 × #112)', () => {
+  it('NEVER sends a private memory to a third-party extractor (yields no entities/tags)', async () => {
+    const provider = spyLlm(true); // e.g. Claude / OpenAI
+    const result = await extractForEncode(provider, { isPrivate: true, text: 'my secret thought' });
+
+    // The third-party LLM saw nothing; the row carries no graph entities/tags
+    // but stays recallable in-box via the keyword/FTS doorway on its text.
+    expect(provider.extractCalls).toEqual([]);
+    expect(result).toEqual({ entities: [], tags: [] });
+  });
+
+  it('extracts from a PUBLIC memory with a third-party extractor as normal', async () => {
+    const provider = spyLlm(true);
+    const result = await extractForEncode(provider, { isPrivate: false, text: 'shareable note' });
+
+    expect(provider.extractCalls).toEqual(['shareable note']);
+    expect(result.tags).toEqual(['tag:shareable note']);
+  });
+
+  it('a LOCAL extractor (the fake) may extract from a private memory — it never leaves the box', async () => {
+    const provider = spyLlm(false); // in-process fake
+    const result = await extractForEncode(provider, { isPrivate: true, text: 'private but local' });
+
+    expect(provider.extractCalls).toEqual(['private but local']);
+    expect(result.tags).toEqual(['tag:private but local']);
+  });
+});
