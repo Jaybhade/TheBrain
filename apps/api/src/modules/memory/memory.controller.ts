@@ -17,7 +17,8 @@ export const memoryController = {
   async capture(req: Request, res: Response) {
     const startedAt = performance.now();
     // The request path does ONLY the durable write — no AI work.
-    const { enqueue, ...result } = await memoryService.capture(userId(req), req.body);
+    const owner = userId(req);
+    const { enqueue, ...result } = await memoryService.capture(owner, req.body);
     const elapsedMs = performance.now() - startedAt;
     // Record the ACK latency sample so the Phase 0 exit-gate p95 (< 400ms) is
     // measured, not asserted — surfaced via GET /admin/stats (#73).
@@ -26,7 +27,7 @@ export const memoryController = {
     // ACK first, then hand off to the async encode seam (never blocks the
     // response). Only newly-written rows are enqueued; retries no-op.
     ok(res, result, 202);
-    if (enqueue) enqueueEncode(result.memoryId);
+    if (enqueue) enqueueEncode(result.memoryId, owner);
     return;
   },
 
@@ -70,12 +71,13 @@ export const memoryController = {
     if (!req.file) throw ApiError.badRequest('No audio file uploaded');
     const idempotencyKey =
       (req.body.idempotencyKey as string | undefined) ?? randomUUID();
+    const owner = userId(req);
     const { enqueue, ...result } = await memoryService.captureVoice(
-      userId(req),
+      owner,
       idempotencyKey,
     );
     ok(res, result, 202);
-    if (enqueue) enqueueVoiceEncode(result.memoryId, req.file.path);
+    if (enqueue) enqueueVoiceEncode(result.memoryId, req.file.path, owner);
     return;
   },
 };

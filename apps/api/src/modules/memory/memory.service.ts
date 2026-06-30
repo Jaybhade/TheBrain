@@ -260,9 +260,10 @@ export const memoryService = {
    * 403 — we never leak the existence of another user's memory).
    */
   async getById(userId: string, id: string): Promise<Memory | null> {
-    const memory = await memoryRepository.findById(id);
-    if (!memory || memory.userId !== userId) return null;
-    return memory;
+    // Owner-scoping is structural (#110): `findById` requires `userId` and
+    // filters by it in the query, so a row owned by someone else (or a missing
+    // one) already resolves to null — no convention check needed here.
+    return memoryRepository.findById(userId, id);
   },
 
   /**

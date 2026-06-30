@@ -24,10 +24,15 @@ export const VOICE_ENCODE_QUEUE = 'voice-encode';
 
 interface EncodeJob {
   memoryId: string;
+  // The owner travels in the payload so the worker's row read is owner-scoped
+  // (#110 user-isolation): the encoder fetches the captured row via
+  // `findById(userId, memoryId)`, never an unscoped by-id lookup.
+  userId: string;
 }
 interface VoiceEncodeJob {
   memoryId: string;
   audioPath: string;
+  userId: string;
 }
 
 /**
@@ -85,11 +90,11 @@ export async function getBoss(): Promise<PgBoss> {
  * enqueue collapses to a single job. Errors are logged, never surfaced to the
  * (already-responded) caller.
  */
-export function enqueueEncode(memoryId: string): void {
+export function enqueueEncode(memoryId: string, userId: string): void {
   void (async () => {
     try {
       const boss = await getBoss();
-      await boss.send(ENCODE_QUEUE, { memoryId }, { singletonKey: memoryId });
+      await boss.send(ENCODE_QUEUE, { memoryId, userId }, { singletonKey: memoryId });
     } catch (error) {
       logger.error({ err: error, memoryId }, 'failed to enqueue encode');
     }
@@ -101,13 +106,13 @@ export function enqueueEncode(memoryId: string): void {
  * contract as {@link enqueueEncode}; the temp audio path travels in the job
  * payload so the worker can transcribe then discard it.
  */
-export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
+export function enqueueVoiceEncode(memoryId: string, audioPath: string, userId: string): void {
   void (async () => {
     try {
       const boss = await getBoss();
       await boss.send(
         VOICE_ENCODE_QUEUE,
-        { memoryId, audioPath },
+        { memoryId, audioPath, userId },
         { singletonKey: memoryId },
       );
     } catch (error) {
@@ -117,11 +122,11 @@ export function enqueueVoiceEncode(memoryId: string, audioPath: string): void {
 }
 
 /** The encode work: advance state, embed the text, mark encoded. Idempotent. */
-async function runEncode(memoryId: string): Promise<void> {
+async function runEncode(memoryId: string, userId: string): Promise<void> {
   // pending → encoding (we're now working on it).
   await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
-  const memory = await memoryRepository.findById(memoryId);
+  const memory = await memoryRepository.findById(userId, memoryId);
   if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
 
   // #4: embed the text and persist the vector in pgvector so recall (#5) can do
@@ -161,7 +166,7 @@ async function discardAudio(audioPath: string, memoryId: string): Promise<void> 
  * upload is read by STT and then deleted in a `finally` — cleaned up even when
  * STT fails (text-only storage, #46). Idempotent on `memoryId`.
  */
-async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void> {
+async function runVoiceEncode(memoryId: string, audioPath: string, userId: string): Promise<void> {
   try {
     // pending → encoding (we're now working on it).
     await memoryRepository.updateEncodeState(memoryId, 'encoding');
@@ -171,7 +176,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     const transcript = await transcriber.transcribe(audioPath);
     await memoryRepository.updateText(memoryId, transcript);
 
-    const memory = await memoryRepository.findById(memoryId);
+    const memory = await memoryRepository.findById(userId, memoryId);
     if (!memory) return; // tombstoned before encode completed.
 
     const provider = getEmbeddingProvider();
@@ -218,7 +223,7 @@ export async function startEncodeWorker(): Promise<void> {
     workOptions,
     async (jobs: Job<EncodeJob>[]) => {
       for (const job of jobs) {
-        await runEncode(job.data.memoryId);
+        await runEncode(job.data.memoryId, job.data.userId);
       }
     },
   );
@@ -228,7 +233,7 @@ export async function startEncodeWorker(): Promise<void> {
     workOptions,
     async (jobs: Job<VoiceEncodeJob>[]) => {
       for (const job of jobs) {
-        await runVoiceEncode(job.data.memoryId, job.data.audioPath);
+        await runVoiceEncode(job.data.memoryId, job.data.audioPath, job.data.userId);
       }
     },
   );
