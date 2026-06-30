@@ -103,5 +103,55 @@
     "number": 108,
     "url": "https://github.com/Jaybhade/TheBrain/issues/108",
     "title": "feat(platform): wire encoder\u2192fast, recall\u2192strong + assert ingest is fast-only"
+  },
+  "privacy-isolation-invariant": {
+    "number": 110,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/110",
+    "title": "feat(platform): enforce the user-isolation invariant (type + regression test)"
+  },
+  "privacy-soft-delete": {
+    "number": 111,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/111",
+    "title": "feat(platform): soft-delete \u2014 tombstone + tombstone-aware recall + audited purge job"
+  },
+  "privacy-isprivate-hardening": {
+    "number": 112,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/112",
+    "title": "feat(platform): isPrivate hardening \u2014 close the embedding privacy-fence gap (regression test)"
+  },
+  "notif-delivery-pipe": {
+    "number": 114,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/114",
+    "title": "feat(notifications): unified delivery pipeline + idempotent delivery key"
+  },
+  "notif-triage-scorer": {
+    "number": 115,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/115",
+    "title": "feat(notifications): triage scorer + class thresholds (INTERRUPT/TIMELY/DIGEST/SILENT)"
+  },
+  "notif-quiet-hours": {
+    "number": 116,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/116",
+    "title": "feat(notifications): quiet hours / circadian hold (default 22:00\u201308:00 local)"
+  },
+  "notif-token-bucket": {
+    "number": 117,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/117",
+    "title": "feat(notifications): token-bucket backpressure (refill ~4/hr, cap 6, INTERRUPT exempt)"
+  },
+  "notif-digest-coalescing": {
+    "number": 118,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/118",
+    "title": "feat(notifications): digest coalescing into one morning-slot (08:30 local) ping"
+  },
+  "notif-deadline-decay": {
+    "number": 119,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/119",
+    "title": "feat(notifications): deadline-decay urgency ramp ([7d,1d,3h,30m]) + completed cancel"
+  },
+  "notif-feedback-loop": {
+    "number": 120,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/120",
+    "title": "feat(notifications): feedback loop \u2014 outcome \u2192 salience delta + 3-dismissal mute"
   }
 }
