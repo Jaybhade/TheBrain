@@ -153,6 +153,19 @@ async function summarizeAndEmbed(memoryId: string, text: string): Promise<{ embe
 }
 
 /**
+ * Extraction stage (#98): pull structured `entities[]` + `tags[]` from the
+ * cleaned `text` on the cheap (fast) model class and persist them. Entities are
+ * typed graph-node candidates `{ key, text, role, resolved }` for the
+ * associative-graph doorway (#79); tags are lowercased salient keywords. The
+ * extractor is deterministic (fake) / grounded (real), so a re-encode overwrites
+ * with the same values — idempotent on `memoryId`.
+ */
+async function extractEntitiesAndTags(memoryId: string, text: string): Promise<void> {
+  const { entities, tags } = await getLlmProvider().extract(text);
+  await memoryRepository.setEntitiesAndTags(memoryId, entities, tags);
+}
+
+/**
  * The encode work: advance state, summarize + embed, mark encoded. Idempotent —
  * a retry/re-run on an unchanged capture re-derives the same summary, hits the
  * content-hash cache and skips re-embedding. Exported so the encode pipeline is
@@ -168,6 +181,11 @@ export async function runEncode(memoryId: string): Promise<void> {
   // #97: summarize off the cleaned text, then embed the summary (skipping the
   // embed when the summary is unchanged — see summarizeAndEmbed).
   await summarizeAndEmbed(memoryId, memory.text);
+
+  // #98: extract structured entities[]/tags[] off the cleaned text — graph
+  // nodes for the associative-graph doorway (#79). Runs after summarize/embed
+  // and before reminder arming.
+  await extractEntitiesAndTags(memoryId, memory.text);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
@@ -213,6 +231,10 @@ async function runVoiceEncode(memoryId: string, audioPath: string): Promise<void
     // #97: summarize off the fresh transcript, then embed the summary (with the
     // same skip-re-embed cache as the text path).
     await summarizeAndEmbed(memoryId, transcript);
+
+    // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
+    // text path).
+    await extractEntitiesAndTags(memoryId, transcript);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),

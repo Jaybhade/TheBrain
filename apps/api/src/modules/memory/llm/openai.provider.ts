@@ -1,6 +1,6 @@
-import type { ConversationTurn } from '@thebrain/types';
+import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
-import type { LlmProvider } from './provider.js';
+import { EXTRACT_SYSTEM_PROMPT, parseExtractResponse, type LlmProvider } from './provider.js';
 
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 
@@ -171,5 +171,45 @@ export class OpenAiLlmProvider implements LlmProvider {
     };
     const summary = (json.choices?.[0]?.message?.content ?? '').trim();
     return summary || trimmed;
+  }
+
+  /**
+   * Encoder extraction stage (#98). Pulls structured `entities[]` + `tags[]`
+   * from `text` via the chat model with `response_format: json_object`. The
+   * prompt forbids invention and fixes the role set + JSON shape;
+   * {@link parseExtractResponse} defensively parses the reply (dropping
+   * untyped/unknown-role entities) so a malformed response degrades to empty
+   * arrays rather than throwing. Returns empty on empty input.
+   */
+  async extract(text: string): Promise<{ entities: Entity[]; tags: string[] }> {
+    const trimmed = text.trim();
+    if (!trimmed) return { entities: [], tags: [] };
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: EXTRACT_SYSTEM_PROMPT },
+          { role: 'user', content: trimmed },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI extract failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const out = (json.choices?.[0]?.message?.content ?? '').trim();
+    return parseExtractResponse(out);
   }
 }

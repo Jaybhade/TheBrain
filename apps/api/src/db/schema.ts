@@ -11,7 +11,7 @@ import {
   uuid,
   vector,
 } from 'drizzle-orm/pg-core';
-import type { MemoryLink, MemoryTypeAttrs, Provenance } from '@thebrain/types';
+import type { Entity, MemoryLink, MemoryTypeAttrs, Provenance } from '@thebrain/types';
 
 /**
  * Drizzle schema — the single Postgres store behind the API.
@@ -61,7 +61,11 @@ export const memories = pgTable(
     // Trustworthiness in [0, 1].
     confidence: real('confidence').notNull().default(0.7),
     accessCount: integer('access_count').notNull().default(0),
-    entities: jsonb('entities').$type<string[]>().notNull().default([]),
+    // Structured entities extracted by the encoder (#98): graph-node candidates
+    // `{ key, text, role, resolved }` for the associative-graph doorway (#79).
+    // jsonb (unchanged at the SQL level) — this is a TYPE-ONLY change from the
+    // former `string[]`, so the migration generator emits nothing.
+    entities: jsonb('entities').$type<Entity[]>().notNull().default([]),
     tags: jsonb('tags').$type<string[]>().notNull().default([]),
     links: jsonb('links').$type<MemoryLink[]>().notNull().default([]),
     // Reserved object-storage key for the verbatim audio/original. UNUSED while
