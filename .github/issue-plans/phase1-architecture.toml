@@ -983,6 +983,83 @@ body = """
 - [ ] Hermetic — runs via the fake provider, no network.
 """
 
+# ═══════════════════════ PRIVACY FOUNDATIONS IMPLEMENTATION (#76) ════════════
+# Filed by the fix-issue design pass on arch-privacy-foundations (#76), per
+# ADR-0003 (architecture/decisions/0003-privacy-foundations.md). These are trust
+# invariants that should hold from the first real user — so they are gated ONLY
+# on the design issue (arch-privacy-foundations), NOT on the Phase 0 exit-gate.
+
+[[issues]]
+key = "privacy-isolation-invariant"
+title = "feat(platform): enforce the user-isolation invariant (type + regression test)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["arch-privacy-foundations"]
+body = """
+**Goal:** make `user_id` a mandatory predicate on every repository read, enforced
+structurally (not by convention) so a new method cannot silently leak across
+users. Per ADR-0003.
+
+## How to do it
+- Audit every method in `memory.repository.ts` (and any other store) so a read
+  requires a `userId` argument by type — omitting it is a compile error.
+- Add a regression test that another user's row is never returned by any read.
+
+## Acceptance criteria
+- [ ] A cross-user read cannot be expressed (type-level) and is never returned
+      (runtime test over a 2-user fixture).
+- [ ] **Hermetic test** — no network; uses the test DB / fakes.
+"""
+
+[[issues]]
+key = "privacy-soft-delete"
+title = "feat(platform): soft-delete — tombstone + tombstone-aware recall + audited purge job"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-privacy-foundations"]
+body = """
+**Goal:** make delete reversible and audited (§11/§12 "never hard-delete"). Per
+ADR-0003.
+
+## How to do it
+- A user delete sets `status='tombstoned'` (+ `deleted_at`); the source row is retained.
+- Recall + list filter tombstones out.
+- A **separate audited purge job** (pg-boss) is the only path that may hard-delete,
+  after a retention window — never from the request path.
+
+## Acceptance criteria
+- [ ] Deleting a memory hides it from recall/list but the row is retained.
+- [ ] The request path never issues a hard `DELETE` on the source.
+- [ ] The purge job removes only past-retention tombstones (audited).
+- [ ] **Hermetic test** for tombstone-aware recall + purge selection.
+"""
+
+[[issues]]
+key = "privacy-isprivate-hardening"
+title = "feat(platform): isPrivate hardening — close the embedding privacy-fence gap (regression test)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["arch-privacy-foundations"]
+body = """
+**Goal:** prove a private memory's text never reaches a third-party provider —
+**LLM (already enforced) AND embedding (the current gap)**. Per ADR-0003: private
+memories are excluded from third-party embedding entirely (not embedded until a
+local embedder exists); they stay recallable via in-Postgres FTS/keyword (#79).
+
+## How to do it
+- Audit every third-party call site (`encode-queue.ts` embedding, recall LLM) so a
+  private memory is excluded; the encode path skips third-party embedding for
+  private rows.
+- Add a regression test that **fails if any LLM/embedding call can receive a
+  private memory**.
+
+## Acceptance criteria
+- [ ] A private memory is never sent to a third-party LLM or embedding API.
+- [ ] **A regression test fails if any third-party call can receive a private
+      memory** (#76 AC).
+- [ ] Private memories remain findable via the keyword/FTS doorway.
+"""
+
 # ═══════════════════ NOTIFICATION POLICY IMPLEMENTATION (#77) ═══════════════
 # Filed by the fix-issue design pass on arch-notification-policy (#77), per
 # ADR-0004 (architecture/decisions/0004-notification-policy.md). All gated on the
