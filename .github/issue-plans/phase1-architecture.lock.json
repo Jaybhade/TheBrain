@@ -103,5 +103,65 @@
     "number": 108,
     "url": "https://github.com/Jaybhade/TheBrain/issues/108",
     "title": "feat(platform): wire encoder\u2192fast, recall\u2192strong + assert ingest is fast-only"
+  },
+  "notif-delivery-pipe": {
+    "number": 123,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/123",
+    "title": "feat(notifications): unified delivery pipeline + idempotent delivery key"
+  },
+  "notif-triage-scorer": {
+    "number": 124,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/124",
+    "title": "feat(notifications): triage scorer + class thresholds (INTERRUPT/TIMELY/DIGEST/SILENT)"
+  },
+  "notif-quiet-hours": {
+    "number": 125,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/125",
+    "title": "feat(notifications): quiet hours / circadian hold (default 22:00\u201308:00 local)"
+  },
+  "notif-token-bucket": {
+    "number": 126,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/126",
+    "title": "feat(notifications): token-bucket backpressure (refill ~4/hr, cap 6, INTERRUPT exempt)"
+  },
+  "notif-digest-coalescing": {
+    "number": 127,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/127",
+    "title": "feat(notifications): digest coalescing into one morning-slot (08:30 local) ping"
+  },
+  "notif-deadline-decay": {
+    "number": 128,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/128",
+    "title": "feat(notifications): deadline-decay urgency ramp ([7d,1d,3h,30m]) + completed cancel"
+  },
+  "notif-feedback-loop": {
+    "number": 129,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/129",
+    "title": "feat(notifications): feedback loop \u2014 outcome \u2192 salience delta + 3-dismissal mute"
+  },
+  "heat-per-type-halflife": {
+    "number": 130,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/130",
+    "title": "feat(memory): per-type half-life heat function (replace global 7-day stub)"
+  },
+  "heat-recompute-on-access": {
+    "number": 131,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/131",
+    "title": "feat(memory): recompute heat on access \u2014 instant re-warm to HOT"
+  },
+  "heat-recompute-job": {
+    "number": 132,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/132",
+    "title": "feat(memory): scheduled per-user heat recompute + re-tier job (pg-boss)"
+  },
+  "heat-hysteresis-dwell": {
+    "number": 133,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/133",
+    "title": "feat(memory): hysteresis dead-band + per-tier dwell (anti-thrash)"
+  },
+  "heat-forgetting-gc": {
+    "number": 134,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/134",
+    "title": "feat(memory): forgetting GC \u2014 TTL-accelerated decay, never deletes source"
   }
 }
