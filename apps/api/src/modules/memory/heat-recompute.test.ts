@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { tierForHeat } from '@thebrain/core';
 import {
+  dwellElapsed,
   floorTier,
   isStaleCandidate,
+  minDwellMs,
   recomputeInterval,
 } from './heat-recompute-queue.js';
 
@@ -91,5 +93,56 @@ describe('isStaleCandidate — the candidate predicate (AC2)', () => {
     expect(
       isStaleCandidate({ tier: 'cool', heatAt: now, lastAccessedAt: now }, now),
     ).toBe(false);
+  });
+});
+
+describe('minDwellMs — per-tier dwell (§06.5, #133)', () => {
+  const H = 60 * 60 * 1000;
+
+  it('HOT 1h / WARM 6h / COOL 24h', () => {
+    expect(minDwellMs('hot')).toBe(1 * H);
+    expect(minDwellMs('warm')).toBe(6 * H);
+    expect(minDwellMs('cool')).toBe(24 * H);
+  });
+
+  it('cold/frozen reuse COOL (they do not occur this phase)', () => {
+    expect(minDwellMs('cold')).toBe(minDwellMs('cool'));
+    expect(minDwellMs('frozen')).toBe(minDwellMs('cool'));
+  });
+
+  it('hotter tiers dwell shorter (hot < warm < cool)', () => {
+    expect(minDwellMs('hot')).toBeLessThan(minDwellMs('warm'));
+    expect(minDwellMs('warm')).toBeLessThan(minDwellMs('cool'));
+  });
+});
+
+describe('dwellElapsed — the automatic-move gate (§06.5, #133, AC2)', () => {
+  const now = new Date('2026-07-01T12:00:00.000Z');
+  const H = 60 * 60 * 1000;
+
+  it('a never-moved row (tier_changed_at null) is not pinned', () => {
+    expect(dwellElapsed('warm', null, now)).toBe(true);
+  });
+
+  it('a WARM row moved 30min ago is STILL pinned (30min < 6h dwell)', () => {
+    const movedAt = new Date(now.getTime() - 30 * 60 * 1000);
+    expect(dwellElapsed('warm', movedAt, now)).toBe(false);
+  });
+
+  it('a WARM row moved 6h+ ago is free to move', () => {
+    const movedAt = new Date(now.getTime() - (6 * H + 1000));
+    expect(dwellElapsed('warm', movedAt, now)).toBe(true);
+  });
+
+  it('exactly at the dwell boundary the move is allowed (<= now)', () => {
+    const movedAt = new Date(now.getTime() - 6 * H); // WARM dwell = 6h
+    expect(dwellElapsed('warm', movedAt, now)).toBe(true);
+  });
+
+  it('a HOT row moved 30min ago is free (HOT dwell is only 1h — 30min<1h ⇒ pinned)', () => {
+    const pinned = new Date(now.getTime() - 30 * 60 * 1000);
+    expect(dwellElapsed('hot', pinned, now)).toBe(false);
+    const free = new Date(now.getTime() - (1 * H + 1000));
+    expect(dwellElapsed('hot', free, now)).toBe(true);
   });
 });

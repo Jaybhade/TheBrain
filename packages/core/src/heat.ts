@@ -63,6 +63,56 @@ export function tierForHeat(heat: number): Tier {
 }
 
 /**
+ * Hysteresis dead-band width (§06.5, ADR-0003): the total gap between a boundary's
+ * promote and demote thresholds. Split symmetrically around each `TIER_THRESHOLDS`
+ * boundary `T` — promote at `T + TIER_DEAD_BAND/2`, demote at `T − TIER_DEAD_BAND/2`
+ * — so heat jittering within ±0.01 of a boundary never migrates.
+ */
+export const TIER_DEAD_BAND = 0.02;
+
+/**
+ * Anti-thrash tier bucketer (§06.5, ADR-0003): pick a tier for `heat` given the
+ * object's `currentTier`, applying a {@link TIER_DEAD_BAND} of hysteresis so an
+ * object only MOVES when heat clears the band in the direction of the move —
+ * otherwise it STAYS put. This damps the flapping that raw {@link tierForHeat}
+ * would produce for heat sitting right on a boundary.
+ *
+ * The split is symmetric around each boundary `T` (half the band each side):
+ *   - PROMOTE (enter a hotter tier than `currentTier`): require
+ *     `heat ≥ T + TIER_DEAD_BAND/2`, where `T` is the hotter tier's threshold.
+ *   - DEMOTE (leave `currentTier` for a colder tier): require
+ *     `heat < currentTierThreshold − TIER_DEAD_BAND/2`.
+ *   - Otherwise return `currentTier` (stay). Net effect: heat jittering within
+ *     ±(TIER_DEAD_BAND/2) of a boundary keeps `currentTier` (no migrate).
+ *
+ * Only damps AUTOMATIC drift — the on-access re-warm (#131) forces HOT directly
+ * and never calls this. This is a PURE function of (heat, currentTier); it does
+ * NOT apply the Phase-1 below-COOL floor (the caller composes that — see the
+ * recompute job's `floorTier`), keeping the two concerns separately testable.
+ */
+export function bucketWithHysteresis(heat: number, currentTier: Tier): Tier {
+  const half = TIER_DEAD_BAND / 2;
+  const naive = tierForHeat(heat);
+  const naiveRank = TIERS.indexOf(naive);
+  const currentRank = TIERS.indexOf(currentTier);
+
+  if (naiveRank < currentRank) {
+    // The raw bucket is HOTTER than the current tier ⇒ a candidate PROMOTION.
+    // Only promote if heat clears the hotter tier's promote threshold (T + half);
+    // otherwise the move is inside the dead-band, so stay put.
+    return heat >= TIER_THRESHOLDS[naive] + half ? naive : currentTier;
+  }
+  if (naiveRank > currentRank) {
+    // The raw bucket is COLDER than the current tier ⇒ a candidate DEMOTION. Only
+    // demote if heat has dropped below the current tier's demote threshold
+    // (its own lower bound − half); otherwise stay put within the dead-band.
+    return heat < TIER_THRESHOLDS[currentTier] - half ? naive : currentTier;
+  }
+  // Raw bucket already equals the current tier — no move.
+  return currentTier;
+}
+
+/**
  * Hybrid retrieval score:
  *   score = α·vector_sim + β·bm25 + γ·graph_prox + δ·heat
  * All component scores are expected in [0, 1].

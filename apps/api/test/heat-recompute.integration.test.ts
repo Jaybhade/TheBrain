@@ -46,12 +46,14 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
   let users: (typeof import('../src/db/schema.js'))['users'];
   let runHeatRecompute: (typeof import('../src/modules/memory/heat-recompute-queue.js'))['runHeatRecompute'];
   let selectStaleCandidates: (typeof import('../src/modules/memory/heat-recompute-queue.js'))['selectStaleCandidates'];
+  let memoryRepository: (typeof import('../src/modules/memory/memory.repository.js'))['memoryRepository'];
   let eq: (typeof import('drizzle-orm'))['eq'];
 
   beforeEach(async () => {
     const clientMod = await import('../src/db/client.js');
     const schemaMod = await import('../src/db/schema.js');
     const jobMod = await import('../src/modules/memory/heat-recompute-queue.js');
+    const repoMod = await import('../src/modules/memory/memory.repository.js');
     const drizzleMod = await import('drizzle-orm');
     sql = clientMod.sql;
     db = clientMod.db;
@@ -59,6 +61,7 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
     users = schemaMod.users;
     runHeatRecompute = jobMod.runHeatRecompute;
     selectStaleCandidates = jobMod.selectStaleCandidates;
+    memoryRepository = repoMod.memoryRepository;
     eq = drizzleMod.eq;
     await sql`TRUNCATE TABLE refresh_tokens, notifications, device_tokens, memories, users RESTART IDENTITY CASCADE`;
   });
@@ -290,5 +293,132 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
     const rowA = await readRow(aId);
     const rowB = await readRow(bId);
     expect(rowA.heat).not.toBeCloseTo(rowB.heat, 5);
+  });
+
+  // ── #133: hysteresis dead-band + per-tier dwell (anti-thrash, §06.5) ──────────
+
+  it('#133 dwell: a demote-worthy WARM row moved 30min ago is SUPPRESSED (30min < 6h dwell)', async () => {
+    const userId = await seedUser();
+    const now = new Date('2026-07-01T12:00:00.000Z');
+
+    // Episodic, last accessed 30d ago, access 3 → recomputed heat ≈ 0.16 (COOL band,
+    // and below the 0.29 WARM demote threshold), so the bucketer proposes a demote.
+    // But it moved to WARM only 30min ago; WARM dwell is 6h → the move is gated.
+    const lastAccessedAt = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const id = await seedMemory(userId, {
+      type: 'episodic',
+      tier: 'warm',
+      heat: 0.45,
+      salience: 0.6,
+      accessCount: 3,
+      lastAccessedAt,
+      heatAt: new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000), // stale → a candidate
+    });
+    // Pin: last automatic move was 30min ago.
+    const pinnedAt = new Date(now.getTime() - 30 * 60 * 1000);
+    await db.update(memories).set({ tierChangedAt: pinnedAt }).where(eq(memories.id, id));
+
+    const summary = await runHeatRecompute({ now });
+    // Heat was still recomputed (the gate suppresses the MOVE, not the recompute)…
+    expect(summary.recomputedCount).toBe(1);
+    // …but no re-tier happened — the demote is pinned.
+    expect(summary.reTieredCount).toBe(0);
+
+    const row = await readRow(id);
+    expect(row.tier).toBe('warm'); // SUPPRESSED — still WARM
+    expect(row.heat).toBeLessThan(0.3); // heat DID decay (COOL band)
+    expect(row.heatAt?.toISOString()).toBe(now.toISOString()); // heat_at advanced
+    expect(row.tierChangedAt?.toISOString()).toBe(pinnedAt.toISOString()); // pin unchanged
+
+    // Advance past BOTH the 6h WARM dwell AND the 24h WARM recompute interval (so
+    // the row is stale again and gets re-evaluated) → the next run may demote.
+    const later = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+    expect(later.getTime() - pinnedAt.getTime()).toBeGreaterThan(6 * 60 * 60 * 1000);
+    const summary2 = await runHeatRecompute({ now: later });
+    expect(summary2.reTieredCount).toBe(1);
+    const row2 = await readRow(id);
+    expect(row2.tier).toBe('cool'); // dwell elapsed → demoted one band
+    expect(row2.tierChangedAt?.toISOString()).toBe(later.toISOString());
+  });
+
+  it('#133 jitter: heat inside the 0.02 dead-band across two runs never changes tier', async () => {
+    const userId = await seedUser();
+
+    // Craft signals whose recomputed heat sits just under the HOT boundary (0.60)
+    // but inside the dead-band (≥ 0.59 = 0.60 − 0.01): a HOT object here must NOT
+    // demote (needs heat < 0.59), and a WARM object here must NOT promote (needs
+    // heat ≥ 0.61). We drive a HOT row and assert it stays HOT across two cycles.
+    // access 1 → freqNorm = ln2; salience 1, fresh access → heat = rec·1·1; pick
+    // Δt so rec lands ~0.595. Simpler & robust: seed heat directly and let the
+    // recompute land it in-band by using a tiny Δt on a durable type.
+    const now1 = new Date('2026-07-01T12:00:00.000Z');
+    // semantic (365d hl), salience 1, accessCount 1 → freqNorm=ln2 ⇒ freq=1; fresh
+    // (Δt≈0) ⇒ rec≈1 ⇒ heat≈1. To land in-band we age it so rec≈0.595.
+    // rec = exp(-ln2/(365·2) · Δd) = 0.595 → Δd = -ln(0.595)·730/ln2 ≈ 546 days.
+    const deltaDays = (-Math.log(0.595) * (365 * 2)) / Math.LN2;
+    const lastAccessedAt = new Date(now1.getTime() - deltaDays * 24 * 60 * 60 * 1000);
+    const id = await seedMemory(userId, {
+      type: 'semantic',
+      tier: 'hot',
+      heat: 0.62,
+      salience: 1,
+      accessCount: 1,
+      lastAccessedAt,
+      heatAt: new Date(now1.getTime() - 40 * 24 * 60 * 60 * 1000),
+    });
+    // Never moved recently — so the ONLY thing keeping it HOT is the dead-band.
+    await db
+      .update(memories)
+      .set({ tierChangedAt: new Date(now1.getTime() - 10 * 24 * 60 * 60 * 1000) })
+      .where(eq(memories.id, id));
+
+    // Sanity: the recomputed heat really is inside the [0.59, 0.61) dead-band.
+    const heat1 = computeHeat(
+      { type: 'semantic', lastAccessedMsAgo: deltaDays * 24 * 60 * 60 * 1000, accessCount: 1, salience: 1 },
+      Math.LN2,
+    );
+    expect(heat1).toBeGreaterThanOrEqual(0.59);
+    expect(heat1).toBeLessThan(0.61);
+
+    const s1 = await runHeatRecompute({ now: now1 });
+    expect(s1.reTieredCount).toBe(0);
+    expect((await readRow(id)).tier).toBe('hot'); // in-band → no migrate
+
+    // Second run a day later (dwell long elapsed): heat still in-band → still HOT.
+    const now2 = new Date(now1.getTime() + 24 * 60 * 60 * 1000);
+    const s2 = await runHeatRecompute({ now: now2 });
+    expect(s2.reTieredCount).toBe(0);
+    expect((await readRow(id)).tier).toBe('hot'); // still no thrash
+  });
+
+  it('#133 recall bypass: a recall snaps a within-dwell / just-demoted row to HOT instantly', async () => {
+    const userId = await seedUser();
+    const now = new Date('2026-07-01T12:00:00.000Z');
+
+    // A COOL row that just moved (within its 24h dwell) and whose heat is cold —
+    // the automatic gate would NEVER promote it now. A recall must ignore both the
+    // dwell AND the band and force it straight to HOT (#131, §06.3).
+    const id = await seedMemory(userId, {
+      type: 'episodic',
+      tier: 'cool',
+      heat: 0.15,
+      salience: 0.6,
+      accessCount: 1,
+      lastAccessedAt: new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000),
+      heatAt: new Date(now.getTime() - 60 * 1000),
+    });
+    await db
+      .update(memories)
+      .set({ tierChangedAt: new Date(now.getTime() - 30 * 60 * 1000) }) // pinned 30min ago
+      .where(eq(memories.id, id));
+
+    // recordAccess is #131's on-access re-warm — forced HOT regardless of heat/dwell.
+    const rewarmed = await memoryRepository.recordAccess(userId, id, 0.15);
+    expect(rewarmed).not.toBeNull();
+    expect(rewarmed!.tier).toBe('hot'); // recall ALWAYS wins — instant promote
+
+    const row = await readRow(id);
+    expect(row.tier).toBe('hot'); // persisted HOT despite being within its COOL dwell
+    expect(row.accessCount).toBe(2); // bumped by the re-warm
   });
 });
