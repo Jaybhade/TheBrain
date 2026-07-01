@@ -78,6 +78,13 @@ export default async function setup(): Promise<void | (() => Promise<void>)> {
   const { startRemindersWorker } = await import('../src/modules/notifications/reminders-queue.js');
   await startRemindersWorker();
 
+  // Digest-flush worker (#118): runs here against the TEST DB so the integration
+  // suite's burst of diverted items drains + coalesces into one morning ping.
+  const { startDigestWorker } = await import(
+    '../src/modules/notifications/digest-flush-queue.js'
+  );
+  await startDigestWorker();
+
   // Vitest teardown: stop pg-boss so no open handles outlive the run.
   return async () => {
     await stopEncodeQueue();

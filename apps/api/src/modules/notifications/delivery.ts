@@ -1,5 +1,6 @@
 import type { NotificationClass, NotificationTrigger } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
+import { armDigestFlush } from './digest-flush-queue.js';
 import { enqueueDigest, type DigestJob } from './digest-queue.js';
 import { notificationsRepository } from './notifications.repository.js';
 import { getPushSender } from './push/index.js';
@@ -110,6 +111,13 @@ export interface DeliverDeps {
    * assert the divert without real pg-boss.
    */
   enqueueDigest?: (job: DigestJob) => void;
+  /**
+   * Arm the per-user morning-slot digest flush (#118). Called on a divert so a
+   * flush at the next 08:30 local is always pending for a user with overflow.
+   * Defaults to the pg-boss `digest-flush` queue (see `digest-flush-queue.ts`);
+   * the singleton key makes repeated arms in one local morning collapse to one.
+   */
+  armDigestFlush?: (userId: string, tz: string, now: Date) => void;
 }
 
 /**
@@ -142,6 +150,7 @@ export async function deliverNotification(
   const tryConsumeToken =
     deps.tryConsumeToken ?? ((id: string, at: Date) => defaultTokenBucket.tryConsume(id, at));
   const enqueueDigestJob = deps.enqueueDigest ?? enqueueDigest;
+  const armFlush = deps.armDigestFlush ?? armDigestFlush;
 
   // Non-INTERRUPT gates (#116 quiet hours, then #117 token bucket). INTERRUPT is
   // EXEMPT from BOTH — it falls straight through to claim + push below.
@@ -213,6 +222,9 @@ export async function deliverNotification(
         body: input.body,
         memoryId: input.memoryId,
       });
+      // Ensure a morning-slot flush is armed to DRAIN this item (#118). Keyed
+      // per user+local-day, so repeated diverts collapse onto one 08:30 flush.
+      armFlush(input.userId, tz, now);
       logger.info(
         { deliveryKey: input.deliveryKey, notificationId: claimed.id },
         'notification diverted to digest (token bucket empty)',

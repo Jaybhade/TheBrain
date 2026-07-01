@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_QUIET_WINDOW,
   isQuietHours,
+  localDate,
+  nextMorningSlot,
   nextWindowEnd,
 } from '../src/modules/notifications/quiet-hours.js';
 
@@ -73,5 +75,59 @@ describe('nextWindowEnd — next local 08:00 as a UTC instant (#116)', () => {
     // 03:00 local Kolkata = 21:30Z prev day. Next 08:00 local = 02:30Z same local day.
     const end = nextWindowEnd(new Date('2026-06-30T21:30:00Z'), 'Asia/Kolkata');
     expect(end.toISOString()).toBe('2026-07-01T02:30:00.000Z');
+  });
+});
+
+/**
+ * Morning digest slot (#118, ADR-0004) — next 08:30 local as a UTC instant.
+ * Hermetic fixed clock + tz, same technique as `nextWindowEnd` but to the minute.
+ */
+describe('nextMorningSlot — next local 08:30 as a UTC instant (#118)', () => {
+  it('same local day when it is still before 08:30 (07:00 local, UTC)', () => {
+    expect(nextMorningSlot(new Date('2026-07-01T07:00:00Z'), 'UTC').toISOString()).toBe(
+      '2026-07-01T08:30:00.000Z',
+    );
+  });
+
+  it('same local day when between 08:00 and 08:30 (08:15 local, UTC)', () => {
+    // 08:15 is past the quiet-window end (08:00) but still before the 08:30 slot.
+    expect(nextMorningSlot(new Date('2026-07-01T08:15:00Z'), 'UTC').toISOString()).toBe(
+      '2026-07-01T08:30:00.000Z',
+    );
+  });
+
+  it('next local day once at/after 08:30 (08:30 local rolls over, UTC)', () => {
+    expect(nextMorningSlot(new Date('2026-07-01T08:30:00Z'), 'UTC').toISOString()).toBe(
+      '2026-07-02T08:30:00.000Z',
+    );
+  });
+
+  it('next local day when well past the slot (12:00 local, UTC)', () => {
+    expect(nextMorningSlot(new Date('2026-07-01T12:00:00Z'), 'UTC').toISOString()).toBe(
+      '2026-07-02T08:30:00.000Z',
+    );
+  });
+
+  it('resolves 08:30-local to the correct UTC instant for America/New_York (UTC-4 in July)', () => {
+    // 02:00 local NY = 06:00Z. Next 08:30 local NY = 12:30Z the SAME local day.
+    const slot = nextMorningSlot(new Date('2026-07-01T06:00:00Z'), 'America/New_York');
+    expect(slot.toISOString()).toBe('2026-07-01T12:30:00.000Z');
+  });
+
+  it('resolves 08:30-local to the correct UTC instant for Asia/Kolkata (UTC+5:30)', () => {
+    // 23:00 local Kolkata = 17:30Z on 07-01. Next 08:30 local = 03:00Z on 07-02.
+    const slot = nextMorningSlot(new Date('2026-07-01T17:30:00Z'), 'Asia/Kolkata');
+    expect(slot.toISOString()).toBe('2026-07-02T03:00:00.000Z');
+  });
+});
+
+describe('localDate — user-local calendar day for the digest key (#118)', () => {
+  it('reads the local calendar day per tz', () => {
+    // 23:00Z on 07-01 is still 07-01 in UTC…
+    expect(localDate(new Date('2026-07-01T23:00:00Z'), 'UTC')).toBe('2026-07-01');
+    // …but already 07-02 in Kolkata (UTC+5:30 → 04:30 local next day).
+    expect(localDate(new Date('2026-07-01T23:00:00Z'), 'Asia/Kolkata')).toBe('2026-07-02');
+    // NY (UTC-4) is still 19:00 on 07-01.
+    expect(localDate(new Date('2026-07-01T23:00:00Z'), 'America/New_York')).toBe('2026-07-01');
   });
 });

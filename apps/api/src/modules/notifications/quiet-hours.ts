@@ -119,6 +119,59 @@ export function nextWindowEnd(now: Date, tz: string, endHour = 8): Date {
 }
 
 /**
+ * The next absolute instant at which local time in `tz` reaches
+ * `hour:minute:00` — the morning DIGEST slot (default 08:30 local, ADR-0004) at
+ * which coalesced overflow (#117 → #118) is delivered as one ping.
+ *
+ * Sibling of {@link nextWindowEnd}, generalised to a minute (08:00 → 08:30) and
+ * decided by the local minute-of-day, not just the hour:
+ *   - local 07:00 → the slot is 08:30 the SAME local day.
+ *   - local 08:15 → still before 08:30, so SAME local day.
+ *   - local 08:30 → already at/after the slot, so the NEXT local day.
+ *   - local 12:00 → past the slot, so the NEXT local day.
+ *
+ * Same tz technique as `nextWindowEnd`: build the target from the tz's LOCAL
+ * calendar day, then convert that local wall-clock time back to a UTC instant
+ * using the tz offset AT `now`. That offset can differ from the offset at the
+ * target instant across a DST boundary; we accept up to ±1h skew at the DST
+ * transition as an approximation for this phase (same as `nextWindowEnd`).
+ */
+export function nextMorningSlot(now: Date, tz: string, hour = 8, minute = 30): Date {
+  const { year, month, day, hour: nowHour, minute: nowMinute } = localParts(now, tz);
+  const offsetMinutes = tzOffsetMinutes(now, tz);
+
+  // Compare minute-of-day so 08:15 stays same-day but 08:30 rolls over.
+  const slotMinuteOfDay = hour * 60 + minute;
+  const nowMinuteOfDay = nowHour * 60 + nowMinute;
+
+  let targetDay = day;
+  let targetMonth = month;
+  let targetYear = year;
+  if (nowMinuteOfDay >= slotMinuteOfDay) {
+    // Advance one local calendar day; Date's UTC arithmetic handles month/year
+    // rollover — used here purely as a calendar calculator (as in nextWindowEnd).
+    const rolled = new Date(Date.UTC(year, month - 1, day + 1));
+    targetYear = rolled.getUTCFullYear();
+    targetMonth = rolled.getUTCMonth() + 1;
+    targetDay = rolled.getUTCDate();
+  }
+
+  const asUtc = Date.UTC(targetYear, targetMonth - 1, targetDay, hour, minute, 0);
+  return new Date(asUtc - offsetMinutes * 60_000);
+}
+
+/**
+ * The user's LOCAL calendar date (`YYYY-MM-DD`) at `now` in `tz`. Used to key the
+ * idempotent digest delivery (`digest:{userId}:{localDate}`, #114) and the
+ * per-user flush job so a re-fired flush for the same morning never double-sends.
+ */
+export function localDate(now: Date, tz: string): string {
+  const { year, month, day } = localParts(now, tz);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/**
  * The timezone offset for `tz` at `now`, in minutes to ADD to UTC to reach local
  * (e.g. America/New_York in July → -240). Derived by diffing the local
  * wall-clock read of `now` against `now` itself.
