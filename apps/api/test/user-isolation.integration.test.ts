@@ -106,6 +106,8 @@ describe.skipIf(!dbReachable)('user-isolation invariant — repository reads (#1
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,
+      heatAt: null,
+      tierChangedAt: null,
     };
     return memoryRepository.insert(memory, randomUUID());
   }

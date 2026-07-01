@@ -78,6 +78,13 @@
       "when": 1782865031292,
       "tag": "0010_purple_komodo",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1782870564485,
+      "tag": "0011_elite_micromax",
+      "breakpoints": true
     }
   ]
 }

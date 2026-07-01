@@ -94,6 +94,8 @@ describe.skipIf(!dbReachable)('encoder attention gate (#101)', () => {
       createdAt: iso,
       updatedAt: iso,
       lastAccessedAt: null,
+      heatAt: null,
+      tierChangedAt: null,
     });
     return id;
   }

@@ -111,6 +111,13 @@ export const memories = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }),
+    // Heat-engine metadata (#131, ADR-0003 §06.3 / open-question 3). Both drive
+    // the scheduled recompute loop (#167) and are stamped on the cheap on-access
+    // re-warm. Nullable so existing rows migrate cleanly (no batch heat migration).
+    // `heat_at`: when `heat` was last (re)computed — the job's staleness predicate.
+    heatAt: timestamp('heat_at', { withTimezone: true }),
+    // `tier_changed_at`: when `tier` last moved — the job's dwell check (§06.5).
+    tierChangedAt: timestamp('tier_changed_at', { withTimezone: true }),
   },
   (table) => [
     // Capture idempotency: a (user, key) pair maps to exactly one memory, so

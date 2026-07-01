@@ -95,6 +95,8 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,
+      heatAt: null,
+      tierChangedAt: null,
     });
     return id;
   }

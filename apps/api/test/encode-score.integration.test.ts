@@ -90,6 +90,8 @@ describe.skipIf(!dbReachable)('encoder scoring stage (#99)', () => {
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,
+      heatAt: null,
+      tierChangedAt: null,
     });
     return id;
   }
