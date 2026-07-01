@@ -64,6 +64,21 @@ const envSchema = z.object({
   // is exercised directly via `runPurge({ now, retentionDays })`.
   PURGE_SCHEDULE_CRON: z.string().default('0 3 * * *'),
 
+  // Scheduled heat recompute + re-tier job (#132, ADR-0003 §06.4). Per-tier
+  // staleness budgets: how stale each tier's `heat` may get before the job
+  // recomputes it (hot reconciled often, cold/frozen rarely). A row is a
+  // candidate when `heat_at` is older than its tier's budget. Defaults follow
+  // the §06.4 cadence intent; the recompute logic is exercised directly via
+  // `runHeatRecompute({ now })` with a fixed clock, and tests set these LOW so a
+  // seeded old timestamp is stale under the injected `now`.
+  HEAT_RECOMPUTE_HOT_HOURS: z.coerce.number().positive().default(6),
+  HEAT_RECOMPUTE_WARM_HOURS: z.coerce.number().positive().default(24),
+  HEAT_RECOMPUTE_COOL_DAYS: z.coerce.number().positive().default(7),
+  HEAT_RECOMPUTE_COLD_DAYS: z.coerce.number().positive().default(30),
+  // The recompute job's cron cadence (pg-boss schedule). Default: hourly. Like
+  // PURGE, disabled in tests (the selection/recompute is exercised directly).
+  HEAT_RECOMPUTE_SCHEDULE_CRON: z.string().default('0 * * * *'),
+
   // Push delivery (#9, Expo Push). Optional: with no key set, delivery falls
   // back to a deterministic FakePushSender that records sends in-process so
   // dev/CI/tests assert delivery without network. Set EXPO_ACCESS_TOKEN to

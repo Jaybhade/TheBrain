@@ -47,6 +47,17 @@ export const users = pgTable('users', {
   // (#116, ADR-0004). Non-INTERRUPT notifications are held during the user's
   // local 22:00–08:00 window. Defaults to 'UTC' so existing rows have a sane tz.
   tz: text('tz').notNull().default('UTC'),
+  // Cached per-user frequency normaliser for the heat f₂ term (#132, ADR-0003
+  // open-question 2): `freq = log(1 + access_count) / user_freq_norm`, where
+  // `user_freq_norm = log(1 + max_access_count)` for that user. A per-user
+  // denominator keeps a power user's high counts from pushing everyone's heat
+  // out of band. It is a CACHE refreshed as a cheap aggregate inside the
+  // scheduled recompute job (heat-recompute-queue.ts) — never per-write. Reads
+  // (that job) clamp a null/too-small value to a floor so it never divides by
+  // zero; a slightly stale denominator only nudges absolute heat and
+  // self-corrects next cycle. Nullable so existing rows migrate cleanly (the
+  // job seeds it on its first sweep).
+  userFreqNorm: real('user_freq_norm'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -141,6 +152,17 @@ export const memories = pgTable(
     // the working set rather than the whole corpus.
     index('ix_mo_user_active_created')
       .on(table.userId, table.createdAt.desc())
+      .where(sql`status = 'active'`),
+    // Candidate index for the scheduled heat-recompute job (#132, ADR-0003
+    // §06.4). The per-user staleness SELECT filters `user_id = $u AND status =
+    // 'active'` then orders by `heat_at` (a null/oldest `heat_at` is the most
+    // stale). Leading with user_id keeps tenancy first (#110); the partial
+    // `status = 'active'` predicate matches the job's active-only scan (#111)
+    // so the index tracks the working set, not the whole corpus — this is what
+    // keeps the candidate SELECT off a full-corpus scan (AC2). `heat_at NULLS
+    // FIRST` (Postgres' ASC default) surfaces never-computed rows first.
+    index('ix_mo_user_heat_at')
+      .on(table.userId, table.heatAt)
       .where(sql`status = 'active'`),
   ],
 );
