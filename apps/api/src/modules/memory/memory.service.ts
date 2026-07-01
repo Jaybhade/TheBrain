@@ -13,7 +13,7 @@ import type {
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
-import { getLlmProvider } from './llm/index.js';
+import { router } from '../../platform/model-router/index.js';
 import { trimConversationHistory } from './conversation.js';
 import { selectCitations } from './recall.js';
 
@@ -337,12 +337,17 @@ export const memoryService = {
     const history = trimConversationHistory(input.conversationHistory);
 
     // Ground the answer in the public (non-private) retrieved memories only.
-    const llm = getLlmProvider();
-    const { answer, usedIds } = await llm.answer(
-      input.query,
-      publicHits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
+    // Recall routes through the STRONG class (ADR-0002 §12): it runs per query,
+    // not per capture, so it earns the capable model — and the router adds
+    // per-user cost/budget (#106/#107) via the threaded `userId`. Same `answer`
+    // seam underneath, so the returned `{ answer, usedIds }` shape is unchanged.
+    const { answer, usedIds } = await router.complete({
+      class: 'strong',
+      query: input.query,
+      contexts: publicHits.map((h) => ({ id: h.memory.id, text: h.memory.text })),
       history,
-    );
+      userId,
+    });
 
     // Cite ONLY the public memories the answer was grounded in. An empty
     // `usedIds` means the LLM grounded its answer in nothing — a "don't know" —
