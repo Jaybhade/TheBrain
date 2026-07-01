@@ -2,6 +2,10 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { startEncodeWorker, stopEncodeQueue } from './modules/memory/encode-queue.js';
+import {
+  startHeatRecomputeWorker,
+  stopHeatRecomputeQueue,
+} from './modules/memory/heat-recompute-queue.js';
 import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
 import { startDigestWorker, startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
@@ -27,6 +31,12 @@ await startDigestWorker();
 // tombstones and logs the count + ids it purged.
 await startPurgeWorker();
 
+// Start the scheduled heat recompute + re-tier worker (#132, ADR-0003 §06.4) —
+// the demotion half of "slow forgetting": recomputes heat for stale objects and
+// re-tiers anything that crossed a band, so untouched memories cool and demote
+// on their own. Scheduled via pg-boss cron (`HEAT_RECOMPUTE_SCHEDULE_CRON`).
+await startHeatRecomputeWorker();
+
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
@@ -41,9 +51,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     logger.info(`${signal} received, shutting down`);
     server.close(() => {
       // Stop both pg-boss instances (drain workers, close pools) before exiting.
-      Promise.allSettled([stopEncodeQueue(), stopPurgeQueue()]).finally(() =>
-        process.exit(0),
-      );
+      Promise.allSettled([
+        stopEncodeQueue(),
+        stopPurgeQueue(),
+        stopHeatRecomputeQueue(),
+      ]).finally(() => process.exit(0));
     });
   });
 }
