@@ -49,6 +49,8 @@ function toMemory(row: MemoryRow): Memory {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     lastAccessedAt: row.lastAccessedAt ? row.lastAccessedAt.toISOString() : null,
+    heatAt: row.heatAt ? row.heatAt.toISOString() : null,
+    tierChangedAt: row.tierChangedAt ? row.tierChangedAt.toISOString() : null,
   };
 }
 
@@ -85,6 +87,8 @@ class MemoryRepository {
         createdAt: new Date(memory.createdAt),
         updatedAt: new Date(memory.updatedAt),
         lastAccessedAt: memory.lastAccessedAt ? new Date(memory.lastAccessedAt) : null,
+        heatAt: memory.heatAt ? new Date(memory.heatAt) : null,
+        tierChangedAt: memory.tierChangedAt ? new Date(memory.tierChangedAt) : null,
       })
       .returning();
     return toMemory(row!);
@@ -564,6 +568,50 @@ class MemoryRepository {
         updatedAt: new Date(),
       })
       .where(eq(memories.id, id));
+  }
+
+  /**
+   * On-access re-warm (#131, ADR-0003 §06.3) — the ONE cheap synchronous thing
+   * the read path does on recall: a single owner-scoped UPDATE on the active row
+   * that stamps `last_accessed_at = now()`, bumps `access_count` by exactly one,
+   * writes the freshly recomputed `heat` + `heat_at = now()`, and promotes the
+   * object straight to HOT (`tier='hot'`, `tier_changed_at=now()`).
+   *
+   * Recall ALWAYS WINS: the tier is forced to `hot`, bypassing the bands and the
+   * dwell damping (§06.5) that gate automatic drift — so a COOL object snaps to
+   * HOT on a single recall regardless of the recomputed heat value. The heavy
+   * physical tier reconciliation is left to the scheduled job (#167). The caller
+   * owns the `computeHeat` import and passes the recomputed `heat` (it needs the
+   * row's `type`/`salience` + the NEW `access_count`), mirroring {@link bumpSalience}.
+   *
+   * Owner-scoped (#110) + active-only (#111): a row owned by someone else, a
+   * missing one, or a tombstone matches nothing and returns `null` (no write, no
+   * re-warm). One UPDATE with `RETURNING` — the re-warmed row is returned with no
+   * re-read race.
+   */
+  async recordAccess(userId: string, id: string, heat: number): Promise<Memory | null> {
+    const now = new Date();
+    const [row] = await db
+      .update(memories)
+      .set({
+        accessCount: sql`${memories.accessCount} + 1`,
+        lastAccessedAt: now,
+        heat,
+        heatAt: now,
+        // Recall always wins — forced to HOT, not bucketed via tierForHeat.
+        tier: 'hot',
+        tierChangedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(memories.id, id),
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+        ),
+      )
+      .returning();
+    return row ? toMemory(row) : null;
   }
 
   /**

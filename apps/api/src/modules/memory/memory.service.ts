@@ -136,6 +136,9 @@ export const memoryService = {
       createdAt: capturedAt,
       updatedAt: now,
       lastAccessedAt: null,
+      // Heat metadata stamped only on the on-access re-warm / scheduled job (#131).
+      heatAt: null,
+      tierChangedAt: null,
     };
 
     try {
@@ -214,6 +217,9 @@ export const memoryService = {
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,
+      // Heat metadata stamped only on the on-access re-warm / scheduled job (#131).
+      heatAt: null,
+      tierChangedAt: null,
     };
 
     try {
@@ -270,9 +276,26 @@ export const memoryService = {
     if (!memory) return null;
     // Tombstone-aware (#111): a soft-deleted memory reads as absent to the
     // owner — the same 404 as a never-existing id (the row is retained for the
-    // audited purge job, but the request path must not surface it).
+    // audited purge job, but the request path must not surface it). A tombstone
+    // is NOT re-warmed — we return before touching the heat metadata below.
     if (memory.status !== 'active') return null;
-    return memory;
+
+    // Recall re-warm (#131, ADR-0003 §06.3): a `getById` IS a recall, so do the
+    // one cheap synchronous thing — recompute heat as if just accessed
+    // (`lastAccessedMsAgo: 0`, `accessCount + 1`) and re-warm straight to HOT.
+    // The recomputed heat feeds the materialized column; the tier is forced to
+    // HOT by `recordAccess` (recall bypasses the bands). We return the re-warmed
+    // row so the caller sees the bump/tier/timestamps in one round-trip; if the
+    // row vanished between read and update (a concurrent tombstone) `recordAccess`
+    // returns null and we fall back to the pre-warm view.
+    const heat = computeHeat({
+      type: memory.type,
+      lastAccessedMsAgo: 0,
+      accessCount: memory.accessCount + 1,
+      salience: memory.salience,
+    });
+    const rewarmed = await memoryRepository.recordAccess(userId, id, heat);
+    return rewarmed ?? memory;
   },
 
   /**

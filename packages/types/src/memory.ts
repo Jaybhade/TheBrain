@@ -278,6 +278,15 @@ export const memorySchema = z.object({
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
   lastAccessedAt: isoDateTime.nullable().default(null),
+
+  /**
+   * Heat-engine metadata (#131, ADR-0003 §06.3). Surfaced like `lastAccessedAt`
+   * — nullable until first stamped. `heatAt` is when `heat` was last (re)computed
+   * (the scheduled job's staleness predicate); `tierChangedAt` is when `tier`
+   * last moved (its dwell check, §06.5). The on-access re-warm stamps both.
+   */
+  heatAt: isoDateTime.nullable().default(null),
+  tierChangedAt: isoDateTime.nullable().default(null),
 });
 export type Memory = z.infer<typeof memorySchema>;
 
