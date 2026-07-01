@@ -52,11 +52,22 @@ describe.skipIf(!dbReachable)('Per-user budget caps — reject over-budget calls
     if (sql) await sql.end({ timeout: 5 }).catch(() => {});
   });
 
-  /** Seed a user with an explicit LOW monthly budget; returns the userId. */
+  /**
+   * Seed a user with an explicit LOW monthly budget; returns the userId.
+   *
+   * `budget_reset_at` is pinned FAR in the future so the monthly-reset branch in
+   * `DbBudgetStore.load` never fires during the test. The column DEFAULTs to
+   * `now()` (the window is "due immediately", resetting on first use to the start
+   * of next month), which entangles these spend-persistence assertions with the
+   * reset-window timing — around a month boundary a load could re-zero `spend_usd`
+   * mid-test and make an over-budget call wrongly succeed (a real intermittent CI
+   * flake). These suites verify enforcement + persistence, not the reset cycle, so
+   * we hold the window open; the reset itself is out of scope here.
+   */
   async function seedUser(monthlyBudgetUsd: number): Promise<string> {
     const [row] = await sql<{ id: string }[]>`
-      INSERT INTO users (email, display_name, password_hash, monthly_budget_usd, spend_usd)
-      VALUES (${`u-${randomUUID()}@test.local`}, 'Budget User', 'x', ${monthlyBudgetUsd}, 0)
+      INSERT INTO users (email, display_name, password_hash, monthly_budget_usd, spend_usd, budget_reset_at)
+      VALUES (${`u-${randomUUID()}@test.local`}, 'Budget User', 'x', ${monthlyBudgetUsd}, 0, ${'2099-01-01T00:00:00Z'}::timestamptz)
       RETURNING id`;
     return row!.id;
   }
