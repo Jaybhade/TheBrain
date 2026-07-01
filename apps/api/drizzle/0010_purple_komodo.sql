@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "tz" text DEFAULT 'UTC' NOT NULL;

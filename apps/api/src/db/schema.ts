@@ -43,6 +43,10 @@ export const users = pgTable('users', {
   // budget_reset_at`, `spend_usd` resets to 0 and the anchor advances one month.
   // Defaults to now() at row creation; the first reset is one month later.
   budgetResetAt: timestamp('budget_reset_at', { withTimezone: true }).notNull().defaultNow(),
+  // IANA timezone (from the device) driving quiet-hours / circadian holding
+  // (#116, ADR-0004). Non-INTERRUPT notifications are held during the user's
+  // local 22:00–08:00 window. Defaults to 'UTC' so existing rows have a sane tz.
+  tz: text('tz').notNull().default('UTC'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

@@ -4,7 +4,11 @@ import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getBoss } from '../memory/encode-queue.js';
 import { memoryRepository } from '../memory/memory.repository.js';
-import { deliverNotification } from './delivery.js';
+import {
+  deliverNotification,
+  setHeldReleaseScheduler,
+  type DeliverNotificationInput,
+} from './delivery.js';
 import { deliveryKey } from './delivery-key.js';
 
 /**
@@ -72,12 +76,47 @@ export function scheduleReminder(memoryId: string, userId: string, deliverAt: Da
 }
 
 /**
+ * Re-defer a notification HELD by quiet hours (#116, ADR-0004) to the window
+ * end. Reuses the SAME durable delayed-job mechanism as `scheduleReminder`: a
+ * pg-boss job with `startAfter: releaseAt` that re-runs `runReminder`, which
+ * re-evaluates quiet hours (now past the window) and delivers. Keyed on
+ * `hold:{deliveryKey}` — distinct from the original arm's `memoryId` key so the
+ * two never collide, and idempotent so repeated holds collapse to one release.
+ * The idempotent DELIVERY key (#114) still guarantees exactly-once send across
+ * the hold→release: the held path never claimed the key, so the release owns it.
+ */
+function scheduleHeldRelease(input: DeliverNotificationInput, releaseAt: Date): void {
+  if (input.memoryId === null) return; // only reminder-sourced pushes re-fire this way
+  const memoryId = input.memoryId;
+  void (async () => {
+    try {
+      await ensureQueue();
+      const boss = await getBoss();
+      await boss.send(
+        REMINDERS_QUEUE,
+        { memoryId, userId: input.userId } satisfies ReminderJob,
+        { startAfter: releaseAt, singletonKey: `hold:${input.deliveryKey}` },
+      );
+      logger.info(
+        { memoryId, releaseAt: releaseAt.toISOString() },
+        'held reminder re-deferred to quiet-hours window end',
+      );
+    } catch (error) {
+      logger.error({ err: error, memoryId }, 'failed to re-defer held reminder');
+    }
+  })();
+}
+
+/**
  * The fire work: route the reminder push through the unified delivery pipeline
  * (#114, ADR-0004), keyed `notify:{memoryId}:0` (lead 0 — the single fire today;
  * the key shape already supports the multi-lead ramp for #115). The pipeline's
  * INSERT-on-conflict on that key is the persistent dedup, so a pg-boss retry is
- * a no-op that sends nothing. We still flip the memory's prospective fireState →
- * 'fired' once delivered.
+ * a no-op that sends nothing. We flip the memory's prospective fireState →
+ * 'fired' once delivered — but NOT when the push is HELD by quiet hours (#116):
+ * a held reminder stays 'armed' so the re-deferred release re-fires it at the
+ * window end. The default class is 'TIMELY' (non-INTERRUPT, so quiet hours can
+ * hold it) until the triage scorer (#115) assigns a real class.
  */
 async function runReminder(memoryId: string, userId: string): Promise<void> {
   const memory = await memoryRepository.findById(userId, memoryId);
@@ -95,18 +134,31 @@ async function runReminder(memoryId: string, userId: string): Promise<void> {
     userId,
     deliveryKey: deliveryKey(memoryId, 0),
     trigger: 'time',
+    // Default class until triage (#115) assigns one; TIMELY is non-INTERRUPT so
+    // quiet hours can hold it.
+    notificationClass: 'TIMELY',
     title,
     body,
     memoryId,
     deliverAt: memory.ttlAt ? new Date(memory.ttlAt) : new Date(),
   });
 
-  // Flip the trigger state so a retry/duplicate is a no-op.
-  await memoryRepository.setTypeAttrs(memoryId, { ...attrs, fireState: 'fired' });
+  // HELD in quiet hours → leave fireState 'armed' so the re-deferred release
+  // re-fires this reminder at the window end. Only flip to 'fired' once the
+  // push actually left the pipeline (delivered or a duplicate-key no-op).
+  if (!result.held) {
+    await memoryRepository.setTypeAttrs(memoryId, { ...attrs, fireState: 'fired' });
+  }
 
   logger.info(
-    { memoryId, notificationId: result.notificationId, devices: result.devices, delivered: result.delivered },
-    'reminder fired',
+    {
+      memoryId,
+      notificationId: result.notificationId,
+      devices: result.devices,
+      delivered: result.delivered,
+      held: result.held,
+    },
+    result.held ? 'reminder held (quiet hours)' : 'reminder fired',
   );
 }
 
@@ -120,6 +172,10 @@ let workerStarted = false;
 export async function startRemindersWorker(): Promise<void> {
   if (workerStarted) return;
   workerStarted = true;
+
+  // Let the delivery pipeline re-defer a quiet-hours-held push through this
+  // queue (#116) without a static import cycle (delivery ← reminders-queue).
+  setHeldReleaseScheduler(scheduleHeldRelease);
 
   await ensureQueue();
   const boss = await getBoss();

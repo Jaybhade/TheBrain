@@ -4,6 +4,7 @@ import { db } from '../../db/client.js';
 import {
   deviceTokens,
   notifications,
+  users,
   type DeviceTokenRow,
   type NotificationRow,
 } from '../../db/schema.js';
@@ -128,6 +129,20 @@ class NotificationsRepository {
   /** Every registered device token for a user (delivery targets). */
   async tokensForUser(userId: string): Promise<DeviceTokenRow[]> {
     return db.select().from(deviceTokens).where(eq(deviceTokens.userId, userId));
+  }
+
+  /**
+   * A user's IANA timezone for quiet-hours holding (#116). Falls back to 'UTC'
+   * if the user is somehow missing (owner-scoped by id) — the column is
+   * NOT NULL DEFAULT 'UTC', so a real row always carries a tz.
+   */
+  async tzForUser(userId: string): Promise<string> {
+    const [row] = await db
+      .select({ tz: users.tz })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return row?.tz ?? 'UTC';
   }
 }
 

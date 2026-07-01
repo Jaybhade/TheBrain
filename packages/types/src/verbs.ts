@@ -38,6 +38,16 @@ export const NOTIFICATION_TRIGGERS = ['time', 'place', 'pattern', 'insight'] as 
 export const notificationTriggerSchema = z.enum(NOTIFICATION_TRIGGERS);
 export type NotificationTrigger = z.infer<typeof notificationTriggerSchema>;
 
+/**
+ * The triage CLASS the scorer assigns a notification (ADR-0004 §Decision):
+ * INTERRUPT (push now) · TIMELY (push soon) · DIGEST (batch) · SILENT (drop).
+ * The class is the INPUT the delivery gate acts on — the triage scorer (#115)
+ * populates it; quiet-hours (#116) holds every non-INTERRUPT class.
+ */
+export const NOTIFICATION_CLASSES = ['INTERRUPT', 'TIMELY', 'DIGEST', 'SILENT'] as const;
+export const notificationClassSchema = z.enum(NOTIFICATION_CLASSES);
+export type NotificationClass = z.infer<typeof notificationClassSchema>;
+
 export const notificationSchema = z.object({
   id: uuid,
   userId: uuid,
