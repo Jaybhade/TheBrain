@@ -71,6 +71,13 @@
       "when": 1782862328634,
       "tag": "0009_nebulous_purifiers",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1782865031292,
+      "tag": "0010_purple_komodo",
+      "breakpoints": true
     }
   ]
 }

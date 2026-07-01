@@ -81,6 +81,23 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     return { email, accessToken };
   }
 
+  /**
+   * Force a user's tz to a fixed-offset zone where the CURRENT instant is local
+   * midday, so quiet-hours holding (#116) never fires — the reminder-delivery
+   * tests below assert immediate #9 fire-once behaviour, not quiet hours (which
+   * has its own hermetic, fixed-clock suite). `Etc/GMT-N` is UTC+N, so we pick N
+   * to land the current UTC hour on ~12:00 local.
+   */
+  async function forceDaytimeTz(email: string): Promise<void> {
+    // Signed hours to add to UTC to reach ~12:00 local, in [-11, 12].
+    let shift = 12 - new Date().getUTCHours();
+    if (shift > 12) shift -= 24;
+    if (shift < -11) shift += 24;
+    // Etc/GMT sign is INVERTED: Etc/GMT-5 == UTC+5, Etc/GMT+5 == UTC-5.
+    const tz = shift === 0 ? 'UTC' : `Etc/GMT${shift > 0 ? '-' : '+'}${Math.abs(shift)}`;
+    await sql`UPDATE users SET tz = ${tz} WHERE email = ${email}`;
+  }
+
   it('runs register → login → capture → list → ask', async () => {
     const { accessToken } = await registerAndLogin();
     const auth = `Bearer ${accessToken}`;
@@ -380,7 +397,8 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
   });
 
   it('reminders: a near-future "remind me" capture fires a delivered notification (#9)', async () => {
-    const { accessToken } = await registerAndLogin();
+    const { accessToken, email } = await registerAndLogin();
+    await forceDaytimeTz(email); // keep this out of the quiet-hours window (#116)
     const auth = `Bearer ${accessToken}`;
 
     // Register a device token so the worker has somewhere to deliver.
@@ -467,7 +485,8 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
   });
 
   it('reminders: POST /notifications/:id/dismiss sets dismissed_at (#9)', async () => {
-    const { accessToken } = await registerAndLogin();
+    const { accessToken, email } = await registerAndLogin();
+    await forceDaytimeTz(email); // keep this out of the quiet-hours window (#116)
     const auth = `Bearer ${accessToken}`;
 
     // Create a delivered reminder via the worker, then dismiss it.

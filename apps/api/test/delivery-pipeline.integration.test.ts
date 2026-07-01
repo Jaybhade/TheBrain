@@ -88,6 +88,9 @@ describe.skipIf(!dbReachable)('Delivery pipeline — idempotent delivery key (#1
       userId,
       deliveryKey: deliveryKey('mem-1', 0),
       trigger: 'time',
+      // INTERRUPT is quiet-hours-exempt, so this #114 pipeline test is
+      // deterministic regardless of wall-clock time.
+      notificationClass: 'INTERRUPT',
       title: 'Reminder',
       body: 'call Sam',
       memoryId: null,
@@ -116,6 +119,7 @@ describe.skipIf(!dbReachable)('Delivery pipeline — idempotent delivery key (#1
       userId,
       deliveryKey: key,
       trigger: 'time' as const,
+      notificationClass: 'INTERRUPT' as const,
       title: 'Reminder',
       body: 'submit report',
       memoryId: null,
@@ -148,6 +152,7 @@ describe.skipIf(!dbReachable)('Delivery pipeline — idempotent delivery key (#1
     const base = {
       userId,
       trigger: 'time' as const,
+      notificationClass: 'INTERRUPT' as const,
       title: 'Reminder',
       body: 'leadtest',
       memoryId: null,
