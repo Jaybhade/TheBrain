@@ -396,6 +396,124 @@ class MemoryRepository {
   }
 
   /**
+   * Keyword doorway β (#136, ADR-0004 §05.3 β / §11.4) — the LEXICAL leg of
+   * hybrid retrieval: tip-of-the-tongue, exact IDs/codes, and typo-tolerant
+   * matching that pure vector misses. Two complementary mechanisms over the FTS
+   * surface (`summary` ⊕ `text`), same scope as {@link searchByVector} (owner
+   * #110, `active` #111, fully `encoded` — a pending/encoding row has no settled
+   * content to index):
+   *
+   *   1. FTS (the bm25-class scorer, PRIMARY): the STORED generated `search_tsv`
+   *      column (migration 0013) matched with `websearch_to_tsquery('english',…)`
+   *      — used, never `to_tsquery`, because it is tolerant of raw user input
+   *      (quotes / `-` / `or`) and does not throw on stray punctuation. Ranked by
+   *      `ts_rank_cd`, with a snippet from `ts_headline`. Serves the GIN index
+   *      `memories_search_tsv_gin`.
+   *   2. Trigram (the fuzzy FALLBACK): when FTS yields fewer than `k` hits (rare
+   *      / misspelled tokens, names, IDs), widen with a `pg_trgm`
+   *      `word_similarity(query, text) >= 0.3` match (ADR-0004 open-Q 3's default
+   *      threshold) over `text`/`summary`, reusing the 0001 `gin_trgm_ops`
+   *      indexes. This is what recovers `reyez` → `Reyes`, which FTS's lexeme
+   *      matching cannot.
+   *
+   * Returns `[{ memory, score, headline }]` (the {@link searchByVector} shape +
+   * a headline). Scoring / ordering:
+   *   - FTS `ts_rank_cd` is unbounded, so it is normalised to [0,1] as
+   *     `rank/(rank+1)` (a monotonic squash — preserves the ranking, needs no
+   *     second pass over the result set).
+   *   - Trigram hits carry their `word_similarity` (already in [0,1]).
+   *   - FTS is the primary scorer, so ALL FTS hits sort ABOVE the trigram
+   *     fallback: fallback rows are only appended, never interleaved, and only up
+   *     to `k`, excluding ids FTS already returned. Within each leg, higher score
+   *     first.
+   *
+   * NO fusion with vector / RRF here — that is the read-path SM (#80). All user
+   * input is bound as a parameter (never string-concatenated into the SQL).
+   */
+  async searchByKeyword(
+    userId: string,
+    query: string,
+    k: number,
+  ): Promise<Array<{ memory: Memory; score: number; headline: string }>> {
+    const tsquery = sql`websearch_to_tsquery('english', ${query})`;
+    // `search_tsv` is the STORED generated tsvector from migration 0013. It is
+    // NOT modeled in the Drizzle schema (no first-class tsvector type), so it is
+    // referenced as a raw column identifier here.
+    const searchTsv = sql`search_tsv`;
+    // ts_rank_cd is unbounded ≥ 0; squash monotonically into [0,1].
+    const rank = sql<number>`ts_rank_cd(${searchTsv}, ${tsquery})`;
+    // A short snippet with the matched lexemes marked. coalesce(summary,text)
+    // mirrors the tsvector's summary-first content order.
+    const headline = sql<string>`ts_headline('english', coalesce(${memories.summary}, ${memories.text}), ${tsquery}, 'StartSel=<b>,StopSel=</b>,MaxFragments=1,MaxWords=18,MinWords=5')`;
+
+    const ftsRows = await db
+      .select({ row: memories, rank, headline })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          sql`${searchTsv} @@ ${tsquery}`,
+        ),
+      )
+      .orderBy(desc(rank))
+      .limit(k);
+
+    const results: Array<{ memory: Memory; score: number; headline: string }> = ftsRows.map(
+      ({ row, rank: r, headline: h }) => {
+        const rankNum = Number(r);
+        return {
+          memory: toMemory(row),
+          // rank/(rank+1) ∈ [0,1): monotonic in rank, preserves FTS ordering.
+          score: rankNum / (rankNum + 1),
+          headline: h ?? '',
+        };
+      },
+    );
+
+    // FTS satisfied the budget — no need to widen (FTS is the primary scorer).
+    if (results.length >= k) return results;
+
+    // Trigram fuzzy fallback: fill the remaining slots with word_similarity
+    // matches FTS missed. word_similarity is asymmetric — (query, target) scores
+    // how well the SHORT query matches a substring window of the target, which is
+    // what "almost on my tongue" partials want. Threshold 0.3 (ADR-0004).
+    const alreadyFound = new Set(results.map((res) => res.memory.id));
+    const remaining = k - results.length;
+    const sim = sql<number>`greatest(word_similarity(${query}, ${memories.text}), word_similarity(${query}, coalesce(${memories.summary}, '')))`;
+    const trgmRows = await db
+      .select({ row: memories, sim, headline })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          sql`${sim} >= 0.3`,
+        ),
+      )
+      .orderBy(desc(sim))
+      // Over-fetch then filter FTS dupes in-process, so exclusions never eat into
+      // the `remaining` budget.
+      .limit(remaining + alreadyFound.size);
+
+    for (const { row, sim: s, headline: h } of trgmRows) {
+      if (results.length >= k) break;
+      if (alreadyFound.has(row.id)) continue;
+      results.push({
+        memory: toMemory(row),
+        // Already [0,1]; appended after (below) every FTS hit — the fallback
+        // never outranks the primary lexical scorer.
+        score: Math.max(0, Math.min(1, Number(s))),
+        headline: h ?? '',
+      });
+    }
+
+    return results;
+  }
+
+  /**
    * Temporal doorway (#137, ADR-0004, §05.2/§05.3) — bounded time-range scan.
    *
    * The "when did I…" doorway: returns the owner's ACTIVE memories whose

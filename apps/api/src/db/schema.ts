@@ -129,6 +129,16 @@ export const memories = pgTable(
     heatAt: timestamp('heat_at', { withTimezone: true }),
     // `tier_changed_at`: when `tier` last moved — the job's dwell check (§06.5).
     tierChangedAt: timestamp('tier_changed_at', { withTimezone: true }),
+    // NOTE — keyword doorway β (#136): the FTS surface is a STORED generated
+    // `tsvector` column `search_tsv` + a GIN index, added by hand-written
+    // migration 0013. It is deliberately NOT modeled here: Drizzle has no
+    // first-class `tsvector`/generated-column-with-expression type, so declaring
+    // it would make the generator emit a plain `ADD COLUMN text` that contradicts
+    // the `GENERATED ALWAYS AS (…) STORED` DDL. The repository reads it only via
+    // raw `sql`` `` (see `searchByKeyword`), so no Drizzle column mapping is
+    // needed. Trigram fallback reuses the 0001 `memories_text_trgm` /
+    // `memories_summary_trgm` (`gin_trgm_ops`) indexes — 0013 adds ONLY the FTS
+    // column + its GIN index.
   },
   (table) => [
     // Capture idempotency: a (user, key) pair maps to exactly one memory, so
