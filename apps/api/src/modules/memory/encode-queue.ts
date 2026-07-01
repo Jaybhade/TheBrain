@@ -6,7 +6,8 @@ import { computeHeat, tierForHeat } from '@thebrain/core';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getEmbeddingProvider, type EmbeddingProvider } from './embedding/index.js';
-import { getLlmProvider, type LlmProvider } from './llm/index.js';
+import { type LlmProvider } from './llm/index.js';
+import { resolveIngest } from '../../platform/model-router/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
 import { maybeArmReminder } from './reminder-arm.js';
@@ -237,7 +238,7 @@ async function summarizeAndEmbed(
   isPrivate: boolean,
 ): Promise<{ embedded: boolean }> {
   // Cheap-model summarize stage (privacy-fenced, #112). The summary is the new embed source.
-  const summary = await summarizeForEncode(getLlmProvider(), { isPrivate, text });
+  const summary = await summarizeForEncode(resolveIngest().provider, { isPrivate, text });
   await memoryRepository.setSummaryWithProvenance(memoryId, summary);
 
   // §12 L2 cache key: same summary → same hash → skip the embed.
@@ -271,7 +272,7 @@ async function extractEntitiesAndTags(
   isPrivate: boolean,
   extraTags: string[] = [],
 ): Promise<{ entities: Entity[]; tags: string[] }> {
-  const { entities, tags } = await extractForEncode(getLlmProvider(), { isPrivate, text });
+  const { entities, tags } = await extractForEncode(resolveIngest().provider, { isPrivate, text });
   // The attention gate (#101) may flag a borderline capture `low_confidence`;
   // append those tags here (de-duped) so the gate's verdict survives this stage's
   // overwrite of the tags column.

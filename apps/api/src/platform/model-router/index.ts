@@ -92,6 +92,14 @@ export const MODEL_CLASS_CONFIG: Readonly<Record<ModelClass, ModelClassConfig>> 
 export interface ProviderKeys {
   readonly ANTHROPIC_API_KEY?: string;
   readonly OPENAI_API_KEY?: string;
+  /**
+   * The seam's offline switch (mirrors `getLlmProvider`, #5/#48). `'fake'` FORCES
+   * the deterministic fake for EVERY class regardless of which API keys are
+   * present — this is how dev/CI/tests stay offline even when a real key sits in
+   * the ambient env. ADR-0002 commits the router to "preserve the seam's current
+   * behaviour"; honouring this flag is that guarantee.
+   */
+  readonly LLM_PROVIDER?: 'claude' | 'openai' | 'fake';
 }
 
 /** The outcome of resolving a class: the live provider plus what it resolved TO. */
@@ -126,6 +134,14 @@ function buildRung(rung: ModelRung, keys: ProviderKeys): LlmProvider | undefined
 export function resolve(modelClass: ModelClass, keys: ProviderKeys = env): ResolvedModel {
   const config = MODEL_CLASS_CONFIG[modelClass];
 
+  // Offline switch (seam parity, #5/#48): `LLM_PROVIDER=fake` forces the fake for
+  // every class even when a real API key is present — so tests/CI stay offline
+  // regardless of ambient keys (ADR-0002: "preserves the seam's current behaviour").
+  if (keys.LLM_PROVIDER === 'fake') {
+    logger.info({ class: modelClass, vendor: 'fake' }, 'model router forced to fake (LLM_PROVIDER=fake)');
+    return { class: modelClass, vendor: 'fake', model: '', provider: new FakeLlmProvider() };
+  }
+
   for (const rung of [config.model, ...config.fallback]) {
     const provider = buildRung(rung, keys);
     if (provider) {
@@ -140,6 +156,26 @@ export function resolve(modelClass: ModelClass, keys: ProviderKeys = env): Resol
   // No key for any rung → deterministic offline fake (CI stays offline).
   logger.info({ class: modelClass, vendor: 'fake' }, 'model router resolved class to fake (no API key)');
   return { class: modelClass, vendor: 'fake', model: '', provider: new FakeLlmProvider() };
+}
+
+/**
+ * The §12 "cardinal sin" guard (ADR-0002, #108). The INGEST path (the encoder,
+ * #74) runs on EVERY capture, so a strong model there is a 10× cost blowout. We
+ * hard-wire ingest to the `fast` class as a `const` — this is the SINGLE place
+ * the ingest class is named, and it is not a parameter anywhere downstream.
+ */
+export const INGEST_CLASS = 'fast' as const satisfies ModelClass;
+
+/**
+ * Resolve the provider for the INGEST (encoder) path. The class is HARD-WIRED to
+ * {@link INGEST_CLASS} (`fast`) and is NOT a parameter — so an ingest caller
+ * STRUCTURALLY cannot ask for `strong` (the §12 cardinal sin). The encoder uses
+ * ONLY this resolver, never {@link resolve} directly. `keys` defaults to the
+ * validated process env; tests inject `{}` to resolve the offline fake.
+ */
+export function resolveIngest(keys: ProviderKeys = env): ResolvedModel {
+  // The class is fixed here — there is no overload that accepts another class.
+  return resolve(INGEST_CLASS, keys);
 }
 
 /** Arguments to {@link complete}: the requested class plus the seam's `answer` inputs. */
@@ -238,4 +274,4 @@ export async function complete(
 }
 
 /** The router's public surface, namespaced for ergonomic `router.complete(...)` calls. */
-export const router = { resolve, complete } as const;
+export const router = { resolve, resolveIngest, complete } as const;
