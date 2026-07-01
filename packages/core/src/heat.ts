@@ -31,16 +31,23 @@ export const DEFAULT_RETRIEVAL_WEIGHTS: RetrievalWeights = {
 /**
  * The MNEMO heat function (§06.1), normalised to [0, 1]:
  *
- *   hl   = HALF_LIFE[type] · (1 + salience)        // salience stretches half-life
- *   λ    = ln2 / hl
- *   rec  = exp(−λ · Δt_days)                        // f₁ ∈ (0,1], resets to 1 on access
- *   freq = log(1 + access_count) / user_freq_norm  // f₂ — damped + normalised
- *   heat = clamp(rec · freq · salience, 0, 1)      // f₁ · f₂ · f₃
+ *   hl    = HALF_LIFE[type] · (1 + salience)        // salience stretches half-life
+ *   λ     = ln2 / hl
+ *   λ_eff = λ · (1 + overdue_days)                  // §06.7 forgetting GC — faster past ttl_at
+ *   rec   = exp(−λ_eff · Δt_days)                   // f₁ ∈ (0,1], resets to 1 on access
+ *   freq  = log(1 + access_count) / user_freq_norm  // f₂ — damped + normalised
+ *   heat  = clamp(rec · freq · salience, 0, 1)      // f₁ · f₂ · f₃
  *
  * Pure and deterministic: a `semantic` object decays far slower than an
  * `episodic` one with identical signals, and higher salience cools either
  * slower (longer effective half-life). `userFreqNorm` defaults to
  * {@link DEFAULT_USER_FREQ_NORM} until per-user stats land (ADR-0003).
+ *
+ * Forgetting GC (§06.7, #134): `signals.overdueDays` (days past `ttl_at`) inflates
+ * the decay rate to `λ_eff = λ · (1 + overdueDays)`, so an overdue object cools —
+ * and thus demotes / loses index priority — faster. It defaults to 0, giving
+ * `λ_eff = λ` and BYTE-IDENTICAL results for every pre-#134 caller. This only
+ * decays reachability; nothing here deletes the source row.
  */
 export function computeHeat(
   signals: HeatSignals,
@@ -48,8 +55,10 @@ export function computeHeat(
 ): number {
   const hlDays = HALF_LIFE[signals.type] * (1 + signals.salience);
   const lambda = Math.LN2 / hlDays;
+  // Accelerate decay once past ttl_at (§06.7); overdueDays ≥ 0, default 0 ⇒ λ_eff = λ.
+  const lambdaEff = lambda * (1 + Math.max(0, signals.overdueDays ?? 0));
   const deltaDays = Math.max(0, signals.lastAccessedMsAgo) / MS_PER_DAY;
-  const rec = Math.exp(-lambda * deltaDays);
+  const rec = Math.exp(-lambdaEff * deltaDays);
   const freq = Math.log1p(signals.accessCount) / userFreqNorm;
   return clamp01(rec * freq * signals.salience);
 }

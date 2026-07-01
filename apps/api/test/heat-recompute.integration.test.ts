@@ -95,6 +95,7 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
       lastAccessedAt: Date | null;
       heatAt: Date | null;
       createdAt?: Date;
+      ttlAt?: Date | null;
     },
   ): Promise<string> {
     const id = randomUUID();
@@ -125,8 +126,15 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
       updatedAt: createdAt,
       lastAccessedAt: opts.lastAccessedAt,
       heatAt: opts.heatAt,
+      ttlAt: opts.ttlAt ?? null,
     });
     return id;
+  }
+
+  /** Count memory rows for a user — the retention probe (AC2). */
+  async function countRows(userId: string): Promise<number> {
+    const rows = await db.select().from(memories).where(eq(memories.userId, userId));
+    return rows.length;
   }
 
   async function readRow(id: string) {
@@ -420,5 +428,105 @@ describe.skipIf(!dbReachable)('scheduled heat recompute + re-tier (#132, §06.4)
     const row = await readRow(id);
     expect(row.tier).toBe('hot'); // persisted HOT despite being within its COOL dwell
     expect(row.accessCount).toBe(2); // bumped by the re-warm
+  });
+
+  // ── #134: forgetting GC — TTL-accelerated decay, never deletes source (§06.7) ──
+
+  it('#134 AC1/AC2: an OVERDUE object decays LOWER than a no-TTL twin, and BOTH rows survive', async () => {
+    const userId = await seedUser();
+    const now = new Date('2026-07-01T12:00:00.000Z');
+
+    // Two objects with IDENTICAL heat signals. The only difference: `overdue` has a
+    // `ttl_at` 20 days in the PAST (past deadline → accelerated λ); `neverExpires`
+    // has ttl_at = null (base decay). Same age/access/salience/type otherwise.
+    const lastAccessedAt = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const heatAt = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000); // way stale → candidates
+    const common = {
+      type: 'episodic',
+      tier: 'warm',
+      heat: 0.45,
+      salience: 0.6,
+      accessCount: 3,
+      lastAccessedAt,
+      heatAt,
+    } as const;
+
+    const overdueId = await seedMemory(userId, {
+      ...common,
+      ttlAt: new Date(now.getTime() - 20 * 24 * 60 * 60 * 1000), // 20d overdue
+    });
+    const neverExpiresId = await seedMemory(userId, { ...common, ttlAt: null });
+
+    await runHeatRecompute({ now });
+
+    const overdue = await readRow(overdueId);
+    const neverExpires = await readRow(neverExpiresId);
+
+    // AC1: accelerated decay — the overdue object is MEASURABLY cooler than its twin.
+    expect(overdue.heat).toBeLessThan(neverExpires.heat);
+    // …and it demotes AT LEAST as far (never a hotter tier than the on-time twin).
+    const TIER_RANK = { hot: 0, warm: 1, cool: 2, cold: 3, frozen: 4 } as const;
+    expect(TIER_RANK[overdue.tier as keyof typeof TIER_RANK]).toBeGreaterThanOrEqual(
+      TIER_RANK[neverExpires.tier as keyof typeof TIER_RANK],
+    );
+
+    // AC2: NEITHER row was deleted — heat/tier changed, but both still SELECT-able.
+    expect(overdue).toBeTruthy();
+    expect(neverExpires).toBeTruthy();
+    expect(await countRows(userId)).toBe(2);
+  });
+
+  it('#134 AC2: a MAXIMALLY-overdue object (heat≈0) is retained physically in COOL — never deleted', async () => {
+    const userId = await seedUser();
+    const now = new Date('2026-07-01T12:00:00.000Z');
+
+    // A prospective item (3d half-life) last touched long ago, with a ttl_at years
+    // in the past → a huge overdueDays → λ_eff drives heat toward 0. It must NOT be
+    // deleted, and (Phase 1 below-COOL floor from #132) must stay physically in COOL.
+    const id = await seedMemory(userId, {
+      type: 'prospective',
+      tier: 'warm',
+      heat: 0.4,
+      salience: 0.6,
+      accessCount: 3,
+      lastAccessedAt: new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000),
+      heatAt: new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000),
+      ttlAt: new Date(now.getTime() - 2 * 365 * 24 * 60 * 60 * 1000), // ~2y overdue
+    });
+
+    await runHeatRecompute({ now });
+
+    // The row is STILL THERE (AC2 — the forgetting GC never issues a DELETE).
+    const row = await readRow(id);
+    expect(row).toBeTruthy();
+    expect(await countRows(userId)).toBe(1);
+    // Heat cratered toward 0 …
+    expect(row.heat).toBeLessThan(0.04);
+    // … but the Phase-1 floor keeps it physically COOL (cold/frozen ⇒ cool), present.
+    expect(row.tier).toBe('cool');
+    // Still active (not soft-deleted either — that's #76/#111, not the GC).
+    expect(row.status).toBe('active');
+  });
+});
+
+/**
+ * Structural no-hard-delete proof (§06.7 invariant, AC2, #134): the whole point of
+ * the forgetting GC is that it NEVER issues a DELETE on a source memory row — it
+ * only lowers heat/tier/index-priority. This static assertion reads the recompute
+ * module's SOURCE and proves it contains no delete against `memories`, independent
+ * of any DB. The ONLY legitimate hard-delete in the codebase is #111's purge-queue
+ * (tombstones), which #134 does not touch.
+ */
+describe('#134 forgetting GC issues NO hard-delete (§06.7 invariant)', () => {
+  it('the heat-recompute module never deletes a memory row', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { fileURLToPath } = await import('node:url');
+    const modulePath = fileURLToPath(
+      new URL('../src/modules/memory/heat-recompute-queue.ts', import.meta.url),
+    );
+    const source = await readFile(modulePath, 'utf8');
+    // No Drizzle delete builder and no raw DELETE anywhere in the recompute path.
+    expect(source).not.toMatch(/\.delete\s*\(/);
+    expect(source).not.toMatch(/\bDELETE\b/i);
   });
 });

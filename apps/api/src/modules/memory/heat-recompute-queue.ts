@@ -43,6 +43,9 @@ import { logger } from '../../shared/logger.js';
 
 export const HEAT_RECOMPUTE_QUEUE = 'heat-recompute';
 
+/** Milliseconds per day — used to derive `overdueDays` from `(now − ttl_at)` (§06.7). */
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 /** Same retry/backoff policy as the purge/encode queues; the job is idempotent. */
 const QUEUE_OPTIONS = {
   retryLimit: 3,
@@ -202,6 +205,7 @@ export async function selectStaleCandidates(
     tierChangedAt: Date | null;
     lastAccessedAt: Date | null;
     createdAt: Date;
+    ttlAt: Date | null;
   }>
 > {
   const nowIso = now.toISOString();
@@ -230,6 +234,10 @@ export async function selectStaleCandidates(
       tierChangedAt: memories.tierChangedAt,
       lastAccessedAt: memories.lastAccessedAt,
       createdAt: memories.createdAt,
+      // Read by the forgetting GC (§06.7, #134): when non-null and `now > ttl_at`
+      // the decay rate accelerates (`λ_eff = λ · (1 + overdueDays)`). null = never
+      // expires (no acceleration). Set at capture by #99's `resolveTtl`.
+      ttlAt: memories.ttlAt,
     })
     .from(memories)
     .where(
@@ -309,12 +317,22 @@ async function recomputeForUser(
         // Δt from last access, or from creation if never accessed (§06.1).
         const anchor = row.lastAccessedAt ?? row.createdAt;
         const lastAccessedMsAgo = Math.max(0, now.getTime() - anchor.getTime());
+        // Forgetting GC (§06.7, #134): days past `ttl_at` accelerate decay via
+        // `λ_eff = λ · (1 + overdueDays)`. Only when a TTL is set AND we're past it;
+        // null TTL (never expires) or not-yet-overdue ⇒ 0 ⇒ unchanged (base) decay.
+        // Purely heat MATH — the resulting lower heat demotes the object through the
+        // existing #133 hysteresis/dwell path below; nothing here deletes the row.
+        const overdueDays =
+          row.ttlAt !== null && now.getTime() > row.ttlAt.getTime()
+            ? (now.getTime() - row.ttlAt.getTime()) / MS_PER_DAY
+            : 0;
         const heat = computeHeat(
           {
             type: row.type,
             lastAccessedMsAgo,
             accessCount: row.accessCount,
             salience: row.salience,
+            overdueDays,
           },
           userFreqNorm,
         );
