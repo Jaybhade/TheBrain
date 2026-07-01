@@ -268,6 +268,7 @@ async function summarizeAndEmbed(
  */
 async function extractEntitiesAndTags(
   memoryId: string,
+  userId: string,
   text: string,
   isPrivate: boolean,
   extraTags: string[] = [],
@@ -278,6 +279,14 @@ async function extractEntitiesAndTags(
   // overwrite of the tags column.
   const merged = [...tags, ...extraTags.filter((t) => !tags.includes(t))];
   await memoryRepository.setEntitiesAndTags(memoryId, entities, merged);
+  // Graph doorway γ fan-out (#138, ADR-0004 §05.3 γ): populate the normalized
+  // entity nodes + memory↔entity edges from the just-extracted `entities[]` so
+  // the associative walk (`searchByGraph`) has an indexed edge surface. Owner
+  // travels in from the encode job payload (#110). Idempotent on `memoryId`
+  // (delete+reinsert this memory's edges), so a re-encode of an unchanged
+  // capture leaves node/edge counts stable. A privacy-fenced `[]` (#112) simply
+  // syncs no edges — no special-casing. `links[]` jsonb is NOT touched here.
+  await memoryRepository.syncEntityGraph(userId, memoryId, entities);
   // Returned so the scoring stage (#99) can reuse these signals — entity density
   // for salience, entity/tag agreement for confidence — without extracting twice.
   return { entities, tags: merged };
@@ -468,7 +477,13 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // #98: extract structured entities[]/tags[] off the cleaned text — graph
   // nodes for the associative-graph doorway (#79). Runs after summarize/embed
   // and before reminder arming.
-  const extraction = await extractEntitiesAndTags(memoryId, memory.text, memory.isPrivate, gateTags);
+  const extraction = await extractEntitiesAndTags(
+    memoryId,
+    userId,
+    memory.text,
+    memory.isPrivate,
+    gateTags,
+  );
 
   // #99: derive real salience + confidence (+ suggested TTL) from the text and
   // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs.
@@ -534,6 +549,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     // text path).
     const extraction = await extractEntitiesAndTags(
       memoryId,
+      userId,
       transcript,
       memory.isPrivate,
       gateTags,

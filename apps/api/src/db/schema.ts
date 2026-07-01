@@ -5,6 +5,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   real,
   text,
   timestamp,
@@ -178,6 +179,92 @@ export const memories = pgTable(
 );
 
 /**
+ * Graph doorway γ — canonical entity nodes (#138, ADR-0004 §05.3 γ / open-Q 2).
+ * The day-1 form of the knowledge-graph epic (#16): one row per DISTINCT entity
+ * for a user, so aliases/repeat mentions collapse onto a single node the walk
+ * can seed from. Populated on the index fan-out from the encoder's `entities[]`
+ * (#98) — see `memoryRepository.syncEntityGraph`.
+ *
+ * `normalized_name` is the dedup key: the encoder's already-lowercase/slugified
+ * `entity.key` (defensively re-lowercased/trimmed on write). UNIQUE `(user_id,
+ * normalized_name)` is what makes the fan-out idempotent (`ON CONFLICT DO
+ * NOTHING`) and merges aliases (Phase-1 dedup is normalized-name only; true
+ * coreference is #81 per ADR-0004). Tenancy leads (#110): a node belongs to
+ * exactly one user, so another user's same-named entity is a SEPARATE node the
+ * walk never crosses into.
+ */
+export const entities = pgTable(
+  'entities',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // The dedup key — lowercase/trimmed `entity.key` (§05.3 γ alias merge).
+    normalizedName: text('normalized_name').notNull(),
+    // First-seen surface form (`entity.text`), for display/provenance only —
+    // never the walk key. A later mention with a different surface form does not
+    // overwrite it (ON CONFLICT DO NOTHING on the node).
+    displayName: text('display_name'),
+    // The entity's semantic role (§11.7 closed set) as first seen; advisory.
+    role: text('role'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Alias/dedup + idempotent upsert target: one node per (user, normalized
+    // name). This is the ON CONFLICT arbiter `syncEntityGraph` upserts against.
+    uniqueIndex('entities_user_normalized_name_idx').on(table.userId, table.normalizedName),
+    // Tenancy-first lookups (#110): seed resolution filters `user_id = $u AND
+    // normalized_name IN (…)`; the unique index above already leads with
+    // user_id, so this is the explicit per-user scan path for any non-name read.
+    index('entities_user_idx').on(table.userId),
+  ],
+);
+
+/**
+ * Graph doorway γ — the memory↔entity bipartite edge (#138, ADR-0004 §05.3 γ /
+ * open-Q 2). This normalized edge table — NOT the denormalized `memories.links`
+ * jsonb (which stays a per-row display/provenance view) — is the WALK SURFACE:
+ * B-tree indexes on BOTH endpoints make every hop of the recursive CTE an
+ * indexed join rather than an O(corpus) jsonb scan.
+ *
+ * The graph is bipartite (memory ↔ entity); the walk goes memory → entity →
+ * memory. `(memory_id, entity_id)` is the PRIMARY KEY so an edge is idempotent
+ * (`ON CONFLICT DO NOTHING` on re-encode). `user_id` is denormalized onto the
+ * edge so every hop can filter tenancy (#110) without an extra join back to the
+ * node. Both FKs cascade on delete so a purged memory/entity drops its edges.
+ */
+export const memoryEntities = pgTable(
+  'memory_entities',
+  {
+    memoryId: uuid('memory_id')
+      .notNull()
+      .references(() => memories.id, { onDelete: 'cascade' }),
+    entityId: uuid('entity_id')
+      .notNull()
+      .references(() => entities.id, { onDelete: 'cascade' }),
+    // Denormalized owner so each hop filters tenancy without a node join (#110).
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    // Idempotent edge: one row per (memory, entity). The ON CONFLICT arbiter for
+    // the fan-out's edge upsert — a re-encode's identical set is a no-op.
+    primaryKey({ columns: [table.memoryId, table.entityId] }),
+    // Both-endpoint B-trees so each CTE hop is an indexed join (ADR-0004 open-Q
+    // 2): entity → memories (seed/expand) seeks on `(entity_id)`; memory →
+    // entities (the intermediate expansion) seeks on `(memory_id)`. The PK above
+    // already covers a `(memory_id, …)` prefix, but an explicit index keeps the
+    // intent legible and independent of the PK column order.
+    index('memory_entities_entity_idx').on(table.entityId),
+    index('memory_entities_memory_idx').on(table.memoryId),
+    // Tenancy-first scans (#110).
+    index('memory_entities_user_idx').on(table.userId),
+  ],
+);
+
+/**
  * Notifications (#9, INFORM verb). One row per proactive surface. Phase 0 is the
  * "one dumb rule": a time-triggered reminder parsed from a prospective memory.
  * Modeled on the `@thebrain/types` `Notification` contract.
@@ -256,3 +343,5 @@ export type MemoryRow = typeof memories.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;
 export type DeviceTokenRow = typeof deviceTokens.$inferSelect;
+export type EntityRow = typeof entities.$inferSelect;
+export type MemoryEntityRow = typeof memoryEntities.$inferSelect;
