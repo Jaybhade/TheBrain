@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
@@ -11,7 +11,7 @@ import type {
   Tier,
 } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { memories, type MemoryRow } from '../../db/schema.js';
+import { entities, memories, memoryEntities, type MemoryRow } from '../../db/schema.js';
 
 /**
  * Postgres-backed memory store (Drizzle + pgvector). Scoped by user on every
@@ -755,6 +755,205 @@ class MemoryRepository {
       )
       .returning({ id: memories.id });
     return updated.length > 0;
+  }
+
+  /**
+   * Graph doorway γ — the index fan-out (#138, ADR-0004 §05.3 γ). Populates the
+   * normalized `entities` nodes + `memory_entities` edges from a memory's
+   * extracted `entities[]` (#98), so the recursive-CTE walk ({@link searchByGraph})
+   * has an indexed edge surface to traverse. This is the write half of the
+   * doorway; `links[]` jsonb is untouched (it stays the per-row denormalized
+   * view, NOT the walk surface — ADR-0004 open-Q 2).
+   *
+   * Idempotent (AC3), in ONE transaction:
+   *  1. Upsert each entity NODE by its normalized name — `INSERT … ON CONFLICT
+   *     (user_id, normalized_name) DO UPDATE` (a no-op touch of `normalized_name`)
+   *     so the RETURNING clause always yields the node id whether it was just
+   *     inserted or already existed. Aliases collapse onto one node (§05.3 γ
+   *     dedup); the first-seen `display_name`/`role` is NOT overwritten.
+   *  2. DELETE this memory's existing edges, then re-INSERT the current set. A
+   *     delete+reinsert (rather than upsert-only) keeps the edge set CONSISTENT
+   *     when a re-encode CHANGES the entity set — a dropped entity's stale edge
+   *     goes away. Extraction is deterministic, so an unchanged set reinserts the
+   *     identical rows: counts stay stable (AC3). Edge insert is `ON CONFLICT
+   *     (memory_id, entity_id) DO NOTHING` to also collapse duplicate entities
+   *     that normalized to the same node within a single memory.
+   *
+   * Normalized name = lowercase/trim of `entity.key` (already a slug from #98;
+   * re-normalized defensively). Owner-scoped (#110): `userId` is stamped on both
+   * the node and every edge, so another user's same-named entity is a distinct
+   * node the walk never crosses. A memory whose extraction was privacy-fenced to
+   * `[]` (#112) simply syncs no edges — the leading DELETE still clears any
+   * previously-synced edges, so un-fencing/re-fencing stays consistent.
+   */
+  async syncEntityGraph(userId: string, memoryId: string, entityList: Entity[]): Promise<void> {
+    // Normalize + de-dup the incoming set by normalized name (a memory may
+    // mention the same entity twice under slightly different surface forms that
+    // slug to the same key).
+    const byName = new Map<string, Entity>();
+    for (const entity of entityList) {
+      const normalized = entity.key.toLowerCase().trim();
+      if (!normalized) continue; // skip empty/whitespace-only keys.
+      if (!byName.has(normalized)) byName.set(normalized, entity);
+    }
+
+    await db.transaction(async (tx) => {
+      // Clear this memory's existing edges first so a re-encode with a CHANGED
+      // entity set drops stale edges (deterministic extraction ⇒ same set ⇒
+      // idempotent, AC3).
+      await tx.delete(memoryEntities).where(eq(memoryEntities.memoryId, memoryId));
+      if (byName.size === 0) return; // nothing to link (e.g. privacy-fenced []).
+
+      for (const [normalized, entity] of byName) {
+        // Upsert the node; DO UPDATE (a no-op re-set of the arbiter column) so
+        // RETURNING always yields the id whether inserted or pre-existing.
+        const [node] = await tx
+          .insert(entities)
+          .values({
+            userId,
+            normalizedName: normalized,
+            displayName: entity.text,
+            role: entity.role,
+          })
+          .onConflictDoUpdate({
+            target: [entities.userId, entities.normalizedName],
+            set: { normalizedName: normalized },
+          })
+          .returning({ id: entities.id });
+
+        // Upsert the idempotent edge (collapses duplicate nodes within a memory).
+        await tx
+          .insert(memoryEntities)
+          .values({ memoryId, entityId: node!.id, userId })
+          .onConflictDoNothing({ target: [memoryEntities.memoryId, memoryEntities.entityId] });
+      }
+    });
+  }
+
+  /**
+   * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
+   * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
+   * bipartite `memory_entities` edge table (the read half of the doorway):
+   *
+   *   seed entities → memory_entities → memories (hop 1)
+   *                → those memories' OTHER entities → memory_entities → memories (hop 2)
+   *
+   * capped at `depth` (default 2, ADR-0004: recursive CTE now, Neo4j is the #20
+   * graduate at >3 hops / p95>200ms). The graph is bipartite; the recursion
+   * alternates entity→memory→entity→memory, and `hops` counts MEMORY arrivals
+   * (a memory mentioning a seed entity is 1 hop; a memory sharing an entity with
+   * a 1-hop memory is 2 hops). So two memories A, B sharing entity X are each
+   * 1 hop from a seed = X, and B is reachable from A's entities within 2 hops
+   * (A → X → B). We track each memory at its MINIMUM hop count.
+   *
+   * `graph_prox = 1 / (1 + hops)` (1-hop = 0.5, 2-hop = 0.333…): 1-hop
+   * neighbours ALWAYS rank above 2-hop (AC2). Seed inclusion: the seed here is a
+   * set of entity NAMES (not a memory), so there is no "own memory" to exclude —
+   * every returned memory is a genuine neighbour reached THROUGH the graph, which
+   * is exactly the linked set the AC is about ("two memories sharing an entity
+   * are reachable from one another within 2 hops").
+   *
+   * EVERY hop is filtered by tenancy (`user_id = $u`, #110 leads every predicate),
+   * `status = 'active'` (tombstones NEVER appear, AC2 / #111) and
+   * `encode_state = 'encoded'` (matches the other doorways — a pending/encoding
+   * row has no settled content). Seed names are normalized (lowercase/trim) and
+   * bound as a parameterized array — never string-concatenated.
+   *
+   * Returns DISTINCT memories at their MIN hop as `[{ memory, score, path }]`,
+   * ordered by score desc (nearest first), capped at `k`. `path` is the ordered
+   * list of memory ids from the hop-1 entry to this memory (its shortest
+   * discovered route), for provenance/debugging.
+   */
+  async searchByGraph(
+    userId: string,
+    seedEntities: string[],
+    opts: { depth?: number },
+    k: number,
+  ): Promise<Array<{ memory: Memory; score: number; path: string[] }>> {
+    const depth = opts.depth ?? 2;
+    const seeds = [...new Set(seedEntities.map((s) => s.toLowerCase().trim()).filter(Boolean))];
+    // No seeds (or all empty) → nothing to walk.
+    if (seeds.length === 0) return [];
+
+    // The recursive CTE. `walk` alternates entity→memory each recursion step;
+    // `hops` is the count of memory arrivals (min tracked via DISTINCT ON below).
+    // Everything user-supplied (seeds, userId, depth, k) is a bound parameter.
+    //
+    // Base case: seed entity nodes (this user, matching a normalized name) →
+    // their memories = hop 1. Recursive case: from a memory at hop h < depth,
+    // step through ITS other entities to further memories = hop h+1. We guard
+    // against trivial cycles by excluding the immediate previous memory via the
+    // path array (`<> ALL(path)`), which also yields a simple acyclic path.
+    const rows = await db.execute<{
+      id: string;
+      hops: number;
+      path: string[];
+    }>(sql`
+      WITH RECURSIVE walk AS (
+        -- hop 1: memories mentioning a seed entity
+        SELECT
+          me.memory_id AS id,
+          1 AS hops,
+          ARRAY[me.memory_id] AS path
+        FROM ${entities} e
+        JOIN ${memoryEntities} me ON me.entity_id = e.id AND me.user_id = ${userId}
+        JOIN ${memories} m ON m.id = me.memory_id
+        WHERE e.user_id = ${userId}
+          AND e.normalized_name = ANY(${sql.raw('ARRAY[')}${sql.join(
+            seeds.map((s) => sql`${s}`),
+            sql`, `,
+          )}${sql.raw(']::text[]')})
+          AND m.user_id = ${userId}
+          AND m.status = 'active'
+          AND m.encode_state = 'encoded'
+        UNION ALL
+        -- hop h+1: from a memory at hop h, step to memories sharing one of ITS entities
+        SELECT
+          me2.memory_id AS id,
+          w.hops + 1 AS hops,
+          w.path || me2.memory_id AS path
+        FROM walk w
+        JOIN ${memoryEntities} me1 ON me1.memory_id = w.id AND me1.user_id = ${userId}
+        JOIN ${memoryEntities} me2 ON me2.entity_id = me1.entity_id AND me2.user_id = ${userId}
+        JOIN ${memories} m2 ON m2.id = me2.memory_id
+        WHERE w.hops < ${depth}
+          AND me2.memory_id <> ALL(w.path)
+          AND m2.user_id = ${userId}
+          AND m2.status = 'active'
+          AND m2.encode_state = 'encoded'
+      )
+      -- Collapse to each memory's MINIMUM hop (its nearest route), keeping the
+      -- path that achieved it. DISTINCT ON + ORDER BY hops picks the min-hop row.
+      SELECT DISTINCT ON (id) id, hops, path
+      FROM walk
+      ORDER BY id, hops ASC
+    `);
+
+    // graph_prox = 1/(1+hops); order nearest-first, cap at k. The DISTINCT ON
+    // above already dedups to the min hop; we sort by score here (the SQL sort
+    // was by id, needed for DISTINCT ON) and hydrate the Memory rows.
+    const scored = rows
+      .map((r) => ({ id: r.id, hops: Number(r.hops), path: r.path }))
+      .sort((a, b) => a.hops - b.hops)
+      .slice(0, k);
+    if (scored.length === 0) return [];
+
+    // Hydrate the memory rows owner-scoped (#110). One IN query, then re-order to
+    // match the score ordering (a map keeps it O(n)).
+    const ids = scored.map((s) => s.id);
+    const memRows = await db
+      .select()
+      .from(memories)
+      .where(and(eq(memories.userId, userId), inArray(memories.id, ids)));
+    const byId = new Map(memRows.map((row) => [row.id, toMemory(row)]));
+
+    return scored
+      .filter((s) => byId.has(s.id))
+      .map((s) => ({
+        memory: byId.get(s.id)!,
+        score: 1 / (1 + s.hops),
+        path: s.path,
+      }));
   }
 }
 
