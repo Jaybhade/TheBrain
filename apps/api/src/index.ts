@@ -3,7 +3,7 @@ import { env } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 import { startEncodeWorker, stopEncodeQueue } from './modules/memory/encode-queue.js';
 import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
-import { startRemindersWorker } from './modules/notifications/index.js';
+import { startDigestWorker, startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
 
 await runMigrations();
@@ -16,6 +16,10 @@ await startEncodeWorker();
 // Start the durable reminders worker (#9) — reuses the same pg-boss instance.
 // Delayed reminder jobs persist in Postgres and fire (push notification) when due.
 await startRemindersWorker();
+
+// Start the durable digest-flush worker (#118) — drains the token-bucket
+// overflow sink (#117) and delivers ONE coalesced ping per user at 08:30 local.
+await startDigestWorker();
 
 // Start the audited soft-delete purge worker (#111) — the ONLY path that may
 // hard-delete a memory, and only past the retention window. Scheduled via

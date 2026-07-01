@@ -99,6 +99,9 @@ describe.skipIf(!dbReachable)('Delivery — token-bucket backpressure + digest d
       now,
       tryConsumeToken: (id: string, at: Date) => bucket.tryConsume(id, at),
       enqueueDigest: (job: DigestJob) => digested.push(job),
+      // #118: a divert also arms a morning flush — no-op here to keep the bucket
+      // test hermetic (the flush drain is covered by digest-flush tests).
+      armDigestFlush: () => {},
     };
 
     const timely = (i: number) =>
@@ -180,6 +183,7 @@ describe.skipIf(!dbReachable)('Delivery — token-bucket backpressure + digest d
       // Force an empty bucket so every call is overflow.
       tryConsumeToken: () => false,
       enqueueDigest: (job: DigestJob) => digested.push(job),
+      armDigestFlush: () => {},
     };
 
     const input = {
