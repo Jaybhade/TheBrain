@@ -103,6 +103,55 @@ describe('computeHeat', () => {
   });
 });
 
+describe('computeHeat — TTL-accelerated decay (forgetting GC, §06.7, #134)', () => {
+  // Fixed inputs: some age so the recency factor is < 1 and thus sensitive to λ.
+  const overdueBase: HeatSignals = {
+    type: 'episodic',
+    lastAccessedMsAgo: 14 * DAY_MS,
+    accessCount: 3,
+    salience: 0.6,
+  };
+
+  it('overdueDays = 0 is IDENTICAL to omitting it (backward-compat: λ_eff = λ)', () => {
+    // The default field value must reproduce the pre-#134 result exactly.
+    expect(computeHeat({ ...overdueBase, overdueDays: 0 })).toBe(computeHeat(overdueBase));
+  });
+
+  it('overdueDays > 0 yields STRICTLY LESS heat than overdueDays = 0 (accelerated decay, AC1)', () => {
+    const onTime = computeHeat({ ...overdueBase, overdueDays: 0 });
+    const overdue = computeHeat({ ...overdueBase, overdueDays: 5 });
+    expect(overdue).toBeLessThan(onTime);
+  });
+
+  it('is monotonically non-increasing in overdueDays (more overdue ⇒ cooler)', () => {
+    const d0 = computeHeat({ ...overdueBase, overdueDays: 0 });
+    const d1 = computeHeat({ ...overdueBase, overdueDays: 1 });
+    const d10 = computeHeat({ ...overdueBase, overdueDays: 10 });
+    const d100 = computeHeat({ ...overdueBase, overdueDays: 100 });
+    expect(d1).toBeLessThan(d0);
+    expect(d10).toBeLessThan(d1);
+    expect(d100).toBeLessThan(d10);
+  });
+
+  it('applies λ_eff = λ · (1 + overdueDays): rec at overdueDays=1 equals doubling Δt', () => {
+    // At overdueDays = 1, λ_eff = 2λ, so rec(Δt) = exp(−2λ·Δt) = rec(2·Δt) at λ.
+    // salience/freq are identical, so the heat ratio matches the recency ratio.
+    const overdue1 = computeHeat({ ...overdueBase, overdueDays: 1 });
+    const doubleAge = computeHeat({
+      ...overdueBase,
+      lastAccessedMsAgo: 28 * DAY_MS,
+      overdueDays: 0,
+    });
+    expect(overdue1).toBeCloseTo(doubleAge, 10);
+  });
+
+  it('a far-overdue object drives heat toward 0 but stays clamped ≥ 0', () => {
+    const h = computeHeat({ ...overdueBase, overdueDays: 100_000 });
+    expect(h).toBeGreaterThanOrEqual(0);
+    expect(h).toBeLessThan(1e-6);
+  });
+});
+
 describe('per-type half-life', () => {
   // Identical signals; the only difference is the type → its half-life.
   const signals = { lastAccessedMsAgo: 60 * DAY_MS, accessCount: 5, salience: 0.5 } as const;
