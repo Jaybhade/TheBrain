@@ -1,8 +1,10 @@
 import type { NotificationClass, NotificationTrigger } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
+import { enqueueDigest, type DigestJob } from './digest-queue.js';
 import { notificationsRepository } from './notifications.repository.js';
 import { getPushSender } from './push/index.js';
 import { isQuietHours, nextWindowEnd } from './quiet-hours.js';
+import { defaultTokenBucket } from './token-bucket.js';
 
 /**
  * The unified delivery pipeline (#114, ADR-0004). EVERY notification push flows
@@ -25,10 +27,22 @@ import { isQuietHours, nextWindowEnd } from './quiet-hours.js';
  * idempotent delivery key stays free, so the release re-fire delivers exactly
  * once. INTERRUPT (and any push outside quiet hours) delivers immediately.
  *
- * SCOPE: quiet-hours holding only. The triage scorer that assigns the class
- * (#115), token-bucket backpressure (#117), digest coalescing (#118), and the
- * feedback loop (#120) are downstream tickets and NOT implemented here — the
- * class is threaded through as an INPUT so #115 can populate it.
+ * TOKEN-BUCKET BACKPRESSURE (#117, ADR-0004 — the load-bearing anti-spam P0):
+ * a non-INTERRUPT push that PASSES the quiet-hours check must also spend a
+ * per-user token (`refill ~4/hr, capacity 6`). If a token is available →
+ * consume it and deliver as usual. If the bucket is EMPTY → the push is
+ * DIVERTED to the durable digest sink (`digest-queue.ts`): the row is still
+ * CLAIMED (recorded, `deliveredAt` null, idempotent) but NOT pushed now, and it
+ * is enqueued for #118 to drain + coalesce into one morning-slot ping. Overflow
+ * returns `{ digested: true }`. INTERRUPT is EXEMPT: it bypasses BOTH quiet
+ * hours and the bucket and always delivers. A held item does NOT spend a token
+ * (it's re-evaluated at release).
+ *
+ * SCOPE: quiet-hours holding (#116) + token-bucket divert (#117). The triage
+ * scorer that assigns the class (#115), the digest COALESCING / 08:30 ping that
+ * drains the sink (#118), and the feedback loop (#120) are downstream tickets
+ * and NOT implemented here — the class is threaded through as an INPUT so #115
+ * can populate it, and overflow is only RECORDED in the digest sink for #118.
  */
 
 export interface DeliverNotificationInput {
@@ -53,11 +67,17 @@ export interface DeliverNotificationResult {
   delivered: boolean;
   /** True when the push was HELD by quiet hours (re-deferred, not sent). */
   held: boolean;
+  /**
+   * True when the token bucket was empty (#117) so the push was DIVERTED to the
+   * digest sink — the row was claimed (recorded) but NOT pushed now. Mutually
+   * exclusive with `delivered`/`held`.
+   */
+  digested: boolean;
   /** When held, the window-end instant the release was re-deferred to; else null. */
   releaseAt: Date | null;
-  /** The created notification id when delivered, else null. */
+  /** The created notification id when delivered or digested, else null. */
   notificationId: string | null;
-  /** Device tokens pushed to (0 on a no-op or a hold). */
+  /** Device tokens pushed to (0 on a no-op, a hold, or a digest divert). */
   devices: number;
 }
 
@@ -77,6 +97,19 @@ export interface DeliverDeps {
    * release fires once.
    */
   scheduleHeldRelease?: (input: DeliverNotificationInput, releaseAt: Date) => void;
+  /**
+   * Consume a token from the user's bucket (#117). Returns true if a token was
+   * available (deliver), false if empty (divert to digest). Defaults to the
+   * process-wide {@link defaultTokenBucket}; tests inject a fake to drive the
+   * bucket with a fixed clock and inspect overflow.
+   */
+  tryConsumeToken?: (userId: string, now: Date) => boolean;
+  /**
+   * Record an overflowed push in the durable digest sink (#117). Defaults to the
+   * pg-boss `digest` queue (see `digest-queue.ts`); tests inject a fake to
+   * assert the divert without real pg-boss.
+   */
+  enqueueDigest?: (job: DigestJob) => void;
 }
 
 /**
@@ -97,8 +130,8 @@ export function setHeldReleaseScheduler(
 
 /**
  * Route one notification push through the pipeline. Returns whether this call
- * delivered (won the key), was held by quiet hours, or was a duplicate-key
- * no-op.
+ * delivered (won the key), was held by quiet hours, was diverted to the digest
+ * sink (token bucket empty), or was a duplicate-key no-op.
  */
 export async function deliverNotification(
   input: DeliverNotificationInput,
@@ -106,11 +139,16 @@ export async function deliverNotification(
 ): Promise<DeliverNotificationResult> {
   const now = deps.now ?? new Date();
   const tzForUser = deps.tzForUser ?? ((id: string) => notificationsRepository.tzForUser(id));
+  const tryConsumeToken =
+    deps.tryConsumeToken ?? ((id: string, at: Date) => defaultTokenBucket.tryConsume(id, at));
+  const enqueueDigestJob = deps.enqueueDigest ?? enqueueDigest;
 
-  // Quiet-hours gate (#116). Only non-INTERRUPT classes are held; INTERRUPT is
-  // exempt and always delivers immediately. We check BEFORE claiming so the
-  // delivery key stays free for the release re-fire (no double-send).
+  // Non-INTERRUPT gates (#116 quiet hours, then #117 token bucket). INTERRUPT is
+  // EXEMPT from BOTH — it falls straight through to claim + push below.
   if (input.notificationClass !== 'INTERRUPT') {
+    // Quiet-hours gate (#116). We check BEFORE claiming (and before the bucket)
+    // so the delivery key stays free for the release re-fire (no double-send),
+    // and a held item does NOT spend a token — it's re-evaluated at release.
     const tz = await tzForUser(input.userId);
     if (isQuietHours(now, tz)) {
       const releaseAt = nextWindowEnd(now, tz);
@@ -127,7 +165,66 @@ export async function deliverNotification(
         { deliveryKey: input.deliveryKey, tz, releaseAt: releaseAt.toISOString() },
         'notification held (quiet hours) — re-deferred to window end',
       );
-      return { delivered: false, held: true, releaseAt, notificationId: null, devices: 0 };
+      return {
+        delivered: false,
+        held: true,
+        digested: false,
+        releaseAt,
+        notificationId: null,
+        devices: 0,
+      };
+    }
+
+    // Token-bucket gate (#117, ADR-0004). Passed quiet hours → try to spend a
+    // token. Empty bucket → DIVERT: claim the row (so it's recorded + the key is
+    // idempotent) but DON'T push; enqueue it to the durable digest sink for #118
+    // to drain + coalesce. A duplicate key here is a no-op (a re-fire already
+    // diverted this item), so it doesn't double-enqueue.
+    if (!tryConsumeToken(input.userId, now)) {
+      const claimed = await notificationsRepository.claim({
+        userId: input.userId,
+        deliveryKey: input.deliveryKey,
+        trigger: input.trigger,
+        title: input.title,
+        body: input.body,
+        memoryId: input.memoryId,
+        deliverAt: input.deliverAt,
+      });
+      if (!claimed) {
+        logger.info(
+          { deliveryKey: input.deliveryKey },
+          'notification skipped (duplicate delivery key, overflow)',
+        );
+        return {
+          delivered: false,
+          held: false,
+          digested: false,
+          releaseAt: null,
+          notificationId: null,
+          devices: 0,
+        };
+      }
+      enqueueDigestJob({
+        userId: input.userId,
+        deliveryKey: input.deliveryKey,
+        notificationId: claimed.id,
+        trigger: input.trigger,
+        title: input.title,
+        body: input.body,
+        memoryId: input.memoryId,
+      });
+      logger.info(
+        { deliveryKey: input.deliveryKey, notificationId: claimed.id },
+        'notification diverted to digest (token bucket empty)',
+      );
+      return {
+        delivered: false,
+        held: false,
+        digested: true,
+        releaseAt: null,
+        notificationId: claimed.id,
+        devices: 0,
+      };
     }
   }
 
@@ -145,7 +242,14 @@ export async function deliverNotification(
 
   if (!notification) {
     logger.info({ deliveryKey: input.deliveryKey }, 'notification skipped (duplicate delivery key)');
-    return { delivered: false, held: false, releaseAt: null, notificationId: null, devices: 0 };
+    return {
+      delivered: false,
+      held: false,
+      digested: false,
+      releaseAt: null,
+      notificationId: null,
+      devices: 0,
+    };
   }
 
   // Fresh claim → deliver to every registered device. The FakePushSender
@@ -170,6 +274,7 @@ export async function deliverNotification(
   return {
     delivered: true,
     held: false,
+    digested: false,
     releaseAt: null,
     notificationId: notification.id,
     devices: tokens.length,
