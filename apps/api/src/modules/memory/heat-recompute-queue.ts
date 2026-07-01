@@ -1,6 +1,6 @@
 import { PgBoss, type Job } from 'pg-boss';
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
-import { computeHeat, tierForHeat } from '@thebrain/core';
+import { bucketWithHysteresis, computeHeat, tierForHeat } from '@thebrain/core';
 import type { MemoryType, Tier } from '@thebrain/types';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
@@ -100,6 +100,50 @@ export function floorTier(heat: number): Tier {
 }
 
 /**
+ * Per-tier minimum dwell time in MILLISECONDS (§06.5, ADR-0003): after an
+ * automatic tier move, an object is PINNED for this long — any re-eval inside the
+ * window is a no-op, so an object cannot flap between tiers faster than its dwell.
+ * HOT 1h / WARM 6h / COOL 24h. Cold/frozen reuse COOL's 24h (they don't occur this
+ * phase — the below-COOL {@link floorTier} keeps every automatic result at ≥ COOL —
+ * but a sensible default keeps the helper total). Pure so it is unit-testable.
+ *
+ * Only gates AUTOMATIC drift — the on-access re-warm (#131) forces HOT and never
+ * consults this. A shorter dwell for hotter tiers matches the §06 asymmetry: HOT
+ * objects move fast, COOL ones are near-quiescent.
+ */
+export function minDwellMs(tier: Tier): number {
+  const H = 60 * 60 * 1000;
+  switch (tier) {
+    case 'hot':
+      return 1 * H; // 1h
+    case 'warm':
+      return 6 * H; // 6h
+    case 'cool':
+    case 'cold':
+    case 'frozen':
+      return 24 * H; // 24h (cold/frozen reuse COOL — they don't occur this phase)
+  }
+}
+
+/**
+ * Has an object's per-tier dwell window elapsed at `now` (§06.5)? An automatic
+ * tier move is allowed only when this returns true. A move is permitted when the
+ * object has never moved (`tierChangedAt == null`, e.g. never re-tiered) OR when
+ * `tierChangedAt + minDwellMs(currentTier) <= now`. Within the window the move is
+ * suppressed (a no-op) — but the caller still recomputes `heat`/`heat_at`; only the
+ * tier MOVE is gated, never the heat recompute. Pure mirror of the gate so it is
+ * unit-testable in isolation.
+ */
+export function dwellElapsed(
+  currentTier: Tier,
+  tierChangedAt: Date | null,
+  now: Date,
+): boolean {
+  if (tierChangedAt === null) return true; // never moved → not pinned
+  return tierChangedAt.getTime() + minDwellMs(currentTier) <= now.getTime();
+}
+
+/**
  * Is a row a recompute candidate at `now`? Pure mirror of the SQL predicate so it
  * is unit-testable: stale (`heat_at` older than its tier's interval, or never
  * computed) OR touched since last calc (`last_accessed_at > heat_at`). A
@@ -155,6 +199,7 @@ export async function selectStaleCandidates(
     accessCount: number;
     heat: number;
     heatAt: Date | null;
+    tierChangedAt: Date | null;
     lastAccessedAt: Date | null;
     createdAt: Date;
   }>
@@ -180,6 +225,9 @@ export async function selectStaleCandidates(
       accessCount: memories.accessCount,
       heat: memories.heat,
       heatAt: memories.heatAt,
+      // Read by the dwell gate (§06.5): an automatic move is suppressed until
+      // `tier_changed_at + minDwellMs(tier)` elapses.
+      tierChangedAt: memories.tierChangedAt,
       lastAccessedAt: memories.lastAccessedAt,
       createdAt: memories.createdAt,
     })
@@ -270,8 +318,23 @@ async function recomputeForUser(
           },
           userFreqNorm,
         );
-        const newTier = floorTier(heat);
-        const tierChanged = newTier !== row.tier;
+        // Anti-thrash tiering (§06.5, #133): pick the tier via the hysteresis
+        // dead-band (only move when heat CLEARS the band), then apply the Phase-1
+        // below-COOL floor so a cold/frozen result stays physically in COOL — same
+        // floor as before, now composed on top of the bucketer. `bucketWithHysteresis`
+        // returns COLD/FROZEN only on a genuine plunge, which `floorTier` lifts back
+        // to COOL; a within-band jitter returns `row.tier` unchanged.
+        const proposed = bucketWithHysteresis(heat, row.tier);
+        const flooredTier =
+          proposed === 'cold' || proposed === 'frozen' ? 'cool' : proposed;
+
+        // GATE the actual move on the per-tier dwell (§06.5): even a band-clearing
+        // move is suppressed until `tier_changed_at + minDwellMs(tier)` elapses, so
+        // an object cannot flap faster than its dwell. A re-eval inside the window
+        // is a no-op FOR THE TIER — heat/heat_at below still update every row. The
+        // recall path (#131) forces HOT and bypasses this gate entirely.
+        const tierChanged =
+          flooredTier !== row.tier && dwellElapsed(row.tier, row.tierChangedAt, now);
 
         await tx
           .update(memories)
@@ -279,10 +342,10 @@ async function recomputeForUser(
             heat,
             heatAt: now,
             updatedAt: now,
-            // Only stamp tier / tier_changed_at when the band actually moved
-            // (§06.4). Unlike #131's forced-HOT re-warm, this re-tiers via the
-            // bands, so demotions happen here.
-            ...(tierChanged ? { tier: newTier, tierChangedAt: now } : {}),
+            // Only stamp tier / tier_changed_at when the band moved AND the dwell
+            // has elapsed (§06.5). Unlike #131's forced-HOT re-warm, this re-tiers
+            // via the damped bands, so demotions happen here.
+            ...(tierChanged ? { tier: flooredTier, tierChangedAt: now } : {}),
           })
           .where(eq(memories.id, row.id));
 

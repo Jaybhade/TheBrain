@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { type HeatSignals, HALF_LIFE, TIER_THRESHOLDS } from '@thebrain/types';
-import { DEFAULT_USER_FREQ_NORM, computeHeat, retrievalScore, tierForHeat } from './heat.js';
+import {
+  DEFAULT_USER_FREQ_NORM,
+  TIER_DEAD_BAND,
+  bucketWithHysteresis,
+  computeHeat,
+  retrievalScore,
+  tierForHeat,
+} from './heat.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -161,6 +168,72 @@ describe('tierForHeat', () => {
   it('maps the extremes', () => {
     expect(tierForHeat(1)).toBe('hot');
     expect(tierForHeat(0)).toBe('frozen');
+  });
+});
+
+describe('bucketWithHysteresis — anti-thrash dead-band (§06.5, AC1)', () => {
+  const half = TIER_DEAD_BAND / 2; // 0.01
+
+  it('a 0.02 dead-band split: promote at T+0.01, demote at T−0.01', () => {
+    expect(TIER_DEAD_BAND).toBe(0.02);
+    expect(half).toBeCloseTo(0.01, 10);
+  });
+
+  it('heat jittering within ±0.01 of the WARM/HOT boundary does NOT migrate', () => {
+    const T = TIER_THRESHOLDS.hot; // 0.60
+    // Sitting just below and just above the raw boundary — inside the band.
+    // From WARM: not hot enough to promote (needs ≥ T+0.01), stays WARM.
+    expect(bucketWithHysteresis(T - half + 0.001, 'warm')).toBe('warm');
+    expect(bucketWithHysteresis(T + half - 0.001, 'warm')).toBe('warm');
+    // From HOT: not cold enough to demote (needs < T−0.01), stays HOT.
+    expect(bucketWithHysteresis(T + half - 0.001, 'hot')).toBe('hot');
+    expect(bucketWithHysteresis(T - half + 0.001, 'hot')).toBe('hot');
+  });
+
+  it('heat jittering within ±0.01 of the COOL/WARM boundary does NOT migrate', () => {
+    const T = TIER_THRESHOLDS.warm; // 0.30
+    expect(bucketWithHysteresis(T - half + 0.001, 'cool')).toBe('cool');
+    expect(bucketWithHysteresis(T + half - 0.001, 'cool')).toBe('cool');
+    expect(bucketWithHysteresis(T + half - 0.001, 'warm')).toBe('warm');
+    expect(bucketWithHysteresis(T - half + 0.001, 'warm')).toBe('warm');
+  });
+
+  it('a clear cross above T+0.01 promotes', () => {
+    // Well past the HOT promote threshold from WARM.
+    expect(bucketWithHysteresis(TIER_THRESHOLDS.hot + 0.05, 'warm')).toBe('hot');
+    // Well past the WARM promote threshold from COOL.
+    expect(bucketWithHysteresis(TIER_THRESHOLDS.warm + 0.05, 'cool')).toBe('warm');
+  });
+
+  it('a clear drop below T−0.01 demotes', () => {
+    // Well below the HOT demote threshold from HOT.
+    expect(bucketWithHysteresis(TIER_THRESHOLDS.hot - 0.05, 'hot')).toBe('warm');
+    // Well below the WARM demote threshold from WARM.
+    expect(bucketWithHysteresis(TIER_THRESHOLDS.warm - 0.05, 'warm')).toBe('cool');
+  });
+
+  it('exactly at the promote threshold (T+0.01) promotes; a hair under stays', () => {
+    const T = TIER_THRESHOLDS.hot;
+    expect(bucketWithHysteresis(T + half, 'warm')).toBe('hot'); // >= promote
+    expect(bucketWithHysteresis(T + half - 1e-9, 'warm')).toBe('warm'); // just under
+  });
+
+  it('exactly at the demote threshold (T−0.01) stays; a hair under demotes', () => {
+    const T = TIER_THRESHOLDS.hot;
+    expect(bucketWithHysteresis(T - half, 'hot')).toBe('hot'); // not < demote
+    expect(bucketWithHysteresis(T - half - 1e-9, 'hot')).toBe('warm'); // just under
+  });
+
+  it('when the raw bucket already equals current tier, stays put', () => {
+    expect(bucketWithHysteresis(0.9, 'hot')).toBe('hot');
+    expect(bucketWithHysteresis(0.45, 'warm')).toBe('warm');
+    expect(bucketWithHysteresis(0.2, 'cool')).toBe('cool');
+  });
+
+  it('a two-tier plunge past both demote thresholds demotes to the raw bucket', () => {
+    // A HOT object whose heat cratered into COOL demotes straight to COOL (the raw
+    // bucket) — the band only pins near a single boundary, not across a chasm.
+    expect(bucketWithHysteresis(0.15, 'hot')).toBe('cool');
   });
 });
 
