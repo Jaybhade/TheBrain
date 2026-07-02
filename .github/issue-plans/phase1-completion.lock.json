@@ -1,0 +1,62 @@
+{
+  "consolidation-harness": {
+    "number": 197,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/197",
+    "title": "feat(memory): nightly consolidation scheduler + resumable harness (\u00a708.3)"
+  },
+  "consolidation-j1-compaction": {
+    "number": 198,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/198",
+    "title": "feat(memory): consolidation J1 \u2014 same-moment compaction with reversible merges (\u00a708.5)"
+  },
+  "consolidation-j2-summarize": {
+    "number": 199,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/199",
+    "title": "feat(memory): consolidation J2 \u2014 abstraction roll-up with derived_from back-edges (\u00a708.6)"
+  },
+  "consolidation-j3-retier": {
+    "number": 200,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/200",
+    "title": "feat(memory): consolidation J3 \u2014 nightly decay/re-tier + re-embed of changed objects (\u00a708, \u00a706)"
+  },
+  "consolidation-j5-beliefs": {
+    "number": 201,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/201",
+    "title": "feat(memory): consolidation J5 \u2014 belief migration: agree/refine/contradict, never silently overwrite (\u00a708.7)"
+  },
+  "consolidation-j6-insights": {
+    "number": 202,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/202",
+    "title": "feat(memory): consolidation J6 \u2014 insight mining scored usefulness \u2212 cost, feeding notification policy (\u00a708.8 \u2192 \u00a707)"
+  },
+  "consolidation-reversal": {
+    "number": 203,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/203",
+    "title": "feat(memory): consolidation reversal \u2014 restore merged fragments / superseded beliefs (\u00a708.5, \u00a708.7)"
+  },
+  "phase1-exit-gate": {
+    "number": 204,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/204",
+    "title": "roadmap: Phase 1 exit-gate \u2014 the criteria that unlock Phase 2"
+  },
+  "arch-multi-agent": {
+    "number": 205,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/205",
+    "title": "arch(platform): multi-agent supervisor + roster \u2014 adopt the pattern, defer the frameworks (\u00a703, \u00a709) \u2192 ADR-0009"
+  },
+  "recall-working-set-cache": {
+    "number": 206,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/206",
+    "title": "feat(recall): in-process LRU working-set session cache (\u00a705.9, ADR-0007 OQ2)"
+  },
+  "mobile-private-toggle": {
+    "number": 207,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/207",
+    "title": "feat(mobile): private-capture toggle \u2014 actually use the privacy fence (ui-spec Part 6)"
+  },
+  "admin-delete-affordance": {
+    "number": 208,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/208",
+    "title": "feat(admin): delete affordance \u2014 soft-delete from the memory detail panel (ui-spec Part 6)"
+  }
+}

@@ -2,15 +2,15 @@
 
 Two clients talk to one Express API. They are **deliberately different visual worlds**:
 
-| | **Mobile app** (`apps/mobile`) | **Admin web** (`apps/admin`) |
-|---|---|---|
-| Stack | Expo / React Native, `expo-router` | Next.js (App Router), React |
-| Purpose | **Capture-first.** One thing: get a thought in, fast. | **Ops & insight.** Ask, browse, monitor. |
-| Mood | Monochrome, near-black, zero chrome, gestural | Dark navy "console", orange accent, dense, data-first |
-| Screens | Login · Capture | Login · Home · Ask · Memories (+ detail) · Ops |
+|         | **Mobile app** (`apps/mobile`)                        | **Admin web** (`apps/admin`)                          |
+| ------- | ----------------------------------------------------- | ----------------------------------------------------- |
+| Stack   | Expo / React Native, `expo-router`                    | Next.js (App Router), React                           |
+| Purpose | **Capture-first.** One thing: get a thought in, fast. | **Ops & insight.** Ask, browse, monitor.              |
+| Mood    | Monochrome, near-black, zero chrome, gestural         | Dark navy "console", orange accent, dense, data-first |
+| Screens | Login · Capture                                       | Login · Home · Ask · Memories (+ detail) · Ops        |
 
 The product is **four verbs over one memory substrate**: **capture · remember · inform · ask**.
-Mobile owns *capture*; admin owns *ask* + browse/ops. *Remember* (encode) and *inform*
+Mobile owns _capture_; admin owns _ask_ + browse/ops. _Remember_ (encode) and _inform_
 (reminders) are backend/async.
 
 ---
@@ -33,6 +33,7 @@ COLORS
 RADIUS    md 14   ·   pill 999
 SPACING   xs 8 · sm 12 · md 16 · lg 24 · xl 32
 ```
+
 Rule: **no nav chrome, no second palette, no icon fonts** (the mic is drawn from two `View`s).
 Status bar is light. Screen transitions = `fade`.
 
@@ -51,12 +52,17 @@ FONT      'Hanken Grotesk', system-ui, sans-serif   ·   line-height 1.6
 BORDERS   hairlines use rgba(255,255,255,0.06–0.12)
 RADIUS    cards/inputs 4–8px   ·   chips/pills 999px
 ```
+
 Recurring patterns: an **uppercase eyebrow label** in orange with `.2em` letter-spacing above
 every page title (e.g. `MNEMO://OPS`, `ASK`, `MEMORIES`); cards = `--panel` + hairline border +
 8px radius; section headings are tiny (11px) uppercase muted with wide tracking.
 
 ### 1C. Tier & heat color language (shared meaning across both)
-- **hot** → `--accent` (orange) · **warm** → `--live` (green) · **cool** → `--muted` (grey)
+
+- **hot** → `--accent` (orange) · **warm** → `--live` (green) · **cool / cold / frozen** → `--muted` (grey)
+- Five tiers exist (`TIERS = hot · warm · cool · cold · frozen`, thresholds 0.60/0.30/0.12/0.04);
+  the UI gives the bottom three the same muted grey — cold/frozen are computed bands that stay
+  physically in COOL until object storage lands (Phase 2).
 - HeatBar fill: `>0.6` orange, `>0.3` green, else grey.
 
 ---
@@ -67,23 +73,26 @@ Auth gate (`app/_layout.tsx`): logged in → Capture (`/`); logged out → Login
 Headers never shown. Wrapped in `GestureHandlerRootView` + `AuthProvider`.
 
 ### Screen M1 — Login (`app/login.tsx`)
+
 Vertically centered column, 24px horizontal padding, `gap: sm`.
 
-| Element | Spec |
-|---|---|
-| Wordmark | "the brain", 34px, weight 700, ink, letter-spacing −0.5 |
-| Subtitle | "Sign in to capture.", 15px, inkMuted, margin-bottom lg |
-| Email input | surface bg, hairline border, radius md, ink text, 16px; `email-address` keyboard, no autocapitalize, autocomplete email |
-| Password input | same style; `secureTextEntry`; submits on return (`returnKeyType: go`) |
-| Error line | danger color, 14px, only when present |
+| Element         | Spec                                                                                                                                                                              |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wordmark        | "the brain", 34px, weight 700, ink, letter-spacing −0.5                                                                                                                           |
+| Subtitle        | "Sign in to capture.", 15px, inkMuted, margin-bottom lg                                                                                                                           |
+| Email input     | surface bg, hairline border, radius md, ink text, 16px; `email-address` keyboard, no autocapitalize, autocomplete email                                                           |
+| Password input  | same style; `secureTextEntry`; submits on return (`returnKeyType: go`)                                                                                                            |
+| Error line      | danger color, 14px, only when present                                                                                                                                             |
 | Continue button | ink bg, onAccent text, weight 700, radius md, full-width, `pad-y md`; **disabled (opacity 0.35)** until email+password non-empty; shows `ActivityIndicator` (onAccent) while busy |
 
 States: idle · busy (spinner, inputs `editable={false}`) · error (message above button).
 
 ### Screen M2 — Capture (`app/index.tsx`) — the reason the app exists
+
 A single centered **microphone** on the near-black field. Everything is gesture-driven.
 
 **Layout**
+
 - Full-screen `KeyboardAvoidingView`, bg `bg`.
 - Centered column (`gap: xl`): the mic wrap (232×232 touch area) + a hint line below.
 - Mic = **116px circle**, surface bg, hairline border. Active state borders with accent.
@@ -91,6 +100,7 @@ A single centered **microphone** on the near-black field. Everything is gesture-
 - A **pulse ring** sits behind the mic (116px circle, accent), animating while recording.
 
 **The four interactions**
+
 1. **Hold the mic (long-press ≥180ms)** → start recording. Medium haptic. Hint flips to
    "listening…". Ring pulses (opacity 0.15→0.45, scale 1→1.6, 850ms loop); mic scales +12%.
 2. **Release** → stop + upload voice. Light haptic. Phase → `sending`.
@@ -98,6 +108,7 @@ A single centered **microphone** on the near-black field. Everything is gesture-
 4. **Tap send / cancel** in the composer.
 
 **Phases** (`idle · recording · sending · ack · error`) drive the visuals:
+
 - `idle` hint: **"hold to talk · slide up to type"** (inkMuted, 14px, tracked).
 - `recording` hint: **"listening…"**.
 - `sending`: `ActivityIndicator` (inkMuted) pinned near bottom; UI non-interactive.
@@ -106,6 +117,7 @@ A single centered **microphone** on the near-black field. Everything is gesture-
 - `error`: toast, brief.
 
 **Text composer** (slides up over the mic, absolute, left/right `lg`, bottom `xl`):
+
 - Multiline `TextInput`, surface bg, hairline border, radius md, min-height 96, 17px, top-aligned;
   placeholder "type a thought…" (inkMuted); autofocus.
 - Row below: **cancel** (inkMuted text, left) ·· **send** (ink pill, onAccent text, weight 700,
@@ -126,6 +138,7 @@ Used for: "Microphone access denied", "Could not start recording", "Nothing reco
 Global chrome = **top nav bar** (`components/shell.tsx`), present on every page.
 
 ### Nav bar (`Nav`)
+
 - 52px tall, `--panel` bg, bottom hairline, horizontal padding 24, `gap 24`.
 - Left: brand **"TheBrain"** in `--accent`, weight 700, letter-spacing `.1em` → links to `/`.
 - Spacer pushes the rest right.
@@ -134,7 +147,9 @@ Global chrome = **top nav bar** (`components/shell.tsx`), present on every page.
 - **Logout** button (only when authed): transparent, hairline border, muted text, small radius 4.
 
 ### Screen A1 — Login (`/login`)
+
 Centered card (`min-height: 100vh − 52px`).
+
 - Card: `--panel`, hairline border, radius 8, padding `40px 36px`, max-width 380.
 - Eyebrow: **`MNEMO://ADMIN`** (accent, 11px, `.2em`).
 - Title: **"Sign in"**, 24px/700.
@@ -146,14 +161,18 @@ Centered card (`min-height: 100vh − 52px`).
 - On success → redirect `/ask`. Already-authed visitors are bounced to `/ask`.
 
 ### Screen A2 — Home / landing (`/page.tsx`)
+
 Static marketing/orientation page, max-width 880, padding `64px 24px`.
+
 - Eyebrow `MNEMO://ADMIN`; huge title **"TheBrain — Admin"** (48px, line-height 1).
 - Intro paragraph (muted, max-width 560) referencing `@thebrain/types` / `@thebrain/core` (use `<code>`).
-- Section **"Storage tiers"**: tiny uppercase muted heading; the tiers joined by ` · `; a line
-  "A memory at heat 0.72 buckets into **warm**." (computed via `tierForHeat`).
-- Section **"Memory types"**: same heading style; the 5 types joined by ` · `.
+- Section **"Storage tiers"**: tiny uppercase muted heading; the tiers joined by `·`; a line
+  "A memory at heat 0.72 buckets into **hot**." (computed live via `tierForHeat` — 0.72 clears
+  the 0.60 hot threshold).
+- Section **"Memory types"**: same heading style; the 5 types joined by `·`.
 
 ### Screen A3 — Ask (`/ask`) — recall with citations
+
 Max-width 760, padding `48px 24px`. Auth-guarded (redirects to `/login`).
 
 - Eyebrow **`ASK`**; title **"Ask your memory"** (32px/700).
@@ -176,6 +195,7 @@ Max-width 760, padding `48px 24px`. Auth-guarded (redirects to `/login`).
   but currently the UI surfaces citation **count**.)
 
 ### Screen A4 — Memories (`/memories`) — browse the store
+
 Max-width 1000, padding `48px 24px`. Auth-guarded.
 
 - Eyebrow **`MEMORIES`**; title **"Memory store"** (32px/700); subline = total count
@@ -184,7 +204,7 @@ Max-width 1000, padding `48px 24px`. Auth-guarded.
   - **Search** input (`type=search`, flex-grow, faint bg, hairline, radius 6, 13px,
     placeholder "Search text…") — **debounced 300ms** into the query.
   - **Type** `<select>`: "All types" + the 5 memory types.
-- **Tier chip group** (pills): **All · working/short/long…** (`['', ...TIERS]`). Active chip =
+- **Tier chip group** (pills): **All · hot · warm · cool · cold · frozen** (`['', ...TIERS]`). Active chip =
   accent bg + dark text + accent border; inactive = transparent + muted text + hairline.
   Uppercase, 12px, weight 600.
 - **Active-filter chips**: one removable chip per active axis (label + `×` button that clears
@@ -205,7 +225,9 @@ Max-width 1000, padding `48px 24px`. Auth-guarded.
   ride every page fetch.
 
 ### Screen A4b — Memory detail slide-over (`components/memory-detail.tsx`)
+
 Right-side overlay over the still-mounted list (NOT a route — closing keeps scroll position).
+
 - Backdrop: `rgba(0,0,0,0.5)`, click to close. Panel: `min(520px,100%)` wide, full height,
   `--panel` bg, left hairline, big left shadow, scrollable, padding 24. `role=dialog`,
   closes on **Esc**.
@@ -224,7 +246,9 @@ Right-side overlay over the still-mounted list (NOT a route — closing keeps sc
   have been removed." Loading shows "Loading linked memory…".
 
 ### Screen A5 — Ops (`/ops`) — operations console
+
 Max-width 960, padding `48px 24px`. Auth-guarded.
+
 - Eyebrow **`MNEMO://OPS`**; title **"Operations Console"** (36px); subline "Service health and
   live system statistics." Top-level `ErrorBanner` + **Try again** on failure.
 - **Service Health** section (tiny uppercase muted heading): responsive grid of **service cards**
@@ -243,14 +267,14 @@ Max-width 960, padding `48px 24px`. Auth-guarded.
 
 ## PART 4 — SHARED ADMIN COMPONENTS (build these first)
 
-| Component | Props | Look |
-|---|---|---|
-| **ErrorBanner** | `message`, `onRetry?` | `role=alert`; red-tinted bg `rgba(255,77,77,0.1)`, red border, red text 14px; optional accent-outlined **"Try again"** button. Always a friendly, leak-free string. |
-| **EmptyState** | `icon?`, `title`, `description?`, `action?{label,href}` | Centered panel card, pad `56px 24px`; 32px icon (0.7 opacity); 16px/600 title; muted 14px description (max-width 420); optional accent-outlined button (internal `<Link>` or external `<a target=_blank>`). |
-| **Skeleton** / **SkeletonRows** | `width,height,radius` / `count` | Shimmer bars: left-to-right gradient sweep, `tb-skeleton-shimmer` keyframes, 1.2s loop. `SkeletonRows` = N full-width 20px bars, `role=status`. |
-| **HeatBar** (inline in pages) | `heat 0..1` | Track 60×5 (or 120×6 in detail), `rgba(255,255,255,0.1)`; fill width `heat*100%`, color by threshold. |
-| **StatCard** (inline in ops) | `label`, `value` | Panel card; muted 11px uppercase label; 32px/700 value. |
-| **MemoryDetail** | `memory`, `token`, `onClose` | The slide-over above. |
+| Component                       | Props                                                   | Look                                                                                                                                                                                                        |
+| ------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ErrorBanner**                 | `message`, `onRetry?`                                   | `role=alert`; red-tinted bg `rgba(255,77,77,0.1)`, red border, red text 14px; optional accent-outlined **"Try again"** button. Always a friendly, leak-free string.                                         |
+| **EmptyState**                  | `icon?`, `title`, `description?`, `action?{label,href}` | Centered panel card, pad `56px 24px`; 32px icon (0.7 opacity); 16px/600 title; muted 14px description (max-width 420); optional accent-outlined button (internal `<Link>` or external `<a target=_blank>`). |
+| **Skeleton** / **SkeletonRows** | `width,height,radius` / `count`                         | Shimmer bars: left-to-right gradient sweep, `tb-skeleton-shimmer` keyframes, 1.2s loop. `SkeletonRows` = N full-width 20px bars, `role=status`.                                                             |
+| **HeatBar** (inline in pages)   | `heat 0..1`                                             | Track 60×5 (or 120×6 in detail), `rgba(255,255,255,0.1)`; fill width `heat*100%`, color by threshold.                                                                                                       |
+| **StatCard** (inline in ops)    | `label`, `value`                                        | Panel card; muted 11px uppercase label; 32px/700 value.                                                                                                                                                     |
+| **MemoryDetail**                | `memory`, `token`, `onClose`                            | The slide-over above.                                                                                                                                                                                       |
 
 ---
 
@@ -259,11 +283,12 @@ Max-width 960, padding `48px 24px`. Auth-guarded.
 `Memory` (shared `@thebrain/types`): `id`, `userId`, `type` (episodic·semantic·prospective·
 emotional·procedural), `status` (active·tombstoned), `encodeState` (pending·encoding·encoded),
 `source` (voice·text·import·derived), `rawText`, `text`, `summary|null`, `heat 0..1`,
-`tier` (hot·warm·cool by `tierForHeat`), `salience`, `confidence`, `accessCount`, `entities[]`,
+`tier` (hot·warm·cool·cold·frozen by `tierForHeat`), `salience`, `confidence`, `accessCount`, `entities[]`,
 `tags[]`, `links[]` (`{toId, relation, weight}`), `isPrivate`, `createdAt`, `updatedAt`,
 `lastAccessedAt`, `version`, `provenance`, `typeAttrs`.
 
 **API surface used by the UIs**
+
 - Auth: `POST /auth/login` · `/auth/refresh` (httpOnly cookie, silent retry on 401) · `/auth/logout`.
 - Capture (mobile): `POST /memory/capture` (text, 202) · `POST /memory/capture-voice`
   (multipart `audio` + `idempotencyKey`, 202).
@@ -278,7 +303,9 @@ All responses are `{ ok:true, data }` or `{ ok:false, error:{ message } }`; clie
 ---
 
 ## PART 6 — FUTURE / NOT-YET-BUILT SURFACES (optional to design)
+
 These exist in the architecture but have **no UI yet** — design only if asked:
+
 - **Reminders / "Inform"** feed on mobile (push notifications land via Expo; no in-app list yet).
 - **Delete affordance** (soft-delete tombstone exists API-side; admin/mobile UX is a later ticket).
 - **Private-capture toggle** on mobile (the field exists; capture currently sends `isPrivate:false`).

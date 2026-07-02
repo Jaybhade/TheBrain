@@ -1,4 +1,4 @@
-# ADR-0004: Hybrid retrieval doorways in Postgres — FTS + trigram, temporal B-tree, and a recursive-CTE graph walk
+# ADR-0006: Hybrid retrieval doorways in Postgres — FTS + trigram, temporal B-tree, and a recursive-CTE graph walk
 
 **Date:** 2026-06-30
 **Status:** Accepted
@@ -140,7 +140,7 @@ natively with **zero new extensions** (§10.6). The end-state graph is **Neo4j
 under epic #20**, explicitly gated on the spec's graduation trigger (**>3 hops @
 p95 > 200 ms** / relational queries the CTE can't serve). We emulate on a CTE now
 and graduate at that named trigger — the same "emulate-then-graduate" posture
-ADR-0003 took for pg-boss-not-Temporal. **Revisit** when the #20 trigger fires.
+ADR-0005 took for pg-boss-not-Temporal. **Revisit** when the #20 trigger fires.
 
 ### 2 · `links[]` jsonb on the row vs a separate edge table — **a separate normalized edge table** (`entities` + `memory_entities`); `links[]` stays a denormalized convenience view
 

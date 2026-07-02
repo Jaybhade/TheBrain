@@ -1,4 +1,4 @@
-# ADR-0005: Recall as a read-path state machine — plan → fuse → rerank → reconstruct → confidence → spread
+# ADR-0007: Recall as a read-path state machine — plan → fuse → rerank → reconstruct → confidence → spread
 
 **Date:** 2026-06-30
 **Status:** Accepted
@@ -24,11 +24,11 @@ every successful recall is itself a small write (re-warm + optional summary
 rewrite). This is epic **#13** and the **integration point of Phase 1** — §02.4's
 P07 sink, built after its inputs exist.
 
-Its inputs now exist. ADR-0004 (#79) built the three missing doorways (keyword,
+Its inputs now exist. ADR-0006 (#79) built the three missing doorways (keyword,
 temporal, graph) as pure repository retrievers returning normalized
 `[{objectId, score, …}]`, and **deliberately deferred fusion/rerank/planner/
 spreading-activation to this issue**. ADR-0001 (#74) gives `summary` (grounding +
-cross-encoder input) and `entities[]` (the graph seed); ADR-0003 (#78) gives the
+cross-encoder input) and `entities[]` (the graph seed); ADR-0005 (#78) gives the
 per-tier `heat` the `δ·heat` term reads. This ADR records the state-machine design
 and **resolves #80's three open questions** so the implementation tickets can be
 filed (gated on the Phase 0 exit, #73).
@@ -36,7 +36,7 @@ filed (gated on the Phase 0 exit, #73).
 ## Decision
 
 **We will replace the linear `recall()` stub with a recall state machine that
-plans the route, fans out across the ADR-0004 doorways in parallel under a
+plans the route, fans out across the ADR-0006 doorways in parallel under a
 budget, fuses with Reciprocal Rank Fusion, reranks the shortlist with a
 cross-encoder plus a `δ·heat` nudge, reconstructs a citation-grounded answer,
 gates it through §05.6 confidence bands, and on a low-confidence miss loops once
@@ -50,7 +50,7 @@ framework); each node is an independently-testable unit on the #59 seed corpus.
    │
    ▼  ① planner: classify LOOKUP|TEMPORAL|SUMMARIZE|OPEN → {doorways, per-k, α/β/γ/δ, budget_ms, reconstruct mode}
    ├───────── fan-out (parallel, budget-capped; a slow doorway is dropped, not awaited) ──────────┐
-   │  vector (have)   keyword (ADR-0004)   temporal (ADR-0004)   graph (ADR-0004)                  │
+   │  vector (have)   keyword (ADR-0006)   temporal (ADR-0006)   graph (ADR-0006)                  │
    ▼  ② RRF (K=60) over the heterogeneous lists ◄───────────────────────────────────────────────┘
    ▼  ③ rerank: cross-encoder(query, summary) on top ~30  +  δ·heat  → final order
    ▼  ④ reconstruct: LLM answers ONLY from top-k, every claim cites [m-id]
@@ -94,12 +94,12 @@ framework); each node is an independently-testable unit on the #59 seed corpus.
    sub-threshold "don't know"). Handles the §05.10 ambiguity (clarify) and conflict
    (surface both with timestamps) cases.
 7. **Spreading activation (§05.7):** on a miss, seed from the best partial hits,
-   walk their graph neighbours one hop (ADR-0004's CTE), widen the temporal window,
+   walk their graph neighbours one hop (ADR-0006's CTE), widen the temporal window,
    lower thresholds, re-fuse — **bounded to ≤3 iterations and a wall-clock
    ceiling**, stopping the instant confidence clears.
 8. **Recall-is-rewrite (§05.8):** after the answer ships (off the latency budget),
    bump `access_count`, refresh `last_accessed_at`, recompute/re-warm `heat`
-   (ADR-0003's on-access path), and optionally fold the recall context into
+   (ADR-0005's on-access path), and optionally fold the recall context into
    `summary` (+`version`, append `provenance.history`) — re-entering the write
    path as a `memory.touched` event so the same indexers re-embed/re-tier.
 9. **Tiny held-out eval (§13):** a hand-curated question set proving **graph-walk
@@ -120,7 +120,7 @@ Rather than hard-wire a vendor or stand up a local model server day one, we add 
 routed through the model router (#75) as a new capability so cost is governed.
 **Crucially, with no reranker the machine still works**: the Phase 1 baseline is
 **RRF + `δ·heat`**, and the cross-encoder is a quality refinement layered on top.
-This keeps the §02.5-style "emulate-then-graduate" posture ADR-0003/0004 took.
+This keeps the §02.5-style "emulate-then-graduate" posture ADR-0005/0006 took.
 **Revisit** — move to a **local ONNX `bge-reranker`** if hosted rerank latency
 (it's in the synchronous budget, §05.9) or per-call cost proves material, or if
 privacy (#76) requires the shortlist never leave the box.
@@ -170,8 +170,8 @@ thin for #55's needs.
   quality bar.
 - Unblocks the Phase 1 exit eval (**graph-walk beats pure-vector on a held-out
   set**) — impossible to even measure with one doorway.
-- Closes the loop with the other planes: the `δ·heat` term consumes ADR-0003's
-  heat, recall-is-rewrite feeds it back, and the doorways are ADR-0004's retrievers
+- Closes the loop with the other planes: the `δ·heat` term consumes ADR-0005's
+  heat, recall-is-rewrite feeds it back, and the doorways are ADR-0006's retrievers
   behind their `[{objectId, score}]` contract — #80 never learns the graph store
   moved.
 - Confidence bands **subsume #67** (no citations on don't-know) and make
