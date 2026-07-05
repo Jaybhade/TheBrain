@@ -5,8 +5,19 @@ import { FakeLlmProvider } from './fake.provider.js';
 import { ClaudeProvider } from './claude.provider.js';
 import { OpenAiLlmProvider } from './openai.provider.js';
 
-export type { LlmProvider } from './provider.js';
-export { parseExtractResponse, EXTRACT_SYSTEM_PROMPT } from './provider.js';
+export type {
+  LlmProvider,
+  ReconstructEvidence,
+  ReconstructMode,
+  ReconstructResult,
+} from './provider.js';
+export {
+  parseExtractResponse,
+  EXTRACT_SYSTEM_PROMPT,
+  extractCitedIds,
+  formatReconstructEvidence,
+  reconstructSystemPrompt,
+} from './provider.js';
 export { FakeLlmProvider } from './fake.provider.js';
 export { ClaudeProvider } from './claude.provider.js';
 export { OpenAiLlmProvider, parseRecallResponse } from './openai.provider.js';

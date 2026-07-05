@@ -1,6 +1,16 @@
 import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
-import { EXTRACT_SYSTEM_PROMPT, parseExtractResponse, type LlmProvider } from './provider.js';
+import {
+  EXTRACT_SYSTEM_PROMPT,
+  extractCitedIds,
+  formatReconstructEvidence,
+  parseExtractResponse,
+  reconstructSystemPrompt,
+  type LlmProvider,
+  type ReconstructEvidence,
+  type ReconstructMode,
+  type ReconstructResult,
+} from './provider.js';
 
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 
@@ -130,6 +140,52 @@ export class OpenAiLlmProvider implements LlmProvider {
       query,
       contexts.map((c) => c.id),
     );
+  }
+
+  /**
+   * Grounded reconstruction (§05.5, #143). Synthesizes the answer from the
+   * numbered top-k evidence with a mode-aware grounding prompt, emitting inline
+   * `[id]` citations. The reply is free prose (no `response_format` JSON): we
+   * recover `citedIds` by scanning its `[id]` tokens and intersecting with the
+   * provided evidence, so a hallucinated id can never become a citation (§13.5).
+   * Callers skip this on an empty corpus; an empty list returns an uncited
+   * empty-state without a network call.
+   */
+  async reconstruct(
+    query: string,
+    evidence: ReconstructEvidence[],
+    mode: ReconstructMode,
+    history?: ConversationTurn[],
+  ): Promise<ReconstructResult> {
+    if (evidence.length === 0) return { answer: '', citedIds: [] };
+
+    const userContent =
+      `${formatHistoryBlock(history)}Evidence:\n\n${formatReconstructEvidence(evidence)}\n\nQuestion: ${query}`;
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [
+          { role: 'system', content: reconstructSystemPrompt(mode) },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI reconstruct failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const answer = (json.choices?.[0]?.message?.content ?? '').trim();
+
+    return { answer, citedIds: extractCitedIds(answer, evidence.map((e) => e.id)) };
   }
 
   /**
