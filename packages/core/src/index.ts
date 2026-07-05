@@ -5,3 +5,4 @@
  */
 export * from './heat.js';
 export * from './fusion.js';
+export * from './rerank.js';
