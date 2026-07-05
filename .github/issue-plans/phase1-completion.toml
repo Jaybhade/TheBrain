@@ -1,0 +1,628 @@
+# TheBrain (MNEMO) — Phase 1 completion tickets.
+#
+# Fills the gaps found in the 2026-07-02 docs/tracker reconciliation:
+#
+#   1. ADR-0008 (nightly consolidation, #81) says "7 implementation tickets"
+#      were filed — they never were (the auto-mode gate blocked issue creation;
+#      only the ADR doc landed). Issues consolidation-* below are those tickets,
+#      with the blocked-by chain from
+#      architecture/decisions/0008-nightly-consolidation.md.
+#   2. There is no Phase 1 exit-gate tracker mirroring #73 — phase1-exit-gate.
+#   3. Epic #17 (multi-agent) has no design pass; every other Phase 1 plane got
+#      one (#74–#81 → ADR-0001..0008) — arch-multi-agent (future ADR-0009).
+#   4. ADR-0007 open question 2 deferred the in-process working-set cache to a
+#      separate lower-priority ticket that was never filed — recall-working-set-cache.
+#   5. ui-spec.md Part 6: the privacy fence + soft-delete APIs are built but
+#      have no client affordances — mobile-private-toggle, admin-delete-affordance.
+#
+# Create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-completion.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-completion.toml
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+# All already exist in the repo; declared here so the plan is self-contained.
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important for the phase, not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: mobile"
+color = "5319e7"
+description = "Expo app."
+[[labels]]
+name = "scope: frontend"
+color = "0e8a16"
+description = "Admin web (Next.js)."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Memory substrate / encode pipeline."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Ask verb / read path."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / scheduling."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "module: capture"
+color = "fef2c0"
+description = "Capture verb / write path."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin/ops surface."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New behaviour."
+[[labels]]
+name = "type: chore"
+color = "ededed"
+description = "Tracking / maintenance / tooling."
+[[labels]]
+name = "type: architecture"
+color = "0052cc"
+description = "Architectural design or structural change."
+[[labels]]
+name = "type: ux"
+color = "e4e669"
+description = "User-facing affordance / interaction design."
+
+# ─────────────────────────── Milestones ────────────────────────────────────
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Multi-agent, tiering, consolidation, graph, proactive notifications. (§13.2)"
+[[milestones]]
+title = "Phase 2 · Make it a company"
+description = "Scale-out, dedicated stores, vault/privacy, evals, cost guards. (§13.2)"
+
+# ═══════════════════ Consolidation (ADR-0008, epic #15) ════════════════════
+
+[[issues]]
+key = "consolidation-harness"
+title = "feat(memory): nightly consolidation scheduler + resumable harness (§08.3)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: L", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = []
+body = """
+**Goal:** the per-user nightly trigger and the durability harness the five
+consolidation jobs (J1–J6) plug into — idempotent on `(user_id, night)`,
+resumable job-by-job, short-circuiting on a quiet day.
+
+**Why now:** ADR-0008 ([architecture/decisions/0008-nightly-consolidation.md](../blob/main/architecture/decisions/0008-nightly-consolidation.md))
+is Accepted and this is its ticket 1 — nothing else in epic #15 can land without
+the harness. "Nightly consolidation runs unattended for 14 nights with zero
+data-loss incidents" is a **Phase 1 exit criterion** (§13.2).
+
+## How to do it
+1. New `consolidation-queue.ts` in `apps/api/src/modules/memory/` following the
+   existing pg-boss worker pattern (`heat-recompute-queue.ts` is the closest
+   template: scheduled, per-user, batched, idempotent).
+2. Schedule per user at ~03:00 **user-local** time — reuse the existing
+   `users.tz` IANA column (landed with quiet-hours #116; ADR-0008 open question 3
+   is therefore already resolved — do NOT add a second timezone column). Null tz
+   ⇒ UTC.
+3. `singletonKey = "consolidate:<user_id>:<night>"` so a double-schedule can
+   never run twice concurrently; re-running a completed night is a safe no-op.
+4. New `consolidation_progress` table: `(user_id, night, last_completed_job,
+   updated_at)`. On retry/crash the workflow resumes at the next unfinished job
+   — never re-runs completed ones. Add the Drizzle schema + migration.
+5. Quiet-day short-circuit: no captures that day AND no due re-tier ⇒ record the
+   night as complete and exit before spawning any job.
+6. Job registry: an ordered list of job fns (J1, J2, J3, J5, J6 — J4 Hebbian is
+   explicitly deferred per ADR-0008) each keyed `(user_id, night, job)` so
+   re-execution overwrites rather than duplicates. Ship with all jobs as no-op
+   stubs; the sibling tickets fill them in.
+
+## Acceptance criteria
+- [ ] A user's night runs exactly once even when scheduled twice (singleton test).
+- [ ] Kill the worker after J2 completes → restart → J1/J2 are NOT re-run, J3
+      resumes (resume test, per ADR-0008 "test resume explicitly").
+- [ ] Quiet day short-circuits without invoking any job.
+- [ ] Runs on the fake providers with no network (CI hermetic).
+- [ ] `pnpm --filter @thebrain/api test` green; migration applies cleanly.
+"""
+
+[[issues]]
+key = "consolidation-j1-compaction"
+title = "feat(memory): consolidation J1 — same-moment compaction with reversible merges (§08.5)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: L", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-harness"]
+body = """
+**Goal:** cluster the day's captures that are the *same moment* (cosine ≥ 0.86
+AND within a ~90-minute window) and merge each cluster into one richer memory —
+reversibly.
+
+**Why now:** ADR-0008 J1. Fragmented captures ("call mom", "mom's birthday
+friday", "buy mom flowers" said within an hour) pollute recall; compaction is
+what makes the corpus denser every night.
+
+**External blocker:** needs the encoder's real 5-type classifier (#96) so merged
+objects carry meaningful types — coordinate, don't duplicate.
+
+## How to do it
+1. Candidate set = the night's captures (`created_at` within the night window,
+   `status='active'`, `encode_state='encoded'`). Cluster on **both** conditions:
+   pairwise cosine ≥ 0.86 (embeddings already in pgvector) AND ≤ ~90 min apart.
+   High similarity alone is a *theme* (J2's job), not a merge — enforce the
+   window.
+2. Strong-model merge via the model router (`strong` class, fake-by-default —
+   ADR-0008 open question 2): one merged object with union of `entities`/`tags`,
+   max `salience`, merged summary.
+3. Schema migration: add `superseded_by` (uuid, nullable) and `merged_from`
+   (jsonb id list) to `memories`. Fragments become `status='tombstoned'` +
+   `superseded_by=<merged id>`; the merged row carries `merged_from`.
+   Re-point `memory_entities` edges from fragments to the merged object.
+4. Job is keyed `(user_id, night, 'j1')` in the harness registry — re-execution
+   overwrites its own output.
+
+## Acceptance criteria
+- [ ] Seed-corpus test: three same-moment fragments → one merged object with
+      union entities + max salience; fragments tombstoned with back-edges.
+- [ ] Two similar captures 5 hours apart are NOT merged (window respected).
+- [ ] Recall never returns a superseded fragment (tombstone-aware, #111).
+- [ ] Graph edges point at the merged object after compaction.
+- [ ] Deterministic under fake providers; no network in CI.
+"""
+
+[[issues]]
+key = "consolidation-j2-summarize"
+title = "feat(memory): consolidation J2 — abstraction roll-up with derived_from back-edges (§08.6)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: M", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-j1-compaction"]
+body = """
+**Goal:** roll related clusters up the abstraction ladder (episodic → semantic →
+thematic): a new higher-level memory object whose `derived_from[]` cites every
+source.
+
+**Why now:** ADR-0008 J2. This is where repeated experiences become knowledge —
+five standup captures become "standups keep slipping on infra topics". A summary
+that can't cite its sources is a hallucination, so the back-edges are the
+invariant, not a nicety.
+
+**External blocker:** #96 (real types) — the ladder needs to know episodic from
+semantic.
+
+## How to do it
+1. Cluster across the corpus (not just the night) on entity overlap + cosine,
+   above the J1 same-moment window — these are *themes*.
+2. Strong-model roll-up through the model router (`strong`/batch class,
+   fake-by-default). New object: `type='semantic'` (or thematic via `typeAttrs`),
+   `source='derived'` (already in the source enum), summary citing sources.
+3. Schema: add `derived_from` (jsonb id list) to `memories` (migration owned
+   here per ADR-0008 — each column lands with its first consumer).
+4. New object goes through the normal encode path (embed off summary, graph
+   sync) so it is recallable like any capture. Sources stay active — a roll-up
+   derives, it does not supersede.
+5. Keyed `(user_id, night, 'j2')` in the harness.
+
+## Acceptance criteria
+- [ ] Seed-corpus test: N related episodics → one derived semantic object whose
+      `derived_from` lists all N; sources remain active and recallable.
+- [ ] The derived object is embedded + graph-linked (shows up in recall).
+- [ ] No roll-up is created with an empty `derived_from` (hard invariant).
+- [ ] Deterministic under fake providers.
+"""
+
+[[issues]]
+key = "consolidation-j3-retier"
+title = "feat(memory): consolidation J3 — nightly decay/re-tier + re-embed of changed objects (§08, §06)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: S", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-harness"]
+body = """
+**Goal:** the nightly decay pass — reuse the ADR-0005 heat recompute verbatim
+over the user's corpus, apply hysteresis+dwell tier moves, and re-embed the
+objects J1/J2 changed.
+
+**Why now:** ADR-0008 J3, and deliberately thin: the heat engine
+(`packages/core/src/heat.ts`, `apps/api/src/modules/memory/heat-recompute-queue.ts`)
+already exists (#130–#134). This ticket is *orchestration, not reimplementation*.
+
+## How to do it
+1. Invoke the existing `runHeatRecompute` logic for the user from inside the
+   harness (extract a callable if it is currently queue-entry-only), keyed
+   `(user_id, night, 'j3')`.
+2. Collect ids J1 merged and J2 created this night (from `merged_from` /
+   `derived_from` written the same run) and re-embed any whose summary changed —
+   go through the existing content-hash cache in `encode-queue.ts` so unchanged
+   summaries skip the provider call.
+3. Do NOT bypass hysteresis/dwell — nightly moves are automatic drift, not
+   recall re-warm.
+
+## Acceptance criteria
+- [ ] After a night with J1/J2 activity, changed objects have fresh embeddings;
+      unchanged objects skipped via content-hash (assert provider call count).
+- [ ] Tier moves respect the dead-band + dwell (no flapping in the test).
+- [ ] A second run of the same night is a no-op (idempotency).
+"""
+
+[[issues]]
+key = "consolidation-j5-beliefs"
+title = "feat(memory): consolidation J5 — belief migration: agree/refine/contradict, never silently overwrite (§08.7)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: M", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-j2-summarize"]
+body = """
+**Goal:** reconcile new semantic objects against stored beliefs on the same
+subject/predicate — classify `agree | refine | contradict`, supersede only when
+the new belief is both newer AND ≥ 0.2 more confident, else flag `CHANGED_VIEW`.
+
+**Why now:** ADR-0008 J5. Without it, "I love the gym" (January) and "I dread
+the gym" (June) both sit in the corpus and recall picks one at random. The hard
+rule: **the system never silently overwrites a belief.**
+
+**Design note (ADR-0008 sub-decision):** a belief IS a `semantic`-type memory
+object — no new `beliefs` table in Phase 1.
+
+**External blocker:** #96 — there are no real `semantic` objects until the
+classifier lands.
+
+## How to do it
+1. For each semantic object created/updated this night (J2 output + the day's
+   semantic captures), find candidate conflicts: same-entity overlap via
+   `memory_entities`, then a fast-model stance classification through the router
+   (fake-by-default): `agree | refine | contradict`.
+2. `agree` → bump the stored belief's salience (reinforcement). `refine` →
+   link via `derived_from`. `contradict` → supersede ONLY if newer AND
+   `confidence` ≥ old + 0.2 (tombstone + `superseded_by`, same reversible
+   primitives as J1); otherwise keep BOTH and tag the pair `CHANGED_VIEW`
+   (a `tags[]` entry — no schema change) for a future gentle question (§12).
+3. Keyed `(user_id, night, 'j5')`.
+
+## Acceptance criteria
+- [ ] Contradiction with higher confidence + newer → old belief tombstoned with
+      `superseded_by`; recall returns the new one.
+- [ ] Contradiction WITHOUT the confidence margin → both kept, both tagged
+      `CHANGED_VIEW`; neither tombstoned.
+- [ ] Agreement bumps salience (assert delta).
+- [ ] Everything reversible: clearing the tombstone restores the old belief.
+"""
+
+[[issues]]
+key = "consolidation-j6-insights"
+title = "feat(memory): consolidation J6 — insight mining scored usefulness − cost, feeding notification policy (§08.8 → §07)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: M", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-harness"]
+body = """
+**Goal:** mine the corpus for surfaced-worthy patterns — recurring themes,
+neglected prospective intents past their soft deadline, emotional patterns —
+score each `usefulness − cost_of_surfacing`, and hand only survivors to the
+notification policy.
+
+**Why now:** ADR-0008 J6, and the direct enabler of the Phase 1 exit criterion
+"proactive recall fires usefully: ≥ 1 unprompted surfacing/week rated 'glad it
+told me'". This is the only source of *proactive* (non-reminder) notifications.
+
+**External blocker:** the triage scorer #115 — J6 emits candidates; #115 decides
+INTERRUPT/TIMELY/DIGEST/SILENT. Until #115 lands, route survivors to the digest
+queue (`digest-queue.ts`) only.
+
+## How to do it
+1. Three miners, each a bounded query + fast-model pass (router, fake-by-default):
+   recurring themes (entity/tag frequency over a lookback window), neglected
+   prospective intents (`type='prospective'`, past `typeAttrs` soft deadline, not
+   completed), emotional patterns (same-tag `emotional` clusters).
+2. Score `usefulness − cost_of_surfacing`; the bar is "would the user feel
+   *served* or *surveilled*?" — sensitive classes (emotional) get a higher
+   threshold and are NEVER cold-pushed (digest-only), per ADR-0008.
+3. Survivors become `notifications` rows with `trigger='insight'` (already in
+   the trigger enum) and idempotent `delivery_key = insight:<hash>:<night>` so a
+   re-run never double-pings.
+4. Keyed `(user_id, night, 'j6')`; start conservative (high threshold — tune
+   from the §07 feedback loop #120 later).
+
+## Acceptance criteria
+- [ ] Seed corpus with a neglected prospective intent → exactly one insight
+      notification, digest-classed, idempotent across re-runs.
+- [ ] Emotional insights never leave the digest path (no push).
+- [ ] Below-threshold candidates produce zero rows (assert the gate).
+- [ ] Deterministic under fake providers.
+"""
+
+[[issues]]
+key = "consolidation-reversal"
+title = "feat(memory): consolidation reversal — restore merged fragments / superseded beliefs (§08.5, §08.7)"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: S", "scope: backend",
+  "module: memory", "type: feature",
+]
+blocked_by = ["consolidation-j1-compaction"]
+body = """
+**Goal:** the inverse operation — un-merge a J1 compaction or un-supersede a J5
+belief by clearing tombstones and back-edges. Reversibility is ADR-0008's design
+invariant, so it ships as a first-class tested path, not an afterthought.
+
+**Why now:** an automated process that rewrites user memory must be *wrong and
+recoverable*. This also protects the Phase 1 exit criterion ("zero data-loss
+incidents") — a bad merge is an incident only if it can't be undone.
+
+## How to do it
+1. Service methods in `memory.service.ts` (owner-scoped, per #110):
+   `reverseMerge(userId, mergedId)` — restore every `merged_from` fragment to
+   `status='active'`, clear `superseded_by`, re-point graph edges back, tombstone
+   the merged object; `reverseSupersession(userId, oldBeliefId)` — clear the
+   tombstone + `superseded_by` on a J5-superseded belief.
+2. Guard: reversal must NOT collide with the purge job
+   (`purge-queue.ts` hard-deletes tombstones past retention) — a reversed row
+   must clear `deleted_at` so it exits the purge window.
+3. Expose behind an authed API route (admin surface can call it later; no UI in
+   this ticket).
+
+## Acceptance criteria
+- [ ] Merge → reverse → all fragments active + recallable again, merged object
+      tombstoned, graph edges restored (round-trip test).
+- [ ] Supersede → reverse → old belief active again.
+- [ ] Reversed rows are no longer purge candidates.
+- [ ] Cross-user reversal is impossible (isolation invariant #110 test).
+"""
+
+# ═══════════════════ Roadmap + design passes ═══════════════════════════════
+
+[[issues]]
+key = "phase1-exit-gate"
+title = "roadmap: Phase 1 exit-gate — the criteria that unlock Phase 2"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: M", "scope: backend",
+  "module: platform", "type: chore",
+]
+blocked_by = []
+body = """
+**Goal:** the single tracker that decides when Phase 1 ("make it a brain") is
+**done** — the successor to #73. When all five §13.2 criteria are met, close
+this issue; that close is the signal to start Phase 2 ("make it a company").
+
+**Why now:** #73 closed 2026-06-30; Phase 1 is ~76% delivered with no gate
+tracking the finish line. The README "Roadmap status" section points here.
+
+## Exit criteria (§13.2)
+
+- [ ] **Proactive recall fires usefully:** ≥ 1 unprompted surfacing/week the
+      founder rates "glad it told me". _Needs J6 insight mining + triage #115 +
+      feedback loop #120._
+- [ ] **Tiering cuts cost:** > 70% of the corpus demoted to WARM/COOL, HOT
+      recall sub-200ms. _Measure via `GET /admin/stats` → `memoriesByTier`;
+      engine already live (#130–#134)._
+- [ ] **Nightly consolidation runs unattended 14 nights, zero data-loss
+      incidents** (idempotent, resumable). _Needs the consolidation tranche
+      (epic #15)._
+- [ ] **Graph-walk recall beats pure-vector** on the held-out question set.
+      _That eval is #148; needs fusion #141._
+- [ ] **Notification dismissal rate < 20%.** _Needs triage #115 + dismissal
+      telemetry from #120._
+
+## Running notes
+- Consolidation nights streak: _0 — starts when the harness lands._
+- First "glad it told me" rating: _not yet._
+
+**Remaining Phase 1 work feeding this gate:** recall state machine #141–#148 ·
+notifications #115/#119/#120 · encoder #96/#100/#102/#103 · consolidation
+(this plan) · multi-agent design pass (this plan).
+"""
+
+[[issues]]
+key = "arch-multi-agent"
+title = "arch(platform): multi-agent supervisor + roster — adopt the pattern, defer the frameworks (§03, §09) → ADR-0009"
+milestone = "Phase 1 · Make it a brain"
+labels = [
+  "priority: P1", "size: L", "scope: backend",
+  "module: platform", "type: architecture",
+]
+blocked_by = []
+body = """
+**Goal:** the design pass for epic #17 — decide how MNEMO's agent roster
+(encoder, recall planner, consolidation jobs, notification triage) is
+supervised and routed, producing **ADR-0009** + implementation tickets, in the
+same pattern as the eight prior design passes (#74–#81 → ADR-0001..0008).
+
+**Why now:** every other Phase 1 plane has an accepted ADR; multi-agent is the
+last undesigned one. §13.2 lists P09 (agents) among Phase 1's lit planes.
+Crucially, the *components* already exist as code paths — what's missing is the
+supervisor layer and the explicit contracts between them.
+
+## Questions the ADR must answer
+1. **Supervisor:** §09 names Temporal + LangGraph. ADR-0005/0006/0007/0008 all
+   took "emulate-then-graduate" (pg-boss, in-process control flow). Does the
+   supervisor follow — a plain TS orchestrator over the existing seams — and
+   what is the named graduation trigger to LangGraph/Temporal?
+2. **Roster + I/O contracts:** which agents exist day one (encoder, query
+   planner, doorway retrievers, consolidation J1–J6, triage scorer)? Define each
+   agent's typed input/output contract in `@thebrain/types` so supervision is
+   schema-checked, not convention.
+3. **Model-class budget per agent** (§09.8): each agent declares fast/strong —
+   already partially wired via the router (#105/#108); make it total.
+4. **Failure semantics:** what happens when one agent in a chain fails —
+   degrade (drop a doorway), retry (pg-boss), or abort? Per-agent policy.
+5. **What Phase 1 explicitly does NOT build:** open-ended agent loops,
+   cross-user agents, tool-using agents — name them so scope holds.
+
+## How to do it
+1. Read §03 (topology), §09 (multi-agent) in `architecture/mnemo-deep-dive/`;
+   inventory the existing seams (`platform/model-router`, `recall/planner.ts`,
+   `recall/state-machine.ts`, the queue workers).
+2. Write ADR-0009 in `architecture/decisions/` (next free number; use the `/adr`
+   skill format) resolving the questions above with alternatives + revisit
+   triggers; add the row to `architecture/decisions/README.md`.
+3. File the implementation tickets (batch plan under `.github/issue-plans/`),
+   blocked appropriately, under epic #17.
+
+## Acceptance criteria
+- [ ] ADR-0009 merged with all five questions resolved (decision + rejected
+      alternatives + revisit trigger each).
+- [ ] ADR index row added; epic #17 body updated to link the ADR + tickets.
+- [ ] Implementation tickets filed with a blocked-by chain.
+"""
+
+# ═══════════════════ Deferred / client affordances (P2) ═════════════════════
+
+[[issues]]
+key = "recall-working-set-cache"
+title = "feat(recall): in-process LRU working-set session cache (§05.9, ADR-0007 OQ2)"
+milestone = "Phase 2 · Make it a company"
+labels = [
+  "priority: P2", "size: S", "scope: backend",
+  "module: recall", "type: feature",
+]
+blocked_by = []
+body = """
+**Goal:** a small in-process LRU keyed by conversation/session that caches the
+resolved candidate set + entities for a short TTL, so follow-up questions skip
+the full doorway fan-out.
+
+**Why now (and why P2):** ADR-0007 open question 2 decided this explicitly as a
+*separate, lower-priority ticket* — the read-path machine is **correct without
+it** (a miss just re-fans-out); this is latency only. Filed so the decision
+isn't lost.
+
+## How to do it
+1. Tiny LRU (no new dependency; a Map + max-size eviction) in
+   `apps/api/src/modules/memory/recall/`, keyed by the session/conversation id
+   the ask route already threads (#55), short TTL (~2 min).
+2. Cache the fused candidate list + seed entities after a completed ask; a
+   follow-up within TTL seeds the planner (biases doorway selection) instead of
+   re-running every retriever.
+3. Invalidate on capture (a new memory may belong in the working set).
+
+## Acceptance criteria
+- [ ] Follow-up ask within TTL performs fewer retriever calls (assert counts).
+- [ ] Cache miss / expiry falls back to the full fan-out — identical results.
+- [ ] Per ADR-0007's revisit trigger: move to Redis only when the API runs
+      multi-instance (note in code comment).
+
+**Blocked in practice by** the fusion state machine #141 (there is no fused
+candidate set to cache until RRF lands) — sequence after it.
+"""
+
+[[issues]]
+key = "mobile-private-toggle"
+title = "feat(mobile): private-capture toggle — actually use the privacy fence (ui-spec Part 6)"
+milestone = "Phase 2 · Make it a company"
+labels = [
+  "priority: P2", "size: S", "scope: mobile",
+  "module: capture", "type: ux",
+]
+blocked_by = []
+body = """
+**Goal:** let the user mark a capture private from the mobile capture screen.
+The entire backend privacy fence (ADR-0003, #110/#112) is live — but
+`apps/mobile/app/index.tsx` hardcodes `isPrivate: false`, so no real capture can
+ever exercise it.
+
+**Why now:** a trust invariant nobody can invoke is marketing, not privacy.
+Small, self-contained, high trust value.
+
+## How to do it
+1. A minimal toggle consistent with the capture screen's restraint doctrine
+   (ui-spec.md §M2: monochrome, no chrome): e.g. a small lock glyph near the
+   hint line, or a second composer action — design within the existing tokens,
+   no second palette.
+2. Thread the flag into both paths: text capture body (`isPrivate`) and
+   voice capture multipart field.
+3. Surface state honestly: when private is armed, the hint line reflects it
+   ("private — stays on this device's brain"); the ACK pill can differ subtly.
+4. Remember the toggle per-capture, NOT sticky-on (privacy by deliberate act;
+   avoid accidentally-everything-private).
+
+## Acceptance criteria
+- [ ] A private capture reaches the API with `isPrivate: true` (both text and
+      voice paths).
+- [ ] Encode fences fire (no vector, `privacy.embedding-skipped` in logs when a
+      third-party provider is configured); memory still findable via keyword
+      search.
+- [ ] Toggle resets after each send.
+- [ ] Visual stays inside the mobile token set (no new colors/icon fonts).
+"""
+
+[[issues]]
+key = "admin-delete-affordance"
+title = "feat(admin): delete affordance — soft-delete from the memory detail panel (ui-spec Part 6)"
+milestone = "Phase 2 · Make it a company"
+labels = [
+  "priority: P2", "size: S", "scope: frontend",
+  "module: admin", "type: ux",
+]
+blocked_by = []
+body = """
+**Goal:** a delete action in the admin memory-detail slide-over
+(`apps/admin/src/components/memory-detail.tsx`) wired to the existing
+`DELETE /memory/:id` soft-delete (tombstone #111) — with honest copy about what
+deletion means.
+
+**Why now:** the API path (tombstone → retention window → audited purge) shipped
+with #111 but there is no way for a human to invoke it. "Never lose a memory"
+must coexist with "the user can remove one" (§11/§12); right now only curl can.
+
+## How to do it
+1. A danger-styled action at the bottom of the detail panel (ui-spec tokens:
+   red-tinted like `ErrorBanner`, not a new palette) with a two-step confirm
+   (click → inline "really delete? it's recoverable for N days" → confirm).
+2. Call `DELETE /memory/:id`; on 204 close the slide-over and remove the row
+   from the list without a full refetch.
+3. Copy states the actual semantics: tombstoned now, hard-purged after the
+   retention window, unrecoverable after that.
+4. A tombstoned memory reached via a stale link renders the existing
+   "not found — may have been removed" state (already in the detail panel).
+
+## Acceptance criteria
+- [ ] Delete → 204 → row gone from the list; memory no longer recallable
+      (tombstone-aware recall already enforces this).
+- [ ] Confirm step required; Esc/backdrop cancels safely.
+- [ ] Copy mentions the recovery window (value from env/docs, not hardcoded
+      lies).
+- [ ] No cross-user deletion possible (route already owner-scoped; keep the
+      e2e assertion).
+"""

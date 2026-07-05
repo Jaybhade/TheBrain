@@ -1,4 +1,4 @@
-# ADR-0006: Nightly consolidation — a per-user, idempotent, resumable pg-boss workflow (compaction → summarize → re-tier → belief migration → insight mining)
+# ADR-0008: Nightly consolidation — a per-user, idempotent, resumable pg-boss workflow (compaction → summarize → re-tier → belief migration → insight mining)
 
 **Date:** 2026-07-01
 **Status:** Accepted
@@ -22,8 +22,8 @@ nights with zero data-loss incidents**" is a stated **Phase 1 exit criterion**
 Its inputs now exist or are designed. ADR-0001 (#74) gives the encoder's
 `summary`, `type`, `salience`, and `entities[]` — consolidation has nothing to
 consolidate until captures are typed/summarized objects rather than raw text.
-ADR-0003 (#78, heat-tiering) gives the `heat` recompute that **J3 reuses
-verbatim** over the corpus. ADR-0003 *already named* the orchestration choice as a
+ADR-0005 (#78, heat-tiering) gives the `heat` recompute that **J3 reuses
+verbatim** over the corpus. ADR-0005 *already named* the orchestration choice as a
 shared, deferred decision: "*Adopting Temporal is a separate §02.5 P08 graduation
 shared with consolidation (#81) — emulate idempotent+resumable batches on pg-boss
 first.*" This ADR records the consolidation design and **resolves #81's three open
@@ -64,7 +64,7 @@ belief supersession is **reversible** (tombstone + back-edge, never a hard delet
    │                   fragments → status='tombstoned', superseded_by, merged_from (reversible)
    ▼  J2 Summarize:    roll clusters up RAW→EPISODIC→SEMANTIC→THEMATIC; new object
    │                   carries derived_from[] back-edges to every source (no orphan summaries)
-   ▼  J3 Decay/re-tier: reuse ADR-0003 heat recompute over the corpus; re-embed objects
+   ▼  J3 Decay/re-tier: reuse ADR-0005 heat recompute over the corpus; re-embed objects
    │                   J1/J2 changed; migrate tiers under hysteresis+dwell
    ▼  J5 Belief migr.: new semantic objects vs stored beliefs on same subject/predicate →
    │                   agree | refine | contradict; supersede ONLY if newer AND +0.2 more
@@ -91,7 +91,7 @@ belief supersession is **reversible** (tombstone + back-edge, never a hard delet
    (episodic → semantic → thematic); the new object **must** carry `derived_from[]`
    back-edges to every source — a summary that can't cite its sources is a
    hallucination, and the edges let J3 re-embed when a source changes.
-4. **J3 Decay & re-tier (§08, §06):** reuse ADR-0003's `heat` recompute over the
+4. **J3 Decay & re-tier (§08, §06):** reuse ADR-0005's `heat` recompute over the
    corpus (`hl = HALF_LIFE[type]·(1+salience)`, `heat = clamp(rec·freq·salience)`),
    apply hysteresis+dwell tier moves, and re-embed the objects J1/J2 changed. This
    is a thin orchestration over the heat engine, not a reimplementation.
@@ -120,7 +120,7 @@ belief supersession is **reversible** (tombstone + back-edge, never a hard delet
 activities survive a pod dying mid-night and resume without re-running completed
 work). Temporal genuinely fits the shape — but standing up a Temporal cluster is
 new infrastructure that §10.6's "don't run five datastores day one" posture and
-ADR-0003's explicit deferral both argue against now. **Decision:** emulate the two
+ADR-0005's explicit deferral both argue against now. **Decision:** emulate the two
 properties we actually need on the pg-boss we already run:
 
 - **Idempotency** — the job's `singletonKey` is `consolidate:<user_id>:<night>`,
@@ -131,7 +131,7 @@ properties we actually need on the pg-boss we already run:
   unfinished job rather than re-running J1–J3. Each job is itself keyed by
   `(user_id, night, job)` so a re-executed job overwrites rather than duplicates.
 
-This is the same "emulate-then-graduate" stance ADR-0003/0004/0005 took. **Revisit
+This is the same "emulate-then-graduate" stance ADR-0005/0006/0007 took. **Revisit
 — and adopt Temporal — at the §02.5 P08 trigger** (shared with the rest of the
 scheduling plane): when per-user nightly fan-out outgrows a single API instance's
 pg-boss, or when the hand-rolled progress/resume bookkeeping starts costing more
@@ -177,7 +177,7 @@ semantic-object scans can't serve efficiently.
 
 | Option | Why considered | Why rejected |
 |---|---|---|
-| Adopt Temporal now (the spec's framing) | Durable/resumable workflow is exactly its job | New cluster/datastore vs §10.6's one-Postgres posture; ADR-0003 already deferred it to the shared P08 trigger — emulate the two properties we need on existing pg-boss, graduate later |
+| Adopt Temporal now (the spec's framing) | Durable/resumable workflow is exactly its job | New cluster/datastore vs §10.6's one-Postgres posture; ADR-0005 already deferred it to the shared P08 trigger — emulate the two properties we need on existing pg-boss, graduate later |
 | One big "consolidate" LLM/job call per night | Less plumbing | Can't test J1 clustering / J5 stance / J6 scoring in isolation; no resume granularity (a crash re-runs everything); no per-job idempotency — reproduces the anti-pattern the job split exists to avoid |
 | Hard-delete merged fragments / overwrite superseded beliefs | Smaller corpus, simpler | Violates §08's reversibility invariant and §11/§12 "never silently overwrite"; tombstone + `superseded_by`/`merged_from` keeps merges and belief changes undoable and auditable |
 | A dedicated `beliefs` table now | Clean belief model | Premature — a belief is a semantic object; a table adds a migration and a sync surface before we know the query shape. Use semantic objects + reversible edges; revisit on need |
@@ -201,7 +201,7 @@ semantic-object scans can't serve efficiently.
 - Each job is unit-testable on the seed corpus with fake providers (clustering,
   stance classification, insight scoring are all deterministic to assert), so CI
   stays offline and each ticket ships with a real test.
-- J3 **reuses** ADR-0003's heat recompute and J6 **feeds** ADR-0004's (§07)
+- J3 **reuses** ADR-0005's heat recompute and J6 **feeds** ADR-0004's (§07)
   notification policy — consolidation is the plane that closes the loop between
   tiering and nudging, not a silo.
 

@@ -2,30 +2,30 @@
 
 **Branch:** `fix/110-enforce-user-isolation-invariant`
 **Implements:** [#110](https://github.com/Jaybhade/TheBrain/issues/110) (isolation invariant) · [#112](https://github.com/Jaybhade/TheBrain/issues/112) (privacy fence for embedding/summarize)
-**Authority:** [ADR-0003 — Privacy foundations](architecture/decisions/0003-privacy-foundations.md)
-**Status:** In review
+**Authority:** [ADR-0003 — Privacy foundations](../decisions/0003-privacy-foundations.md)
+**Status:** Implemented — merged to `main` in `df4b546`
 **Date:** 2026-07-01
 
 ---
 
 ## 1. Summary
 
-This change turns two privacy guarantees from *conventions a future author could forget*
-into *structural properties the compiler and the query engine enforce*:
+This change turns two privacy guarantees from _conventions a future author could forget_
+into _structural properties the compiler and the query engine enforce_:
 
 1. **User isolation.** Every repository read now takes `userId` as a required argument and
-   pushes it into the SQL `WHERE` clause. A cross-user read is impossible to *express*
-   (omitting `userId` is a compile error) and impossible to *return* (the owner predicate
+   pushes it into the SQL `WHERE` clause. A cross-user read is impossible to _express_
+   (omitting `userId` is a compile error) and impossible to _return_ (the owner predicate
    lives in the query, not in an `if (row.userId !== caller)` a caller might skip).
 
-2. **The encoder privacy fence.** A *private* memory's text never reaches a third-party
+2. **The encoder privacy fence.** A _private_ memory's text never reaches a third-party
    API. The encoder's three off-box steps — LLM summarize (#97), entity/tag extraction
    (#98), and embedding — each route through a single choke point that drops to a
    local/no-op path when the provider is third-party. Private memories stay recallable
    through the in-Postgres keyword/FTS doorway (#79) instead of vector search.
 
 Both are **trust invariants** that must hold from the first real user, so per ADR-0003 they
-are *not* gated on the Phase 0 exit (#73) — they depend on nothing in the Phase 1 DAG.
+are _not_ gated on the Phase 0 exit (#73) — they depend on nothing in the Phase 1 DAG.
 
 ---
 
@@ -37,23 +37,24 @@ load-bearing. Before this change, two gaps existed:
 
 - **Isolation by convention.** `MemoryRepository.findById(id)` and `getEmbedding(id)` were
   unscoped by-id lookups. The service layer compensated with a post-hoc check
-  (`if (memory.userId !== userId) return null`), but nothing stopped a *new* repository
+  (`if (memory.userId !== userId) return null`), but nothing stopped a _new_ repository
   method — or a new caller of an existing one — from reading another user's row. The guard
   lived in the caller's discipline, not in the type system or the query.
 
 - **The embedding privacy gap.** Recall already strips private memories from the LLM
-  *answer* context (the `publicHits` filter in `memory.service.ts`, §13.7). But the encode
+  _answer_ context (the `publicHits` filter in `memory.service.ts`, §13.7). But the encode
   path embedded **every** memory — including private ones — through whatever provider was
   configured, which in production is a third party (OpenAI / Voyage). #97 then added a
   summarize stage, and #98 an entity/tag extraction stage, that each send text to a
   third-party LLM as well. All three are off-box egress of private text: a privacy-fence
-  gap that had to close *before* any real private data exists.
+  gap that had to close _before_ any real private data exists.
 
 ---
 
 ## 3. Goals / Non-goals
 
 ### Goals
+
 - Make `userId` a **mandatory, type-enforced predicate** on every repository read.
 - Prove a cross-user read is neither expressible (compile-time) nor returnable (runtime).
 - Route all encoder off-box steps (summarize, extract, embed) through a single privacy choke point.
@@ -61,8 +62,9 @@ load-bearing. Before this change, two gaps existed:
 - Keep private memories **findable** via the keyword/FTS doorway despite having no vector.
 
 ### Non-goals (explicitly deferred)
+
 - **Local embedding model.** Until one is wired (Phase 2 vault, #21), a private memory has
-  *no* vector and loses semantic recall. This is the accepted trade-off in ADR-0003 §RQ1:
+  _no_ vector and loses semantic recall. This is the accepted trade-off in ADR-0003 §RQ1:
   never trade privacy for recall quality.
 - **Envelope encryption / vault tier / crypto-shred** — Phase 2, epic #21.
 - **Soft-delete tombstone + purge job** — separate ticket #111, already landed on `main`
@@ -74,7 +76,7 @@ load-bearing. Before this change, two gaps existed:
 
 ### 4.1 The user-isolation invariant (#110)
 
-**Principle:** scoping is *structural*, not a convention. The owner predicate is in the
+**Principle:** scoping is _structural_, not a convention. The owner predicate is in the
 query, and the `userId` argument is required by type.
 
 `apps/api/src/modules/memory/memory.repository.ts`:
@@ -103,18 +105,25 @@ because the repository already filtered structurally:
 ```ts
 // memory.service.ts — getById
 const memory = await memoryRepository.findById(userId, id);
-if (!memory) return null;   // was: if (!memory || memory.userId !== userId)
+if (!memory) return null; // was: if (!memory || memory.userId !== userId)
 ```
 
 #### Threading the owner through async workers
 
 The catch with structural scoping: the **async workers** (encode, voice-encode, reminder)
-read the row *after* the request has returned, so they no longer have a request context to
+read the row _after_ the request has returned, so they no longer have a request context to
 derive `userId` from. The owner therefore travels **in the job payload**:
 
 ```ts
-interface EncodeJob       { memoryId: string; userId: string; }
-interface VoiceEncodeJob  { memoryId: string; audioPath: string; userId: string; }
+interface EncodeJob {
+  memoryId: string;
+  userId: string;
+}
+interface VoiceEncodeJob {
+  memoryId: string;
+  audioPath: string;
+  userId: string;
+}
 ```
 
 - `memory.controller.ts` captures `const owner = userId(req)` and passes it to
@@ -122,7 +131,7 @@ interface VoiceEncodeJob  { memoryId: string; audioPath: string; userId: string;
 - The reminder worker already had `userId` in scope (`scheduleReminder(memoryId, userId, …)`)
   and now uses `findById(userId, memoryId)` instead of an unscoped lookup.
 
-Result: **every** row read in the codebase — request path *and* background workers — is
+Result: **every** row read in the codebase — request path _and_ background workers — is
 owner-scoped, with no unscoped `findById` remaining.
 
 ### 4.2 The encoder privacy fence (#112)
@@ -132,8 +141,12 @@ owner-scoped, with no unscoped `findById` remaining.
 Both provider interfaces gain a `readonly isThirdParty: boolean`:
 
 ```ts
-interface EmbeddingProvider { readonly isThirdParty: boolean; /* … */ }
-interface LlmProvider       { readonly isThirdParty: boolean; /* … */ }
+interface EmbeddingProvider {
+  readonly isThirdParty: boolean; /* … */
+}
+interface LlmProvider {
+  readonly isThirdParty: boolean; /* … */
+}
 ```
 
 - OpenAI / Voyage / Claude providers set `isThirdParty = true` (text leaves the box).
@@ -146,7 +159,7 @@ The encoder's three off-box steps each route through a guarded function in `enco
 export async function embedForEncode(provider, { isPrivate, text }) {
   if (isPrivate && provider.isThirdParty) {
     logger.info({ event: 'privacy.embedding-skipped' }, '…privacy fence #112');
-    return null;                       // no vector persisted; FTS doorway carries recall
+    return null; // no vector persisted; FTS doorway carries recall
   }
   const [vector] = await provider.embed([text]);
   return vector ?? null;
@@ -155,7 +168,7 @@ export async function embedForEncode(provider, { isPrivate, text }) {
 export async function summarizeForEncode(provider, { isPrivate, text }) {
   if (isPrivate && provider.isThirdParty) {
     logger.info({ event: 'privacy.summarize-skipped' }, '…privacy fence #112');
-    return text;                       // raw text is its own summary; never leaves the box
+    return text; // raw text is its own summary; never leaves the box
   }
   return provider.summarize(text);
 }
@@ -222,11 +235,11 @@ vector is persisted.
 
 Three test suites, layered by what they prove and what they cost:
 
-| Suite | Kind | Proves |
-|---|---|---|
-| `memory/privacy-fence.test.ts` | **Pure** (no DB, no network) | Spy providers record every text they receive. A third-party `embed`/`summarize`/`extract` is **never called** with a private memory's text; a public memory and a local provider behave normally. |
-| `test/user-isolation.integration.test.ts` | **Integration** (test DB) | Over a 2-user fixture: `findById`/`getEmbedding` return the row to its owner but `null` across users. Plus a **compile-time** assertion (`@ts-expect-error`) that an id-only read does not type-check. |
-| `test/privacy-keyword-doorway.integration.test.ts` | **Integration** (test DB) | A private memory captured via the HTTP API is still returned by the owner-scoped keyword doorway (`search`) — privacy never means "lost". |
+| Suite                                              | Kind                         | Proves                                                                                                                                                                                                 |
+| -------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory/privacy-fence.test.ts`                     | **Pure** (no DB, no network) | Spy providers record every text they receive. A third-party `embed`/`summarize`/`extract` is **never called** with a private memory's text; a public memory and a local provider behave normally.      |
+| `test/user-isolation.integration.test.ts`          | **Integration** (test DB)    | Over a 2-user fixture: `findById`/`getEmbedding` return the row to its owner but `null` across users. Plus a **compile-time** assertion (`@ts-expect-error`) that an id-only read does not type-check. |
+| `test/privacy-keyword-doorway.integration.test.ts` | **Integration** (test DB)    | A private memory captured via the HTTP API is still returned by the owner-scoped keyword doorway (`search`) — privacy never means "lost".                                                              |
 
 The compile-time half of the invariant is the key novelty: the test declares (but never
 invokes) a closure containing `await memoryRepository.findById('id-only')` annotated with
@@ -242,12 +255,12 @@ present.
 
 ## 7. Alternatives considered
 
-| Option | Why rejected |
-|---|---|
-| Keep per-method `userId` checks (status quo) | A new method silently forgets the predicate — no structural guarantee. Type + query enforcement is the cheapest, strongest correctness win. |
-| Embed private memories with a **local** model now | No local embedder is wired; adding one is Phase 2 (#21). Exclude from third-party embedding; FTS recall in the interim. |
-| Encrypt private text before embedding | Doesn't help — a third party still receives ciphertext it could correlate; and the semantic vector would be meaningless. Out of scope vs. the envelope-encryption vault (#21). |
-| Derive `userId` in the worker from the row itself | Circular: the worker would need an unscoped read to *get* the row whose owner it wants to scope by. Threading the owner through the job payload keeps every read scoped. |
+| Option                                            | Why rejected                                                                                                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Keep per-method `userId` checks (status quo)      | A new method silently forgets the predicate — no structural guarantee. Type + query enforcement is the cheapest, strongest correctness win.                                    |
+| Embed private memories with a **local** model now | No local embedder is wired; adding one is Phase 2 (#21). Exclude from third-party embedding; FTS recall in the interim.                                                        |
+| Encrypt private text before embedding             | Doesn't help — a third party still receives ciphertext it could correlate; and the semantic vector would be meaningless. Out of scope vs. the envelope-encryption vault (#21). |
+| Derive `userId` in the worker from the row itself | Circular: the worker would need an unscoped read to _get_ the row whose owner it wants to scope by. Threading the owner through the job payload keeps every read scoped.       |
 
 ---
 
@@ -279,8 +292,8 @@ present.
 
 ## 10. References
 
-- [ADR-0003 — Privacy foundations](architecture/decisions/0003-privacy-foundations.md)
-- [ADR-0001 — Encoder pipeline](architecture/decisions/0001-encoder-pipeline.md)
+- [ADR-0003 — Privacy foundations](../decisions/0003-privacy-foundations.md)
+- [ADR-0001 — Encoder pipeline](../decisions/0001-encoder-pipeline.md)
 - §03.8 (isolation invariant), §11/§12 (never lose / never expose), §13.7 (`isPrivate`
   recall stripping) — `architecture/mnemo-deep-dive/`
 - Issues: #110 (isolation), #112 (privacy fence), #97 (encoder summarize stage),

@@ -1,4 +1,4 @@
-# ADR-0003: Per-type heat + a continuous tiering engine (text-only HOT/WARM/COOL)
+# ADR-0005: Per-type heat + a continuous tiering engine (text-only HOT/WARM/COOL)
 
 **Date:** 2026-06-30
 **Status:** Accepted

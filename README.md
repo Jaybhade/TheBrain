@@ -7,43 +7,57 @@ the right moment. This is the Turborepo monorepo that implements the architectur
 > Four verbs — **capture · remember · inform · ask** — over one memory substrate.
 > Every memory carries a recomputed **heat** score that decides its storage tier and recall rank.
 
-## Phase 0 status
+## Roadmap status
 
-The single gate that decides when Phase 0 is **done** — and therefore when we start
-*implementing* Phase 1 ("make it a brain"). Per §13.2, the gate is not a dashboard metric;
-it is _"do you reach for it without being told to."_ When all five are met, [#73](https://github.com/Jaybhade/TheBrain/issues/73)
-is closed — and that close is the signal to begin Phase 1.
+**Phase 0 ("prove the loop") is complete** — the exit gate
+[#73](https://github.com/Jaybhade/TheBrain/issues/73) closed on 2026-06-30 with all 22
+Phase 0 issues done. The five §13.2 dogfood criteria (daily unprompted use, capture →
+recallable < 10s, a week of on-time reminders, ACK p95 < 400ms, one correct "forgotten"
+recall) gated it. ACK p95 stays **measured, not asserted**: every `POST /capture` records
+its latency into a bounded in-memory reservoir
+(`apps/api/src/modules/memory/ack-latency.ts`), exposed at `GET /admin/stats` →
+`captureAckLatency.p95`.
 
-_Tracking since 2026-06-29._
+**Phase 1 ("make it a brain") is in progress.** All eight design ADRs are accepted and
+ticketed (see the [ADR index](architecture/decisions/README.md)); most of the substrate
+has landed on `main`:
 
-| ✓ | Exit criterion (§13.2) | Status / date |
-| --- | --- | --- |
-| ☐ | Founder uses it **daily, unprompted, for 14 consecutive days**. | not yet |
-| ☐ | **capture → recallable in < 10s** (spoken thought findable before you put the phone down). | not yet |
-| ☐ | At least one reminder fires **reliably and on time, end-to-end, for a week with zero misses**. | not yet |
-| ☐ | **ACK latency p95 < 400ms** — capture never feels like it's "thinking". | measuring |
-| ☐ | Asked it something you'd **forgotten** and it answered correctly **at least once**. | not yet |
+| Plane                                 | State                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Encoder pipeline (ADR-0001)           | **Partial** — summary + content-hash re-embed, entity/tag extraction, real salience/confidence, attention gate shipped. Open: real 5-type classifier [#96](https://github.com/Jaybhade/TheBrain/issues/96), per-type `typeAttrs` [#100](https://github.com/Jaybhade/TheBrain/issues/100), multi-object split [#102](https://github.com/Jaybhade/TheBrain/issues/102), `encoder_version` backfill [#103](https://github.com/Jaybhade/TheBrain/issues/103).                                                                                                                                                                                                                                                                |
+| Model router + cost guards (ADR-0002) | **Done** — fast/strong class routing, per-user & per-route budget caps, per-call cost telemetry at `/admin/stats`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Privacy foundations (ADR-0003)        | **Done** — type-enforced `userId` scoping on every read, soft-delete tombstone + audited purge, encoder privacy fence ([design doc](architecture/designs/0110-user-isolation-privacy-fence.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Notification policy (ADR-0004)        | **Partial** — unified delivery + idempotent key, quiet-hours hold, token-bucket backpressure, morning digest shipped. Open: triage scorer [#115](https://github.com/Jaybhade/TheBrain/issues/115), deadline-decay ramp [#119](https://github.com/Jaybhade/TheBrain/issues/119), dismissal feedback loop [#120](https://github.com/Jaybhade/TheBrain/issues/120).                                                                                                                                                                                                                                                                                                                                                         |
+| Heat / tiering engine (ADR-0005)      | **Done** — per-type half-lives, on-access re-warm to HOT, scheduled per-user recompute + re-tier, hysteresis + dwell, TTL-accelerated forgetting GC (never deletes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Retrieval doorways (ADR-0006)         | **Done** — keyword (FTS + `pg_trgm`), temporal (B-tree range), and graph (entity/edge tables + recursive-CTE walk) retrievers, all owner-scoped, all in Postgres.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Read-path state machine (ADR-0007)    | **In progress** — query planner shipped; `ask` still answers from the vector doorway alone until fusion lands: RRF [#141](https://github.com/Jaybhade/TheBrain/issues/141) → rerank [#142](https://github.com/Jaybhade/TheBrain/issues/142) → grounded reconstruction + citation verifier [#143](https://github.com/Jaybhade/TheBrain/issues/143)/[#144](https://github.com/Jaybhade/TheBrain/issues/144) → confidence bands [#145](https://github.com/Jaybhade/TheBrain/issues/145) → spreading activation [#146](https://github.com/Jaybhade/TheBrain/issues/146) → recall-is-rewrite [#147](https://github.com/Jaybhade/TheBrain/issues/147) → held-out eval [#148](https://github.com/Jaybhade/TheBrain/issues/148). |
+| Nightly consolidation (ADR-0008)      | **Not started, fully ticketed** — epic [#15](https://github.com/Jaybhade/TheBrain/issues/15): harness [#197](https://github.com/Jaybhade/TheBrain/issues/197) → J1 [#198](https://github.com/Jaybhade/TheBrain/issues/198) → J2 [#199](https://github.com/Jaybhade/TheBrain/issues/199) · J3 [#200](https://github.com/Jaybhade/TheBrain/issues/200) · J5 [#201](https://github.com/Jaybhade/TheBrain/issues/201) · J6 [#202](https://github.com/Jaybhade/TheBrain/issues/202) · reversal [#203](https://github.com/Jaybhade/TheBrain/issues/203); waits on the encoder classifier (#96) writing real types to consolidate.                                                                                              |
+| Multi-agent system                    | **Design pass filed** — [#205](https://github.com/Jaybhade/TheBrain/issues/205) (→ ADR-0009) under epic [#17](https://github.com/Jaybhade/TheBrain/issues/17).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-**ACK p95 is measured, not asserted.** Each `POST /capture` records its ACK latency into a
-bounded in-memory reservoir (`apps/api/src/modules/memory/ack-latency.ts`); the rolling
-summary is exposed at `GET /admin/stats` → `captureAckLatency.p95` (also `count`, `p50`,
-`max`). Mark the criterion met once p95 settles below 400ms over real daily use.
+**Phase 1 exit criteria (§13.2)** — tracked on the gate issue
+[#204](https://github.com/Jaybhade/TheBrain/issues/204) (the successor to #73); closing
+it is the signal to start Phase 2 ("make it a company"):
 
-**Deliberately faked in Phase 0** (these are Phase 1/2, _not_ gate requirements): no
-tiering · no triage (one dumb reminder rule) · no graph · no consolidation · no
-multi-agent · no encryption tier.
+- Proactive recall fires usefully: ≥ 1 unprompted surfacing/week rated "glad it told me".
+- Tiering cuts cost: > 70% of the corpus demoted to WARM/COOL, HOT recall sub-200ms.
+- Nightly consolidation runs unattended for 14 nights with zero data-loss incidents.
+- Graph-walk recall beats pure-vector on a held-out question set (#148).
+- Notification dismissal rate < 20%.
 
-**Running notes** — update as evidence lands:
-- Daily-use streak: _0 days (start tracking on first unprompted daily use)._
-- First correct "forgotten" recall: _not yet — record the date + what it surfaced._
+**Still deliberately deferred to Phase 2** (epics filed, not started): the vault /
+per-memory encryption ([#21](https://github.com/Jaybhade/TheBrain/issues/21)), dedicated
+Qdrant + Neo4j ([#20](https://github.com/Jaybhade/TheBrain/issues/20)), the CI-gated
+recall eval harness ([#22](https://github.com/Jaybhade/TheBrain/issues/22)), and the
+edge/product/cognition service split ([#19](https://github.com/Jaybhade/TheBrain/issues/19)).
 
 ## Architecture
 
 Two clients talk to one Express **modular monolith**. Writes are acknowledged fast and the
-heavy work (embed + classify) is handed to a **durable pg-boss queue** backed by Postgres,
-so a capture never blocks on a model call. All AI dependencies sit behind **provider
-interfaces** that fall back to deterministic fakes when no key is set — dev, CI, and tests
-run fully offline.
+heavy work (summarize + extract + embed) is handed to **durable pg-boss queues** backed by
+Postgres, so a capture never blocks on a model call. Every model call routes through the
+**model router** (fast/strong class per call site, per-user budget caps, cost telemetry),
+and all AI dependencies sit behind **provider interfaces** that fall back to deterministic
+fakes when no key is set — dev, CI, and tests run fully offline.
 
 ```mermaid
 graph TB
@@ -55,20 +69,21 @@ graph TB
     subgraph api["apps/api — Express 5 modular monolith"]
         direction TB
         auth["auth<br/><i>JWT access+refresh · bcrypt</i>"]
-        memory["memory<br/><i>capture · remember · ask</i>"]
-        notif["notifications<br/><i>reminders · push tokens</i>"]
-        adminmod["admin<br/><i>service status · metrics</i>"]
+        memory["memory<br/><i>capture · remember · ask<br/>heat · tiers · doorways</i>"]
+        notif["notifications<br/><i>reminders · quiet-hours ·<br/>backpressure · digest</i>"]
+        adminmod["admin<br/><i>service status · stats ·<br/>ACK p95 · model cost</i>"]
         health["health<br/><i>liveness</i>"]
+        router["platform/model-router<br/><i>fast/strong classes ·<br/>budget caps · cost log</i>"]
     end
 
     subgraph shared["Shared packages"]
         types["@thebrain/types<br/><i>zod contracts</i>"]
-        core["@thebrain/core<br/><i>heat · tiers · scoring</i>"]
+        core["@thebrain/core<br/><i>heat fn · hysteresis ·<br/>retrieval scoring</i>"]
     end
 
-    subgraph data["Stateful infra"]
-        pg[("Postgres<br/>+ pgvector<br/><i>HNSW cosine</i>")]
-        queue{{"pg-boss queues<br/><i>encode · reminders</i>"}}
+    subgraph data["Stateful infra — one Postgres"]
+        pg[("Postgres + pgvector<br/><i>HNSW cosine · FTS GIN ·<br/>pg_trgm · entity/edge tables</i>")]
+        queue{{"pg-boss queues<br/><i>encode · voice-encode · reminders ·<br/>heat-recompute · digest-flush · purge</i>"}}
     end
 
     subgraph providers["Provider interfaces — real-when-keyed, else fake"]
@@ -86,11 +101,12 @@ graph TB
     notif --> pg
     memory -->|"enqueue encode"| queue
     notif  -->|"enqueue delayed reminder"| queue
-    queue -.->|"worker drains"| memory
+    queue -.->|"workers drain"| memory
     queue -.->|"worker fires"| notif
 
-    memory --> embed
-    memory --> llm
+    memory --> router
+    router --> embed
+    router --> llm
     memory --> stt
     notif  --> push
     embed --> pg
@@ -105,11 +121,31 @@ graph TB
     class embed,llm,stt,push ext;
 ```
 
+**Recall doorways.** The memory store is reachable through four owner-scoped retrievers
+(ADR-0006), all inside the one Postgres: **vector** (pgvector HNSW cosine over the
+summary embedding), **keyword** (FTS `websearch_to_tsquery` + `pg_trgm` fuzzy fallback),
+**temporal** (B-tree range + last/first occurrence), and **graph** (`entities` +
+`memory_entities` edge tables walked by a recursive CTE, depth ≤ 2). The query planner
+(ADR-0007) classifies each question into a retrieval plan; fusing the doorway lists
+(RRF → rerank → confidence bands) is the in-flight remainder of Phase 1's read path —
+until it lands, `ask` answers from the vector doorway alone.
+
+**Heat & tiers.** Every memory carries a heat score — `exp(−λ·Δt) · log(1+freq) ·
+salience` with a per-type half-life (prospective 3d → semantic 365d) — bucketed into
+five tiers (`hot ≥ 0.60 · warm ≥ 0.30 · cool ≥ 0.12 · cold ≥ 0.04 · frozen`). A
+scheduled pg-boss job recomputes stale heat per user in 500-row batches and re-tiers
+under a hysteresis dead-band + per-tier dwell; any recall re-warms straight to HOT.
+Past `ttl_at`, the forgetting GC accelerates decay — it demotes and de-prioritizes,
+but **never deletes**. COLD/FROZEN are computed bands only until object storage lands
+(Phase 2).
+
 ### Capture → recall data flow
 
 The write path returns immediately; encoding happens asynchronously so the memory becomes
-searchable a moment later. The read path embeds the question, does a vector search, and
-grounds the LLM answer only in the memories it retrieved.
+searchable a moment later. The encode worker runs a staged pipeline — attention gate,
+summarize, entity/tag extraction, embed-off-summary, graph sync, heat — with every
+off-box step behind the **privacy fence**: a private memory's text never reaches a
+third-party provider (it stays recallable via the in-Postgres keyword doorway instead).
 
 ```mermaid
 sequenceDiagram
@@ -117,27 +153,30 @@ sequenceDiagram
     participant U as 📱 User
     participant API as memory module
     participant Q as pg-boss (encode)
-    participant E as Embedding / LLM
+    participant E as Providers (via model router)
     participant DB as Postgres + pgvector
 
     Note over U,DB: capture (write — fast ack)
     U->>API: POST /capture (text, or voice→STT transcript)
-    API->>DB: INSERT memory (status=active, embedding=null)
-    API->>Q: enqueue encode(memoryId)
-    API-->>U: 201 Created (id) — returns before encoding
-    Q->>E: embed + classify transcript
-    E-->>Q: vector(1024) + typeAttrs + heat
-    Q->>DB: UPDATE memory SET embedding, heat, summary
+    API->>DB: INSERT memory (status=active, encodeState=pending)
+    API->>Q: enqueue encode(memoryId, userId)
+    API-->>U: 202 Accepted (id) — returns before encoding
+    Q->>Q: attention gate (drop filler / self-cancel / near-dup)
+    Q->>E: summarize + extract entities/tags (fast class, privacy-fenced)
+    Q->>E: embed(summary) — skipped on content-hash cache hit or fence
+    E-->>Q: vector(1024) + summary + entities[] + tags[]
+    Q->>DB: UPDATE memory · upsert entities + memory_entities edges · heat
 
     Note over U,DB: ask (read — grounded answer)
     U->>API: POST /ask (question)
+    API->>API: query planner → retrieval plan
     API->>E: embed(question)
-    E-->>API: query vector
-    API->>DB: vector search (cosine, heat-ranked, owner-scoped)
+    API->>DB: vector doorway (cosine, owner-scoped; fusion of all four doorways is in flight, #141+)
     DB-->>API: top-k memories above RECALL_MIN_SCORE
-    API->>E: answer using only retrieved context
+    API->>E: answer using only retrieved public context (strong class)
     E-->>API: grounded answer (or "I don't know")
     API-->>U: answer + citations
+    API->>DB: re-warm hit memories → HOT (access bump)
 ```
 
 ## Layout
@@ -150,10 +189,13 @@ TheBrain/
 │   └── api/       Express 5 — modular monolith (auth + memory + health)
 ├── packages/
 │   ├── types/             @thebrain/types  — zod contracts shared across every surface
-│   ├── core/              @thebrain/core   — heat fn, tier buckets, retrieval scoring
+│   ├── core/              @thebrain/core   — heat fn, hysteresis, retrieval scoring
 │   ├── typescript-config/  shared tsconfig bases
 │   └── eslint-config/      shared flat ESLint configs
-└── architecture/   design docs (the master spec + 13 deep dives)
+└── architecture/
+    ├── mnemo-deep-dive/   the master spec — 13 chapters (§01–§13)
+    ├── decisions/         ADRs 0001–0008 (see the index README there)
+    └── designs/           implementation design docs for landed changes
 ```
 
 All TypeScript. Cross-platform shapes (the memory object, the four verbs, auth DTOs, the
@@ -168,11 +210,18 @@ controller → service → repository. Adding a feature means writing a module a
 it in `src/app.ts`; nothing else changes. Each module is independently extractable into its
 own service later (the path to the cognition/edge split in the spec).
 
-Included modules:
+Included modules (plus `src/platform/model-router`, the cross-module chokepoint every
+LLM/embedding call routes through):
 
-- **auth** — register / login / refresh / me, JWT access+refresh, bcrypt hashing, `requireAuth`
-  & `requireRole` guards reused by other modules.
-- **memory** — the four verbs (`capture`, list/`remember`, `ask`), owner-scoped, heat-aware.
+- **auth** — register / login / refresh / logout / me, JWT access+refresh, bcrypt hashing,
+  `requireAuth` & `requireRole` guards reused by other modules.
+- **memory** — the four verbs (`capture` incl. voice, list/`remember`, `ask`, soft
+  `DELETE`), owner-scoped and heat-aware; owns the encode/heat-recompute/purge workers
+  and the four retrieval doorways.
+- **notifications** — reminder scheduling and delivery: push-token registration, quiet-hours
+  hold, token-bucket backpressure, morning digest coalescing, idempotent delivery keys.
+- **admin** — `GET /stats` (user/memory counts by tier, capture ACK p95, model cost) and
+  `GET /health` (backing-service probes; redis/nats report `reserved`).
 - **health** — liveness.
 
 ## Prerequisites
@@ -261,11 +310,11 @@ for a lean per-app context) and wait for the backing services to report healthy 
 `depends_on: condition: service_healthy`. The app services live under the compose `apps`
 profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds the apps.
 
-| Endpoint | URL |
-| --- | --- |
-| API | http://localhost:4000/api/health |
-| Admin | http://localhost:3000 |
-| NATS monitoring | http://localhost:8222 |
+| Endpoint        | URL                              |
+| --------------- | -------------------------------- |
+| API             | http://localhost:4000/api/health |
+| Admin           | http://localhost:3000            |
+| NATS monitoring | http://localhost:8222            |
 
 > **Mobile (Expo) is intentionally excluded** from the containerised stack — it runs via
 > Expo tooling (`pnpm --filter @thebrain/mobile dev`) on the host, not as a server
@@ -274,11 +323,13 @@ profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds t
 ## Privacy & secrets
 
 ### Encryption at rest
+
 - **Managed Postgres (Neon):** AES-256 encryption at rest is on by default — no action needed.
 - **Local dev (Docker):** data is stored unencrypted on the host volume. This is acceptable for development; never run local dev with real personal data.
 - **Audio (voice capture):** text-only storage for now (#46) — uploaded audio is transcribed then discarded, never persisted. The `rawRef` column is reserved (always null) for when object storage returns.
 
 ### Secrets management
+
 Never commit a real secret. `.env` is gitignored. `.env.example` holds only placeholder values — copy it and fill in real secrets locally:
 
 ```bash
@@ -291,17 +342,32 @@ openssl rand -hex 32   # paste into JWT_REFRESH_SECRET
 In production, inject secrets via your secret manager (Doppler, AWS Secrets Manager, etc.) rather than `.env` files.
 
 ### Private memories (`isPrivate`)
-A memory marked `isPrivate: true` is **never** sent to a third-party model (embedding API or LLM). In Phase 0 this means private memories are excluded from all LLM answer contexts. The Phase 2 roadmap adds on-device embedding so private memories can be recalled without any network call.
+
+A memory marked `isPrivate: true` is **never** sent to a third-party model. This is
+enforced structurally, not by convention (ADR-0003, [design doc](architecture/designs/0110-user-isolation-privacy-fence.md)):
+
+- Every provider carries an `isThirdParty` flag, and the encoder's three off-box steps
+  (summarize, entity/tag extraction, embedding) each pass through a fenced choke point
+  that no-ops for private memories on third-party providers — so a private memory gets
+  no vector, no third-party summary, and no extracted entities.
+- It stays **findable** through the in-Postgres keyword/FTS doorway (owner-scoped, never
+  leaves the database) and is stripped from every LLM answer context on recall.
+- Separately, **user isolation is compile-time enforced**: every repository read requires
+  `userId` and pushes it into the SQL predicate — a cross-user read is neither
+  expressible nor returnable.
+
+The Phase 2 vault ([#21](https://github.com/Jaybhade/TheBrain/issues/21)) adds on-device
+embedding so private memories regain semantic recall without any network call.
 
 ## Workspace tasks
 
-| Command | What it does |
-| --- | --- |
-| `pnpm build` | Build every package & app (Turbo, dependency-ordered) |
-| `pnpm dev` | Run all dev servers |
-| `pnpm lint` | ESLint across the workspace |
-| `pnpm type-check` | `tsc --noEmit` across the workspace |
-| `pnpm format` | Prettier write |
+| Command           | What it does                                          |
+| ----------------- | ----------------------------------------------------- |
+| `pnpm build`      | Build every package & app (Turbo, dependency-ordered) |
+| `pnpm dev`        | Run all dev servers                                   |
+| `pnpm lint`       | ESLint across the workspace                           |
+| `pnpm type-check` | `tsc --noEmit` across the workspace                   |
+| `pnpm format`     | Prettier write                                        |
 
 Shared packages (`types`, `core`) compile to `dist/` and are built before the apps via
 Turbo's `^build` dependency.
