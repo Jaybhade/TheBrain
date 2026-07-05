@@ -1,5 +1,10 @@
 import type { ConversationTurn, Entity, EntityRole } from '@thebrain/types';
-import type { LlmProvider } from './provider.js';
+import type {
+  LlmProvider,
+  ReconstructEvidence,
+  ReconstructMode,
+  ReconstructResult,
+} from './provider.js';
 
 /** Lowercased temporal words that always classify as role 'time'. */
 const TIME_WORDS = new Set([
@@ -127,6 +132,42 @@ export class FakeLlmProvider implements LlmProvider {
       answer: `${lead}: ${snippets.join(' ')}`,
       usedIds: contexts.map((c) => c.id),
     };
+  }
+
+  /**
+   * Deterministic, network-free grounded reconstruction (§05.5, #143). NOT a real
+   * LLM — it composes a grounded answer straight from the evidence summaries,
+   * attaching each summary's `[id]` inline so the citation invariant holds offline
+   * (every factual span carries a real, retrieved id — nothing invented):
+   *  - `single_answer`: answer from the TOP evidence item, one cited claim.
+   *  - `cluster_summary`: roll up EVERY evidence item, each span cited in order.
+   * `citedIds` are exactly the ids it cited (a subset of the provided evidence).
+   * History (#55) is accepted for signature parity but ignored (determinism).
+   * Real reconstruction quality is the Claude/OpenAI provider's job. Callers skip
+   * this on an empty corpus, so `evidence` is expected non-empty; an empty list
+   * defensively yields an empty, uncited answer rather than throwing.
+   */
+  async reconstruct(
+    _query: string,
+    evidence: ReconstructEvidence[],
+    mode: ReconstructMode,
+    _history?: ConversationTurn[],
+  ): Promise<ReconstructResult> {
+    if (evidence.length === 0) return { answer: '', citedIds: [] };
+
+    const cite = (e: ReconstructEvidence) => `${e.summary.trim()} [${e.id}]`;
+
+    if (mode === 'cluster_summary') {
+      // Roll up across every clustered memory, each span attributed.
+      return {
+        answer: `Across ${evidence.length} memories: ${evidence.map(cite).join('; ')}.`,
+        citedIds: evidence.map((e) => e.id),
+      };
+    }
+
+    // single_answer: the pinpoint answer rests on the top evidence item.
+    const top = evidence[0]!;
+    return { answer: `${cite(top)}.`, citedIds: [top.id] };
   }
 
   /**

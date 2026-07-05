@@ -1,6 +1,16 @@
 import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
-import { EXTRACT_SYSTEM_PROMPT, parseExtractResponse, type LlmProvider } from './provider.js';
+import {
+  EXTRACT_SYSTEM_PROMPT,
+  extractCitedIds,
+  formatReconstructEvidence,
+  parseExtractResponse,
+  reconstructSystemPrompt,
+  type LlmProvider,
+  type ReconstructEvidence,
+  type ReconstructMode,
+  type ReconstructResult,
+} from './provider.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -91,6 +101,56 @@ export class ClaudeProvider implements LlmProvider {
     // Couldn't parse JSON — fall back to the raw text and treat all provided
     // contexts as cited (the answer was grounded in them by construction).
     return { answer: text || `I don't have a memory about "${query}".`, usedIds: [...providedIds] };
+  }
+
+  /**
+   * Grounded reconstruction (§05.5, #143). Re-scores nothing — it synthesizes the
+   * answer from the numbered top-k evidence with a mode-aware grounding prompt,
+   * emitting inline `[id]` citations. The reply is free prose (not JSON): we
+   * recover `citedIds` by scanning its `[id]` tokens and intersecting with the
+   * provided evidence, so a hallucinated id can never become a citation (§13.5).
+   * Callers skip this on an empty corpus; an empty list defensively returns an
+   * uncited empty-state without a network call.
+   */
+  async reconstruct(
+    query: string,
+    evidence: ReconstructEvidence[],
+    mode: ReconstructMode,
+    history?: ConversationTurn[],
+  ): Promise<ReconstructResult> {
+    if (evidence.length === 0) return { answer: '', citedIds: [] };
+
+    const userContent =
+      `${formatHistoryBlock(history)}Evidence:\n\n${formatReconstructEvidence(evidence)}\n\nQuestion: ${query}`;
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 1024,
+        system: reconstructSystemPrompt(mode),
+        messages: [{ role: 'user', content: userContent }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic reconstruct failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const answer = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return { answer, citedIds: extractCitedIds(answer, evidence.map((e) => e.id)) };
   }
 
   /**

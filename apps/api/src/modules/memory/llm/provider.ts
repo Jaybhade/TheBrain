@@ -79,6 +79,98 @@ export function parseExtractResponse(text: string): { entities: Entity[]; tags: 
   return { entities, tags };
 }
 
+/**
+ * How the §05.5 reconstruct node answers (from the retrieval plan, #140): one
+ * pinpoint fact vs. a roll-up over many memories. Structurally identical to the
+ * planner's `ReconstructMode` — kept here too so the LLM seam has no dependency
+ * on the recall module above it.
+ */
+export type ReconstructMode = 'single_answer' | 'cluster_summary';
+
+/**
+ * One piece of top-k reranked evidence handed to reconstruction (§05.5). The
+ * `summary` is the grounding text (#79); `timestamp` lets the model attribute
+ * "on May 2 you noted…"; `raw` (optional) is the original capture, supplied when
+ * a verbatim quote (a number, a name) must be reproduced exactly.
+ */
+export interface ReconstructEvidence {
+  /** The memory object id — the citation key the model emits as `[id]`. */
+  id: string;
+  /** The reranked summary the answer is grounded in. */
+  summary: string;
+  /** ISO-8601 capture time, for temporal attribution. Optional. */
+  timestamp?: string;
+  /** The original capture text, for verbatim quotes. Optional. */
+  raw?: string;
+}
+
+/** A grounded reconstruction: prose with inline `[id]` citations + the ids cited. */
+export interface ReconstructResult {
+  /** The answer, every factual span carrying a `[id]` citation (§05.5). */
+  answer: string;
+  /** The evidence ids actually cited — a subset of the provided ids (never invented). */
+  citedIds: string[];
+}
+
+/**
+ * Extract the evidence ids an answer cites, keeping ONLY `[id]` tokens that are
+ * in `providedIds` — a pure, network-free function so the citation invariant
+ * (§05.5, §13.5) is unit-testable and a hallucinated id can NEVER become a
+ * citation. Deduped, in first-cited order. Shared by the real providers to
+ * recover `citedIds` from inline-cited prose.
+ */
+export function extractCitedIds(answer: string, providedIds: string[]): string[] {
+  const provided = new Set(providedIds);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of answer.matchAll(/\[([^\][]+)\]/g)) {
+    const id = match[1]!.trim();
+    if (provided.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Format top-k evidence as the numbered list the model reconstructs from (§05.5):
+ * `N. [id] (timestamp) summary` with an optional verbatim `raw:` line. Pure and
+ * shared by the real providers and the recall node so the prompt shape is defined
+ * once. A missing timestamp is simply omitted.
+ */
+export function formatReconstructEvidence(evidence: ReconstructEvidence[]): string {
+  return evidence
+    .map((e, i) => {
+      const when = e.timestamp ? ` (${e.timestamp})` : '';
+      const head = `${i + 1}. [${e.id}]${when} ${e.summary.trim()}`;
+      return e.raw ? `${head}\n   raw: ${e.raw.trim()}` : head;
+    })
+    .join('\n');
+}
+
+/**
+ * The §05.5 reconstruction system prompt, mode-aware and shared by the real
+ * providers. It forces grounding: answer using ONLY the numbered evidence, put a
+ * `[id]` citation on every factual span (verbatim for numbers/names, paraphrase-
+ * with-attribution otherwise), and never invent. `single_answer` composes one
+ * pinpoint answer; `cluster_summary` rolls up across the evidence.
+ */
+export function reconstructSystemPrompt(mode: ReconstructMode): string {
+  const base =
+    'You are a personal-memory recall assistant reconstructing an answer from the ' +
+    "user's own memories. Use ONLY the numbered evidence provided — never invent facts. " +
+    'Put a citation in square brackets, e.g. [m-4471], on EVERY factual span, using the ' +
+    "evidence's id. Reproduce numbers and names VERBATIM (and cite them); paraphrase " +
+    'everything else but still attribute it. If the evidence does not answer the ' +
+    'question, say so plainly and cite nothing.';
+  const modeLine =
+    mode === 'cluster_summary'
+      ? ' Produce a concise roll-up that synthesizes across the evidence, citing each memory it draws on.'
+      : ' Produce one direct, pinpoint answer, citing the memory (or memories) it rests on.';
+  return base + modeLine;
+}
+
 /** System prompt for the extraction stage, shared by the real providers (#98). */
 export const EXTRACT_SYSTEM_PROMPT =
   'You are a memory encoder performing entity + keyword extraction. From the user note, ' +
@@ -117,6 +209,24 @@ export interface LlmProvider {
     contexts: { id: string; text: string }[],
     history?: ConversationTurn[],
   ): Promise<{ answer: string; usedIds: string[] }>;
+
+  /**
+   * Grounded reconstruction (§05.5, #143): synthesize an answer to `query` using
+   * ONLY the top-k reranked `evidence`, with a `[id]` citation on every factual
+   * span (verbatim for numbers/names, paraphrase-with-attribution otherwise).
+   * `mode` picks a pinpoint `single_answer` vs. a `cluster_summary` roll-up (from
+   * the retrieval plan). `history` (#55) is prior turns as CONTEXT ONLY — it never
+   * grounds the answer and never yields a citation. Returns the prose plus the
+   * `citedIds` it actually used; the ids are always a subset of the provided
+   * evidence (a hallucinated id can never become a citation). Callers skip this
+   * entirely on an empty corpus — reconstruction never runs on no evidence.
+   */
+  reconstruct(
+    query: string,
+    evidence: ReconstructEvidence[],
+    mode: ReconstructMode,
+    history?: ConversationTurn[],
+  ): Promise<ReconstructResult>;
 
   /**
    * Encoder summarize stage (#97): distil `text` into a concise structured

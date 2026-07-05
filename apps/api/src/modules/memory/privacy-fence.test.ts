@@ -41,6 +41,9 @@ function spyLlm(
     async answer(): Promise<{ answer: string; usedIds: string[] }> {
       return { answer: '', usedIds: [] };
     },
+    async reconstruct(): Promise<{ answer: string; citedIds: string[] }> {
+      return { answer: '', citedIds: [] };
+    },
     async summarize(text: string): Promise<string> {
       summarizeCalls.push(text);
       return `summary: ${text}`;
