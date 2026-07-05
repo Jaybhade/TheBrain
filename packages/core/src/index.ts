@@ -4,3 +4,4 @@
  * compute it the same way.
  */
 export * from './heat.js';
+export * from './fusion.js';
