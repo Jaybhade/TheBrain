@@ -16,21 +16,21 @@ import { getEmbeddingProvider } from './embedding/index.js';
 import { router } from '../../platform/model-router/index.js';
 import { trimConversationHistory } from './conversation.js';
 import { selectCitations } from './recall.js';
+import { bandFor, computeConfidence } from './recall/confidence.js';
 
 /**
- * Below this top-similarity, we treat recall as a miss: the closest memory is
- * too far from the query to ground an answer, so we return low confidence with
- * NO citations rather than fabricate (§ 13.5).
- *
- * Calibrated against REAL OpenAI embeddings (#67, found in #48): with real
- * vectors, *unrelated* query/memory text scores ~0.33 cosine — well above the
- * old 0.2, so noise leaked through and an unrelated query ("my dentist
- * appointment") got a stray citation. 0.4 sits above that observed noise floor
- * (~0.33) yet below genuine matches (which score far higher), so it filters
- * unrelated text while keeping real hits. Fake (hash-based) embeddings can't
- * inform this — identical text → ~1.0, unrelated → ~0 — so 0.4 is safe there too.
+ * How relevant an evidence hit must be RELATIVE to the top hit to enter the LLM
+ * context (§05.6). A neighbour scoring far below the best match is noise and must
+ * not become context or a citation, so we keep only hits at ≥ this fraction of
+ * the top similarity. This is a per-hit CONTEXT filter, not the answer gate — the
+ * §05.6 confidence bands ({@link computeConfidence}/{@link bandFor}) decide
+ * answer-vs-miss, having REPLACED the old single `RECALL_MIN_SCORE` floor (#145).
+ * A relative cutoff (vs. a fixed 0.4) travels across embedding providers: it
+ * keeps the top match and drops the far-behind runbook whether scores peak at
+ * ~1.0 (fake, hash-based) or ~0.7 (real vectors, whose unrelated-text noise floor
+ * sits ~0.33 — comfortably below the 0.45 miss band).
  */
-const RECALL_MIN_SCORE = 0.4;
+const EVIDENCE_RELATIVE_FLOOR = 0.6;
 
 /**
  * A sensible default `typeAttrs` payload for a freshly captured memory of the
@@ -331,20 +331,40 @@ export const memoryService = {
       : [];
 
     const topScore = retrieved[0]?.score ?? 0;
+    const secondScore = retrieved[1]?.score ?? 0;
 
-    // Only memories at/above the threshold are close enough to ground an
-    // answer; weaker neighbours are noise and must not become context or
-    // citations. ANN returns them distance-ascending, so a single pass holds.
-    const hits = retrieved.filter((h) => h.score >= RECALL_MIN_SCORE);
+    // §05.6 confidence bands (#145) — the honesty gate that REPLACED the single
+    // `RECALL_MIN_SCORE` floor. Compute confidence from the three signals the
+    // single-doorway ANN path can supply:
+    //   - agreement: only the vector doorway is opened here, so it cannot
+    //     disagree with itself → 1 (confidence rests on margin + coverage; the
+    //     full multi-doorway agreement signal arrives when the state machine is
+    //     wired, #146+);
+    //   - margin: the gap from the top hit to #2 (clear separation ⇒ confident);
+    //   - coverage: the top similarity — does the closest memory actually cover
+    //     the ask? A necessary condition, so an unrelated query (top ~noise)
+    //     lands below the 0.45 miss band and reports honestly.
+    const confidence = computeConfidence({
+      agreement: 1,
+      margin: Math.max(0, topScore - secondScore),
+      coverage: topScore,
+    });
 
-    // No close memory → don't fabricate; low confidence, no citations.
-    if (hits.length === 0) {
+    // Below the miss band → don't fabricate; report an honest miss with NO
+    // citations (subsumes #67), never calling the LLM. Floor the reported value
+    // so a miss never looks confident.
+    if (bandFor(confidence) === 'miss') {
       return {
         answer: `I don't have a memory about "${input.query}".`,
         confidence: Math.max(0, Math.min(0.1, topScore)),
         citations: [],
       };
     }
+
+    // Answer / hedge band: keep only hits comparably relevant to the top match as
+    // grounding context; far-behind neighbours are noise (would be mis-cited).
+    const evidenceFloor = topScore * EVIDENCE_RELATIVE_FLOOR;
+    const hits = retrieved.filter((h) => h.score >= evidenceFloor);
 
     // Privacy fence (§ 13.7): private memories are NEVER sent to a third-party
     // model. Strip them from the LLM context before the call. They may still
@@ -390,8 +410,8 @@ export const memoryService = {
 
     return {
       answer,
-      // Calibrate from the top similarity, clamped to [0, 1].
-      confidence: Math.max(0, Math.min(1, topScore)),
+      // Report the §05.6 confidence (answer/hedge band); already clamped to [0, 1].
+      confidence,
       citations: citationHits.map(({ memory: m, score }) => ({
         memory: {
           id: m.id,
