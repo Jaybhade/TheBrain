@@ -26,6 +26,13 @@ const envSchema = z.object({
   // Vector width. Must match the `embedding vector(1024)` column for now.
   EMBEDDING_DIM: z.coerce.number().int().positive().default(1024),
 
+  // Cross-encoder reranker (#142, §05.4). Optional: with no key set the recall
+  // read path falls back to a deterministic FakeRerankProvider so dev/CI/tests
+  // run offline — and the RRF + δ·heat baseline still orders sanely. The hosted
+  // reranker (Voyage `rerank-2`) reuses VOYAGE_API_KEY. Force a specific provider
+  // here; otherwise the factory infers from VOYAGE_API_KEY.
+  RERANK_PROVIDER: z.enum(['voyage', 'fake']).optional(),
+
   // Recall LLM (#5). Optional: with no key set, the Recall agent falls back to
   // a deterministic local FakeLlmProvider so dev/CI/tests run offline.
   ANTHROPIC_API_KEY: z.string().optional(),
