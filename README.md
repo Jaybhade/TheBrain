@@ -315,10 +315,42 @@ profile, so `pnpm infra:up` brings up services only while `pnpm stack:up` adds t
 | API             | http://localhost:4000/api/health |
 | Admin           | http://localhost:3000            |
 | NATS monitoring | http://localhost:8222            |
+| Metabase (BI)   | http://localhost:3001            |
 
 > **Mobile (Expo) is intentionally excluded** from the containerised stack — it runs via
 > Expo tooling (`pnpm --filter @thebrain/mobile dev`) on the host, not as a server
 > container.
+
+### Metabase — the Postgres dashboard (open source)
+
+[Metabase](https://www.metabase.com/) (open-source edition) is wired in for ad-hoc
+analytics over the memory data — heat-tier distributions, capture/recall volume,
+encode-queue throughput, and any SQL question you want to graph. It lives under its own
+opt-in `metabase` compose profile, so it never slows down the lean `pnpm dev` loop.
+
+```bash
+pnpm metabase:up    # postgres (if needed) + Metabase on http://localhost:3001
+pnpm metabase:logs  # tail Metabase logs
+pnpm metabase:down  # stop & remove just the Metabase containers (leaves infra running)
+```
+
+Metabase stores its own application state (questions, dashboards, users) in a dedicated
+`metabase` database on the same Postgres container — **not** the eval-only embedded H2.
+A one-shot `metabase-db-init` container creates that database idempotently on every
+`metabase:up`, so it works whether or not your Postgres volume already exists.
+
+On first launch, finish setup in the browser, then **connect it to the analytics data**:
+
+1. Open http://localhost:3001 and create the admin account.
+2. **Add a database → PostgreSQL** with:
+   - Host `postgres` · Port `5432` · Database `thebrain`
+   - User `thebrain` · Password `thebrain` (match your `.env`)
+3. Metabase syncs the schema and you can start building questions against `memories`,
+   `entities`, `memory_entities`, and the rest.
+
+> Use the compose service hostname `postgres` (not `localhost`) — Metabase reaches
+> Postgres over the shared `thebrain` docker network. The host port for the UI is
+> configurable via `METABASE_PORT` in `.env` (default `3001`, since `3000` is the admin app).
 
 ## Privacy & secrets
 

@@ -2,9 +2,11 @@
 #
 #   pnpm infra:up    backing services only (postgres, redis, nats) — run `pnpm dev` against them
 #   pnpm stack:up    everything: backing services + the api & admin app images
+#   pnpm metabase:up Metabase (open-source BI) on http://localhost:3001, wired to Postgres
 #
 # Backing services are the default profile, so `docker compose up` starts them on their own.
 # The app images live under the `apps` profile and are only built/started with `--profile apps`.
+# Metabase lives under the `metabase` profile — opt-in, since the JVM app is heavy to boot.
 
 name: thebrain
 
@@ -112,6 +114,61 @@ services:
     depends_on:
       api:
         condition: service_started
+
+  # One-shot: create the dedicated `metabase` application database on the existing
+  # Postgres container if it doesn't already exist. Runs idempotently on every
+  # `metabase:up`, so it works whether or not the postgres volume is fresh.
+  metabase-db-init:
+    profiles: ["metabase"]
+    image: pgvector/pgvector:pg17
+    networks:
+      - thebrain
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-thebrain}
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        psql -h postgres -U ${POSTGRES_USER:-thebrain} -d ${POSTGRES_DB:-thebrain}
+        -tc "SELECT 1 FROM pg_database WHERE datname = 'metabase'" | grep -q 1
+        || psql -h postgres -U ${POSTGRES_USER:-thebrain} -d ${POSTGRES_DB:-thebrain}
+        -c "CREATE DATABASE metabase"
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Metabase — open-source edition. Stores its own metadata in the `metabase`
+  # Postgres database; connect it to the `thebrain` DB from the UI on first run.
+  metabase:
+    profiles: ["metabase"]
+    image: metabase/metabase:latest
+    restart: unless-stopped
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: 5432
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: ${POSTGRES_USER:-thebrain}
+      MB_DB_PASS: ${POSTGRES_PASSWORD:-thebrain}
+      MB_JETTY_PORT: 3000
+    ports:
+      # 3000 is taken by the admin app on the host, so expose Metabase on 3001.
+      - "${METABASE_PORT:-3001}:3000"
+    networks:
+      - thebrain
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "curl --fail http://localhost:3000/api/health || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      metabase-db-init:
+        condition: service_completed_successfully
 
 volumes:
   postgres-data:

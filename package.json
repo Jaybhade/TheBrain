@@ -19,7 +19,10 @@
     "infra:up": "docker compose up -d postgres redis nats",
     "infra:down": "docker compose down",
     "infra:logs": "docker compose logs -f",
-    "stack:up": "docker compose --profile apps up -d --build"
+    "stack:up": "docker compose --profile apps up -d --build",
+    "metabase:up": "docker compose --profile metabase up -d",
+    "metabase:down": "docker compose rm -sf metabase metabase-db-init",
+    "metabase:logs": "docker compose logs -f metabase"
   },
   "devDependencies": {
     "prettier": "3.8.4",
