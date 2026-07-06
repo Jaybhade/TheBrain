@@ -1,6 +1,7 @@
 import type { Memory, ProspectiveAttrs } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
 import { scheduleReminder } from '../notifications/reminders-queue.js';
+import { armDeadlineRamp, plannedLeads } from '../notifications/deadline-ramp.js';
 import { memoryRepository } from './memory.repository.js';
 import { parseReminder } from './reminder-parse.js';
 
@@ -25,7 +26,16 @@ export async function maybeArmReminder(memory: Memory): Promise<boolean> {
     };
 
     await memoryRepository.armProspective(memory.id, deliverAt, typeAttrs);
-    scheduleReminder(memory.id, memory.userId, deliverAt);
+
+    // Deadline-decay ramp (#119): a deadline far enough out (≥1 lead still in the
+    // future) gets the escalating [7d,1d,3h,30m] ramp; a near-term intention
+    // (all leads already past — e.g. "remind me in 10 min") keeps the single
+    // fire-at-trigger reminder. Exactly one path fires, so no double-notify.
+    if (plannedLeads(deliverAt, new Date()).length > 0) {
+      armDeadlineRamp(memory.id, memory.userId, deliverAt);
+    } else {
+      scheduleReminder(memory.id, memory.userId, deliverAt);
+    }
     logger.info(
       { memoryId: memory.id, deliverAt: trigger.deliverAtIso },
       'memory armed as prospective reminder',
