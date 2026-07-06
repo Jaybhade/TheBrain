@@ -7,6 +7,95 @@ the right moment. This is the Turborepo monorepo that implements the architectur
 > Four verbs — **capture · remember · inform · ask** — over one memory substrate.
 > Every memory carries a recomputed **heat** score that decides its storage tier and recall rank.
 
+## How the brain works
+
+*A plain-English tour — no code required. It's modelled on how human memory actually
+behaves: you jot things down without thinking, the important stuff stays top-of-mind,
+the rest quietly fades, and sleep tidies it all up. Each part below links to its full
+write-up in [`architecture/`](architecture/mnemo-deep-dive/) if you want to go deeper.*
+
+```mermaid
+flowchart TD
+    You([👤 You]) -->|"jot a thought (type or speak)"| Capture
+
+    subgraph Brain["🧠 TheBrain"]
+        Capture["📥 Capture<br/>saves instantly"]
+        Encoder["🔎 Understanding<br/>what kind of thing is this?<br/>how important? who/what is it about?"]
+        Memory["🗂️ A memory<br/>your note + what the brain worked out"]
+        Heat["🌡️ Heat & fading<br/>used → stays close · ignored → drifts back<br/>(nothing is ever truly deleted)"]
+        Sleep["🌙 Nightly tidy-up<br/>merge duplicates · form bigger-picture knowledge · let stale fade"]
+
+        Capture --> Encoder --> Memory --> Heat
+        Heat --> Sleep --> Heat
+    end
+
+    Memory --> Ask["❓ Ask<br/>answers from your memories,<br/>honestly (or says 'not sure')"]
+    Heat --> Inform["🔔 Inform<br/>the right nudge at the right time"]
+    Ask --> You
+    Inform --> You
+```
+
+### The four things you do with it
+
+Everything is built on four simple actions ([§01 — the four verbs](architecture/mnemo-deep-dive/01-four-verbs.html)):
+
+- **Capture** — jot a thought (typed or spoken). It's saved *the instant you hit send* — you never wait for the brain to "think".
+- **Remember** — the brain quietly holds onto it and keeps what matters within reach.
+- **Inform** — it proactively surfaces the right thing at the right moment (a reminder, a heads-up).
+- **Ask** — you ask a question in plain language and it answers from what *you* told it.
+
+### The parts of the brain
+
+- **📥 Capture — writing is instant, thinking happens later.** The moment you save a
+  thought, you're done. All the heavy understanding happens quietly in the background, so
+  the app never makes you wait. ([§04 — the write path](architecture/mnemo-deep-dive/04-write-path.html))
+
+- **🔎 Understanding (the encoder) — making sense of each thought.** Behind the scenes the
+  brain reads your note and works out *what kind of thing it is* (a fact, an event, a
+  to-do, a feeling, a how-to), *how important it seems*, and *who or what it's about*. That's
+  what later lets it connect related memories. ([the encoder](architecture/decisions/0001-encoder-pipeline.md))
+
+- **🗂️ A memory — your note, enriched.** Each memory is your original words plus everything
+  the brain figured out about them. Your raw words are always kept as the source of truth. ([§11 — the memory object](architecture/mnemo-deep-dive/11-memory-object.html))
+
+- **🌡️ Heat & fading — what stays close, what drifts back.** Every memory has a "heat".
+  Things you actually use stay warm and near the front; things you never touch slowly cool
+  and drift toward the back — just like real forgetting. Crucially, fading only makes a
+  memory *harder to bump into*, it's **never actually deleted**. ([§06 — the tiering engine](architecture/mnemo-deep-dive/06-tiering-engine.html))
+
+- **❓ Ask — answering honestly.** When you ask something, the brain looks through your
+  memories several different ways — by wording, by time, and by association ("what connects
+  to this?"). If the first look comes up short it follows the threads a little further — the
+  *"it'll come to me"* feeling. It answers **only from what you actually saved**, shows you
+  which memory each answer came from, and would rather say *"I'm not sure"* than make
+  something up. ([§05 — the read path](architecture/mnemo-deep-dive/05-read-path.html))
+
+- **🔔 Inform — nudges, not spam.** Reminders and heads-ups are scored so only the ones that
+  genuinely matter interrupt you; the rest wait for a quiet moment or a morning summary. It
+  stays silent overnight, and it learns: if you keep dismissing a kind of nudge, it backs
+  off. ([§07 — scheduling & notification](architecture/mnemo-deep-dive/07-scheduling-notification.html))
+
+- **🌙 The nightly tidy-up (consolidation) — the "sleep" window.** Once a day, when nothing's
+  going on, the brain consolidates: it **merges fragments of the same moment** ("call mom",
+  "mom's birthday Friday", "buy flowers" all become one richer memory), forms bigger-picture
+  knowledge from clusters of related notes, and lets the truly unused fade — the way sleep
+  strengthens what mattered and clears the rest. Every merge is **reversible**. ([§08 — consolidation](architecture/mnemo-deep-dive/08-consolidation.html))
+
+- **🔒 Privacy — your memories are yours.** One person's memories are strictly walled off
+  from everyone else's, anything you mark **private** never leaves your device, and deleting
+  is reversible (a grace period, not an instant shredder). ([privacy foundations](architecture/decisions/0003-privacy-foundations.md))
+
+### A thought's journey
+
+> You say *"lunch with Priya at Blue Bottle on Friday"* → it's **saved instantly** → in the
+> background the brain notes it's an *event*, about *Priya* and *Blue Bottle*, this *Friday*
+> → because it's fresh and useful it stays **warm and close** → on Friday morning it
+> **nudges** you → weeks later you **ask** *"where did I meet Priya recently?"* and it answers
+> *"Blue Bottle, on Friday the 5th"* and points at that exact memory → that night, if you
+> jotted three things about the same lunch, they get **merged** into one tidy memory.
+
+*Want the deep version? Start at the [architecture deep-dive index](architecture/mnemo-deep-dive/index.html) (13 illustrated sections) or the [one-page overview](architecture/mnemo-architecture.html). The technical breakdown of this same system is in [Architecture](#architecture) below.*
+
 ## Roadmap status
 
 **Phase 0 ("prove the loop") is complete** — the exit gate
