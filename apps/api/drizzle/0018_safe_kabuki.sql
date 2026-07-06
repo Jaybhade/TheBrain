@@ -1,0 +1,1 @@
+ALTER TABLE "memories" ADD COLUMN "derived_from" jsonb DEFAULT '[]'::jsonb NOT NULL;

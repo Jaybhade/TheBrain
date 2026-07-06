@@ -6,6 +6,7 @@ import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { selectStaleCandidates } from './heat-recompute-queue.js';
 import { runJ1 } from './consolidation/j1.js';
+import { runJ2 } from './consolidation/j2.js';
 import { runJ3 } from './consolidation/j3.js';
 
 /**
@@ -186,9 +187,9 @@ async function isQuietDay(userId: string, _night: string, now: Date): Promise<bo
 }
 
 /**
- * Dispatch one consolidation job. J1 (same-moment compaction, #198) and J3
- * (decay/re-tier, #200) are implemented; J2/J5/J6 remain no-op stubs until their
- * sibling tickets land.
+ * Dispatch one consolidation job. J1 (same-moment compaction, #198), J2
+ * (abstraction roll-up, #199) and J3 (decay/re-tier, #200) are implemented;
+ * J5/J6 remain no-op stubs until their sibling tickets land.
  */
 async function runJob(
   job: ConsolidationJob,
@@ -196,6 +197,10 @@ async function runJob(
 ): Promise<void> {
   if (job === 'J1') {
     await runJ1({ userId: ctx.userId, now: ctx.now });
+    return;
+  }
+  if (job === 'J2') {
+    await runJ2({ userId: ctx.userId, now: ctx.now });
     return;
   }
   if (job === 'J3') {
