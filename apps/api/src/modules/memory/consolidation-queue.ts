@@ -5,6 +5,7 @@ import { consolidationProgress, memories, users } from '../../db/schema.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { selectStaleCandidates } from './heat-recompute-queue.js';
+import { runJ1 } from './consolidation/j1.js';
 
 /**
  * Nightly consolidation — scheduler + resumable harness (#197, ADR-0008 §08.3).
@@ -183,11 +184,18 @@ async function isQuietDay(userId: string, _night: string, now: Date): Promise<bo
   return dueReTier.length === 0;
 }
 
-/** The J1–J6 stubs. No-ops in this ticket; the sibling tickets implement them. */
-async function runJobStub(
+/**
+ * Dispatch one consolidation job. J1 (same-moment compaction, #198) is now
+ * implemented; J2/J3/J5/J6 remain no-op stubs until their sibling tickets land.
+ */
+async function runJob(
   job: ConsolidationJob,
   ctx: { userId: string; night: string; now: Date },
 ): Promise<void> {
+  if (job === 'J1') {
+    await runJ1({ userId: ctx.userId, now: ctx.now });
+    return;
+  }
   logger.debug({ job, userId: ctx.userId, night: ctx.night }, 'consolidation job stub (no-op)');
 }
 
@@ -196,7 +204,7 @@ export const productionConsolidationDeps: ConsolidationDeps = {
   loadProgress,
   saveProgress,
   isQuietDay,
-  runJob: runJobStub,
+  runJob,
 };
 
 // ─── pg-boss worker + per-user scheduling ─────────────────────────────────────

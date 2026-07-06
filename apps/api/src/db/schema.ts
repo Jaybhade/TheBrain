@@ -119,6 +119,13 @@ export const memories = pgTable(
     typeAttrs: jsonb('type_attrs').$type<MemoryTypeAttrs>().notNull().default({}),
     isPrivate: boolean('is_private').notNull().default(false),
     version: integer('version').notNull().default(1),
+    // Reversible-merge provenance (#198, ADR-0008 J1 compaction). When same-moment
+    // fragments are merged into one richer object, each fragment is tombstoned and
+    // `superseded_by` points at the surviving merged memory; the merged memory's
+    // `merged_from` lists the fragment ids it absorbed. This is a REVERSIBLE edge
+    // (tombstone + back-pointer), never a hard delete — consolidation can be undone.
+    supersededBy: uuid('superseded_by'),
+    mergedFrom: jsonb('merged_from').$type<string[]>().notNull().default([]),
     embedding: vector('embedding', { dimensions: 1024 }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
