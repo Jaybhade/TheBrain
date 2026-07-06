@@ -11,7 +11,11 @@ import {
   stopConsolidationQueue,
 } from './modules/memory/consolidation-queue.js';
 import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
-import { startDigestWorker, startRemindersWorker } from './modules/notifications/index.js';
+import {
+  startDeadlineRampWorker,
+  startDigestWorker,
+  startRemindersWorker,
+} from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
 
 await runMigrations();
@@ -24,6 +28,11 @@ await startEncodeWorker();
 // Start the durable reminders worker (#9) — reuses the same pg-boss instance.
 // Delayed reminder jobs persist in Postgres and fire (push notification) when due.
 await startRemindersWorker();
+
+// Start the deadline-decay ramp worker (#119, ADR-0004 §07.4) — drains the
+// escalating [7d,1d,3h,30m] lead jobs a far-out deadline arms, each firing at its
+// ramped urgency through the #115 triage scorer. Shares the reminders pg-boss.
+await startDeadlineRampWorker();
 
 // Start the durable digest-flush worker (#118) — drains the token-bucket
 // overflow sink (#117) and delivers ONE coalesced ping per user at 08:30 local.
