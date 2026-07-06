@@ -265,6 +265,32 @@ export const memoryEntities = pgTable(
 );
 
 /**
+ * Nightly-consolidation progress (#197, ADR-0008 §08.3). One row per
+ * `(user_id, night)` — the idempotency key for the per-user nightly workflow. It
+ * records the last consolidation job that fully completed so a crashed/retried
+ * run RESUMES at the next unfinished job (never re-running J1–J3). `night` is the
+ * user-LOCAL calendar date (YYYY-MM-DD, from `users.tz`); `last_completed_job` is
+ * null before any job runs and the sentinel `'complete'` once the whole night is
+ * done (re-running a completed night is then a safe no-op / quiet-day short-circuit).
+ */
+export const consolidationProgress = pgTable(
+  'consolidation_progress',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    night: text('night').notNull(),
+    lastCompletedJob: text('last_completed_job'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The §08.3 idempotency arbiter: exactly one progress row per user per night.
+    primaryKey({ columns: [table.userId, table.night] }),
+    index('consolidation_progress_user_idx').on(table.userId),
+  ],
+);
+
+/**
  * Notifications (#9, INFORM verb). One row per proactive surface. Phase 0 is the
  * "one dumb rule": a time-triggered reminder parsed from a prospective memory.
  * Modeled on the `@thebrain/types` `Notification` contract.
