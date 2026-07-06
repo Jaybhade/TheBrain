@@ -965,10 +965,12 @@ class MemoryRepository {
 
   /**
    * Load the objects a consolidation night CREATED and that need (re)embedding
-   * (#200, §08 J3): the user's active memories created since `sinceMs` whose
-   * `merged_from` is non-empty — the J1 compaction outputs, which carry a fresh
-   * summary but no embedding yet. (J2's `derived_from` roll-ups join here once
-   * #199 lands.) Returns the fields the content-hash-cached re-embed needs.
+   * (#200, §08 J3): the user's active memories created since `sinceMs` that are a
+   * consolidation output — J1 compaction merges (`merged_from` non-empty) OR J2
+   * abstraction roll-ups (`derived_from` non-empty, #199). A J1 merge carries a
+   * fresh summary but no embedding; a J2 roll-up embeds itself at creation, so its
+   * content-hash already matches and J3 skips it (idempotent). Returns the fields
+   * the content-hash-cached re-embed needs.
    */
   async loadReembedCandidates(
     userId: string,
@@ -987,11 +989,155 @@ class MemoryRepository {
         and(
           eq(memories.userId, userId),
           eq(memories.status, 'active'),
-          sql`jsonb_array_length(${memories.mergedFrom}) > 0`,
+          sql`(jsonb_array_length(${memories.mergedFrom}) > 0 OR jsonb_array_length(${memories.derivedFrom}) > 0)`,
           sql`${memories.createdAt} >= ${new Date(sinceMs).toISOString()}`,
         ),
       );
     return rows;
+  }
+
+  /**
+   * Load the J2 roll-up candidates (#199, §08.6): the user's ACTIVE, ENCODED,
+   * EPISODIC memories that are NOT already cited by an existing roll-up's
+   * `derived_from`. Excluding already-rolled-up sources is what makes J2
+   * idempotent — a re-run re-clusters only the fresh episodics and, finding no new
+   * theme, creates nothing. Sources of a prior roll-up stay active (a roll-up
+   * derives, it does not supersede); they're just not rolled up twice. Rows without
+   * an embedding can't be theme-clustered by cosine, so the caller skips them.
+   */
+  async loadRollUpCandidates(
+    userId: string,
+  ): Promise<
+    Array<{
+      id: string;
+      embedding: number[] | null;
+      type: MemoryType;
+      salience: number;
+      entities: Entity[];
+      tags: string[];
+      summary: string | null;
+      text: string;
+      isPrivate: boolean;
+    }>
+  > {
+    // The source ids already abstracted by some active roll-up — excluded below.
+    const derivedRows = await db
+      .select({ ids: memories.derivedFrom })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          sql`jsonb_array_length(${memories.derivedFrom}) > 0`,
+        ),
+      );
+    const alreadyRolledUp = new Set(derivedRows.flatMap((r) => r.ids));
+
+    const rows = await db
+      .select({
+        id: memories.id,
+        embedding: memories.embedding,
+        type: memories.type,
+        salience: memories.salience,
+        entities: memories.entities,
+        tags: memories.tags,
+        summary: memories.summary,
+        text: memories.text,
+        isPrivate: memories.isPrivate,
+      })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          eq(memories.type, 'episodic'),
+        ),
+      );
+    return rows
+      .filter((r) => !alreadyRolledUp.has(r.id))
+      .map((r) => ({
+        id: r.id,
+        embedding: r.embedding ?? null,
+        type: r.type as MemoryType,
+        salience: r.salience,
+        entities: r.entities,
+        tags: r.tags,
+        summary: r.summary,
+        text: r.text,
+        isPrivate: r.isPrivate,
+      }));
+  }
+
+  /**
+   * Persist one J2 abstraction roll-up atomically (#199, §08.6): insert the derived
+   * semantic object (with its embedding + `derived_from` citing every source + graph
+   * edges for the union entities), leaving the sources ACTIVE. Unlike
+   * {@link persistCompactionMerge}, this NEVER tombstones — a roll-up derives from
+   * its sources, it does not supersede them, so they stay recallable. The whole
+   * insert (row + graph edges) is one transaction; the embedding is passed in
+   * (already computed, privacy-fenced) so no provider call happens inside the tx.
+   */
+  async persistRollUp(
+    derived: Memory,
+    sourceIds: string[],
+    embedding: number[] | null,
+    contentHash: string | null,
+    now: Date,
+  ): Promise<void> {
+    // Defence-in-depth: the roll-up's whole reason to exist is to cite its sources.
+    if (sourceIds.length === 0) {
+      throw new Error('persistRollUp: refusing to create a roll-up with empty derived_from');
+    }
+    await db.transaction(async (tx) => {
+      await tx.insert(memories).values({
+        id: derived.id,
+        userId: derived.userId,
+        type: derived.type,
+        status: 'active',
+        encodeState: 'encoded',
+        source: derived.source,
+        rawText: derived.rawText,
+        text: derived.text,
+        summary: derived.summary,
+        heat: derived.heat,
+        tier: derived.tier,
+        salience: derived.salience,
+        confidence: derived.confidence,
+        accessCount: derived.accessCount,
+        entities: derived.entities,
+        tags: derived.tags,
+        links: derived.links,
+        provenance: derived.provenance,
+        typeAttrs: derived.typeAttrs,
+        version: derived.version,
+        isPrivate: derived.isPrivate,
+        derivedFrom: sourceIds,
+        ...(embedding ? { embedding, contentHash } : {}),
+        createdAt: new Date(derived.createdAt),
+        updatedAt: now,
+        heatAt: now,
+      });
+
+      // Graph edges for the derived memory (union entities), inlined to stay in the
+      // same transaction (mirrors persistCompactionMerge).
+      const byName = new Map<string, Entity>();
+      for (const entity of derived.entities) {
+        const normalized = entity.key.toLowerCase().trim();
+        if (normalized && !byName.has(normalized)) byName.set(normalized, entity);
+      }
+      for (const [normalized, entity] of byName) {
+        const [node] = await tx
+          .insert(entities)
+          .values({ userId: derived.userId, normalizedName: normalized, displayName: entity.text, role: entity.role })
+          .onConflictDoUpdate({ target: [entities.userId, entities.normalizedName], set: { normalizedName: normalized } })
+          .returning({ id: entities.id });
+        await tx
+          .insert(memoryEntities)
+          .values({ memoryId: derived.id, entityId: node!.id, userId: derived.userId })
+          .onConflictDoNothing({ target: [memoryEntities.memoryId, memoryEntities.entityId] });
+      }
+    });
   }
 
   /**

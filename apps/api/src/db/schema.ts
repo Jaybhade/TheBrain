@@ -126,6 +126,14 @@ export const memories = pgTable(
     // (tombstone + back-pointer), never a hard delete — consolidation can be undone.
     supersededBy: uuid('superseded_by'),
     mergedFrom: jsonb('merged_from').$type<string[]>().notNull().default([]),
+    // Abstraction-ladder provenance (#199, ADR-0008 J2 roll-up §08.6). When
+    // recurring episodics are rolled UP into a higher-level semantic/thematic
+    // object ("standups keep slipping on infra"), `derived_from` cites every
+    // source memory the roll-up abstracts. Unlike `merged_from`, this NEVER
+    // supersedes — the sources stay active and recallable; the roll-up derives
+    // from them. A summary that can't cite its sources is a hallucination, so a
+    // non-empty `derived_from` is a hard invariant on every derived object.
+    derivedFrom: jsonb('derived_from').$type<string[]>().notNull().default([]),
     embedding: vector('embedding', { dimensions: 1024 }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
