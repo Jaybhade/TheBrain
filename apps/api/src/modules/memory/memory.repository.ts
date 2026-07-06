@@ -173,12 +173,14 @@ class MemoryRepository {
   }
 
   /**
-   * Record the encoder's structured summary plus the lossy-rewrite version trail
-   * (#97). Bumps `version` to `version + 1` and appends a provenance.history
-   * entry `{ v, summary, cause: 'summarize', at }`. The existing `provenance`
-   * (origin + prior history) is preserved; only the new entry is appended.
+   * Record a structured summary plus the lossy-rewrite version trail (#97). Bumps
+   * `version` to `version + 1` and appends a provenance.history entry
+   * `{ v, summary, cause, at }`. The existing `provenance` (origin + prior
+   * history) is preserved; only the new entry is appended. `cause` defaults to
+   * `'summarize'` (the encoder path, #97); the recall-is-rewrite path (#147)
+   * passes `'recall'` so the trail records WHY the summary changed.
    */
-  async setSummaryWithProvenance(id: string, summary: string): Promise<void> {
+  async setSummaryWithProvenance(id: string, summary: string, cause = 'summarize'): Promise<void> {
     const [row] = await db
       .select({ version: memories.version, provenance: memories.provenance })
       .from(memories)
@@ -192,7 +194,7 @@ class MemoryRepository {
       ...provenance,
       history: [
         ...(provenance.history ?? []),
-        { v: newVersion, summary, cause: 'summarize', at: new Date().toISOString() },
+        { v: newVersion, summary, cause, at: new Date().toISOString() },
       ],
     };
 
