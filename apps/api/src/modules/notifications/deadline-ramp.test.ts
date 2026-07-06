@@ -79,6 +79,7 @@ function armedProspective(salience = 0.9) {
     status: 'active',
     text: 'submit the grant',
     salience,
+    tags: [], // no topic feedback in this unit test → effectiveMultiplier short-circuits to 1
     typeAttrs: { triggerSpec: 'friday', fireState: 'armed' },
   };
 }

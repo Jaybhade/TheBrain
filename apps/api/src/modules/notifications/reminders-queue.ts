@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { getBoss } from '../memory/encode-queue.js';
 import { memoryRepository } from '../memory/memory.repository.js';
+import { notificationsRepository } from './notifications.repository.js';
 import {
   deliverNotification,
   setHeldReleaseScheduler,
@@ -132,9 +133,10 @@ async function runReminder(memoryId: string, userId: string): Promise<void> {
   const body = memory.text;
 
   // Triage (#115, ADR-0004 §07): a reminder firing at its trigger is due NOW, so
-  // urgency = 1; the class then falls out of the memory's salience (feedback +
-  // context match refine it in #120/later). This replaces the placeholder TIMELY.
-  const { class: notificationClass } = triage({ urgency: 1, salience: memory.salience });
+  // urgency = 1; the class then falls out of the memory's salience × the topic
+  // feedback multiplier (#120 — a repeatedly-dismissed topic is demoted).
+  const feedbackMultiplier = await notificationsRepository.effectiveMultiplier(userId, memory.tags);
+  const { class: notificationClass } = triage({ urgency: 1, salience: memory.salience, feedbackMultiplier });
 
   const result = await deliverNotification({
     userId,

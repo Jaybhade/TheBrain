@@ -11,6 +11,13 @@ export { startRemindersWorker, scheduleReminder } from './reminders-queue.js';
 export { startDigestWorker } from './digest-flush-queue.js';
 export { triage, triageScore, classifyScore } from './triage.js';
 export {
+  reduceTopicFeedback,
+  applySalienceDelta,
+  type FeedbackOutcome,
+  type TopicFeedbackState,
+} from './feedback.js';
+export { recordNotificationOutcome, type OutcomeResult } from './feedback-service.js';
+export {
   startDeadlineRampWorker,
   armDeadlineRamp,
   cancelDeadlineRamp,

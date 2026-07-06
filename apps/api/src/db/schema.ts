@@ -265,6 +265,33 @@ export const memoryEntities = pgTable(
 );
 
 /**
+ * Notification feedback per topic (#120, ADR-0004 §07). The learning half of the
+ * notification policy: delivery outcomes accrue here as a per-`(user, topic)`
+ * `multiplier` (clamped 0.4–1.6) that feeds the triage scorer (#115) — engaged
+ * surfacings raise a topic's future priority, dismissed ones lower it. A running
+ * `dismissal_count` drives the "3 dismissals → propose mute" rule; `muted` records
+ * that the user accepted the proposal. `topic` is a memory tag (the salient
+ * keyword the notification was about).
+ */
+export const topicFeedback = pgTable(
+  'topic_feedback',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    topic: text('topic').notNull(),
+    multiplier: real('multiplier').notNull().default(1),
+    dismissalCount: integer('dismissal_count').notNull().default(0),
+    muted: boolean('muted').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.topic] }),
+    index('topic_feedback_user_idx').on(table.userId),
+  ],
+);
+
+/**
  * Nightly-consolidation progress (#197, ADR-0008 §08.3). One row per
  * `(user_id, night)` — the idempotency key for the per-user nightly workflow. It
  * records the last consolidation job that fully completed so a crashed/retried
