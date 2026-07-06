@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   AskRequest,
   AskResponse,
@@ -13,10 +13,14 @@ import type {
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
+import { getLlmProvider } from './llm/index.js';
+import { embedForEncode } from './encode-queue.js';
 import { router } from '../../platform/model-router/index.js';
+import { logger } from '../../shared/logger.js';
 import { trimConversationHistory } from './conversation.js';
 import { selectCitations } from './recall.js';
 import { bandFor, computeConfidence } from './recall/confidence.js';
+import { type RecallRewriteDeps, applyRecallRewrite } from './recall/recall-rewrite.js';
 
 /**
  * How relevant an evidence hit must be RELATIVE to the top hit to enter the LLM
@@ -31,6 +35,50 @@ import { bandFor, computeConfidence } from './recall/confidence.js';
  * sits ~0.33 — comfortably below the 0.45 miss band).
  */
 const EVIDENCE_RELATIVE_FLOOR = 0.6;
+
+/**
+ * Production wiring for the §05.8 recall rewrite (#147). Re-warm goes through the
+ * #131 on-access UPDATE; the optional summary refine is privacy-fenced (a private
+ * memory is never sent to a third-party LLM/embedder — it stays a local
+ * reconstruction) and re-embeds the refined summary so the vector/FTS indexes
+ * track the rewrite, exactly as the encoder's write path does.
+ */
+const recallRewriteDeps: RecallRewriteDeps = {
+  rewarm: (userId, id, heat) => memoryRepository.recordAccess(userId, id, heat),
+  refine: async (memory, query) => {
+    const provider = getLlmProvider();
+    // The light context-fold is a REAL-LLM capability: the deterministic fake
+    // can't meaningfully rewrite (it would emit junk), and a private memory must
+    // never go off-box (#112). In both cases return the summary UNCHANGED, so the
+    // recall re-warms only — offline/CI never mutates a stored summary.
+    if (!provider.isThirdParty || memory.isPrivate) return memory.summary ?? '';
+    return provider.summarize(`${memory.summary ?? memory.text}\n\nRecalled in context: ${query}`);
+  },
+  persistSummary: (id, summary, cause) => memoryRepository.setSummaryWithProvenance(id, summary, cause),
+  reEmbed: async (memory, summary) => {
+    // Embed the refined summary (privacy-fenced); persist vector + content hash.
+    const vector = await embedForEncode(getEmbeddingProvider(), {
+      isPrivate: memory.isPrivate,
+      text: summary,
+    });
+    if (vector) {
+      await memoryRepository.setEmbedding(memory.id, vector, createHash('sha256').update(summary).digest('hex'));
+    }
+  },
+};
+
+/**
+ * Fire the §05.8 recall rewrite fire-and-forget — AFTER the answer has been
+ * composed, so it NEVER counts against the response latency (§05.8/§05.9). Errors
+ * are logged, never surfaced to the caller: a failed re-warm must not fail a
+ * recall that already produced a good answer.
+ */
+function fireRecallRewrite(userId: string, query: string, cited: Memory[]): void {
+  if (cited.length === 0) return;
+  void applyRecallRewrite(recallRewriteDeps, { userId, query, cited }).catch((err) => {
+    logger.error({ err, userId, event: 'recall.rewrite-failed' }, 'post-recall rewrite failed');
+  });
+}
 
 /**
  * A sensible default `typeAttrs` payload for a freshly captured memory of the
@@ -407,6 +455,11 @@ export const memoryService = {
         citations: [],
       };
     }
+
+    // §05.8 recall is a rewrite: fire-and-forget AFTER the answer is ready, so
+    // the re-warm (+ optional summary refine) never counts against latency. A
+    // recall that grounded in ≥1 memory re-warms exactly those cited memories.
+    fireRecallRewrite(userId, input.query, citationHits.map((h) => h.memory));
 
     return {
       answer,
