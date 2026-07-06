@@ -171,7 +171,7 @@ sequenceDiagram
     U->>API: POST /ask (question)
     API->>API: query planner → retrieval plan
     API->>E: embed(question)
-    API->>DB: vector doorway (cosine, owner-scoped; fusion of all four doorways is in flight, #141+)
+    API->>DB: vector doorway (cosine, owner-scoped — fusion of all four doorways is in flight, #141+)
     DB-->>API: top-k memories above RECALL_MIN_SCORE
     API->>E: answer using only retrieved public context (strong class)
     E-->>API: grounded answer (or "I don't know")
