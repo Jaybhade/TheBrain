@@ -2,10 +2,13 @@ import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
   EXTRACT_SYSTEM_PROMPT,
+  STANCE_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseExtractResponse,
+  parseStanceResponse,
   reconstructSystemPrompt,
+  type BeliefStance,
   type LlmProvider,
   type ReconstructEvidence,
   type ReconstructMode,
@@ -229,6 +232,36 @@ export class OpenAiLlmProvider implements LlmProvider {
     };
     const summary = (json.choices?.[0]?.message?.content ?? '').trim();
     return summary || trimmed;
+  }
+
+  /**
+   * J5 stance classification (#201, §08.7) via the chat model. Forces the closed
+   * label set via {@link STANCE_SYSTEM_PROMPT} and defensively parses the reply —
+   * a malformed answer degrades to `agree` (the safe non-destructive default).
+   */
+  async classifyStance(existing: string, incoming: string): Promise<BeliefStance> {
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [
+          { role: 'system', content: STANCE_SYSTEM_PROMPT },
+          { role: 'user', content: `EXISTING: ${existing}\nINCOMING: ${incoming}` },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI classifyStance failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    return parseStanceResponse(json.choices?.[0]?.message?.content ?? '');
   }
 
   /**

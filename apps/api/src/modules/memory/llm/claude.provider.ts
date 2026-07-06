@@ -2,10 +2,13 @@ import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
   EXTRACT_SYSTEM_PROMPT,
+  STANCE_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseExtractResponse,
+  parseStanceResponse,
   reconstructSystemPrompt,
+  type BeliefStance,
   type LlmProvider,
   type ReconstructEvidence,
   type ReconstructMode,
@@ -199,6 +202,42 @@ export class ClaudeProvider implements LlmProvider {
       .trim();
 
     return summary || trimmed;
+  }
+
+  /**
+   * J5 stance classification (#201, §08.7) on the cheap Haiku model. Sends the two
+   * beliefs, forces the closed label set via {@link STANCE_SYSTEM_PROMPT}, and
+   * defensively parses the reply — a malformed answer degrades to `agree` (the
+   * safe non-destructive default) rather than throwing.
+   */
+  async classifyStance(existing: string, incoming: string): Promise<BeliefStance> {
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 8,
+        system: STANCE_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: `EXISTING: ${existing}\nINCOMING: ${incoming}` }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic classifyStance failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const reply = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+    return parseStanceResponse(reply);
   }
 
   /**

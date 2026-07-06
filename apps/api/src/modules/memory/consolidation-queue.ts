@@ -8,6 +8,7 @@ import { selectStaleCandidates } from './heat-recompute-queue.js';
 import { runJ1 } from './consolidation/j1.js';
 import { runJ2 } from './consolidation/j2.js';
 import { runJ3 } from './consolidation/j3.js';
+import { runJ5 } from './consolidation/j5.js';
 
 /**
  * Nightly consolidation — scheduler + resumable harness (#197, ADR-0008 §08.3).
@@ -188,8 +189,8 @@ async function isQuietDay(userId: string, _night: string, now: Date): Promise<bo
 
 /**
  * Dispatch one consolidation job. J1 (same-moment compaction, #198), J2
- * (abstraction roll-up, #199) and J3 (decay/re-tier, #200) are implemented;
- * J5/J6 remain no-op stubs until their sibling tickets land.
+ * (abstraction roll-up, #199), J3 (decay/re-tier, #200) and J5 (belief migration,
+ * #201) are implemented; J6 remains a no-op stub until its sibling ticket lands.
  */
 async function runJob(
   job: ConsolidationJob,
@@ -205,6 +206,10 @@ async function runJob(
   }
   if (job === 'J3') {
     await runJ3({ userId: ctx.userId, now: ctx.now });
+    return;
+  }
+  if (job === 'J5') {
+    await runJ5({ userId: ctx.userId, now: ctx.now });
     return;
   }
   logger.debug({ job, userId: ctx.userId, night: ctx.night }, 'consolidation job stub (no-op)');
