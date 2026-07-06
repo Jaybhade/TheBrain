@@ -833,6 +833,137 @@ class MemoryRepository {
   }
 
   /**
+   * J1 compaction merge (#198, ADR-0008 §08.5) — ATOMIC + reversible. In ONE
+   * transaction: (1) insert the merged memory (active/encoded, carrying
+   * `merged_from` = the fragment ids and its union entities/tags), (2) sync the
+   * merged memory's graph edges so the associative doorway points at IT, and (3)
+   * tombstone every fragment with `superseded_by` → the merged id (a reversible
+   * back-edge, never a hard delete). Atomicity is what makes J1 idempotent: a
+   * crash mid-merge rolls back entirely, so a retry re-clusters the still-active
+   * fragments cleanly rather than double-merging. `now` stamps the tombstones.
+   */
+  async persistCompactionMerge(
+    merged: Memory,
+    fragmentIds: string[],
+    now: Date,
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      await tx.insert(memories).values({
+        id: merged.id,
+        userId: merged.userId,
+        type: merged.type,
+        status: 'active',
+        encodeState: 'encoded',
+        source: merged.source,
+        rawText: merged.rawText,
+        text: merged.text,
+        summary: merged.summary,
+        heat: merged.heat,
+        tier: merged.tier,
+        salience: merged.salience,
+        confidence: merged.confidence,
+        accessCount: merged.accessCount,
+        entities: merged.entities,
+        tags: merged.tags,
+        links: merged.links,
+        provenance: merged.provenance,
+        typeAttrs: merged.typeAttrs,
+        version: merged.version,
+        isPrivate: merged.isPrivate,
+        mergedFrom: fragmentIds,
+        createdAt: new Date(merged.createdAt),
+        updatedAt: now,
+        heatAt: now,
+      });
+
+      // Graph edges for the merged memory (union entities), inlined to stay in the
+      // same transaction (mirrors syncEntityGraph's upsert-node + upsert-edge).
+      const byName = new Map<string, Entity>();
+      for (const entity of merged.entities) {
+        const normalized = entity.key.toLowerCase().trim();
+        if (normalized && !byName.has(normalized)) byName.set(normalized, entity);
+      }
+      for (const [normalized, entity] of byName) {
+        const [node] = await tx
+          .insert(entities)
+          .values({ userId: merged.userId, normalizedName: normalized, displayName: entity.text, role: entity.role })
+          .onConflictDoUpdate({ target: [entities.userId, entities.normalizedName], set: { normalizedName: normalized } })
+          .returning({ id: entities.id });
+        await tx
+          .insert(memoryEntities)
+          .values({ memoryId: merged.id, entityId: node!.id, userId: merged.userId })
+          .onConflictDoNothing({ target: [memoryEntities.memoryId, memoryEntities.entityId] });
+      }
+
+      // Tombstone the fragments, pointing each at the surviving merged memory.
+      if (fragmentIds.length > 0) {
+        await tx
+          .update(memories)
+          .set({ status: 'tombstoned', supersededBy: merged.id, deletedAt: now, updatedAt: now })
+          .where(and(eq(memories.userId, merged.userId), inArray(memories.id, fragmentIds)));
+      }
+    });
+  }
+
+  /**
+   * Load the day's compaction candidates (#198, §08.5): a user's ACTIVE, ENCODED
+   * memories created since `sinceMs`, with their embedding + mergeable fields. Rows
+   * without an embedding can't be clustered by cosine, so the caller skips them.
+   */
+  async loadCompactionCandidates(
+    userId: string,
+    sinceMs: number,
+  ): Promise<
+    Array<{
+      id: string;
+      embedding: number[] | null;
+      createdAtMs: number;
+      type: MemoryType;
+      salience: number;
+      entities: Entity[];
+      tags: string[];
+      summary: string | null;
+      text: string;
+      isPrivate: boolean;
+    }>
+  > {
+    const rows = await db
+      .select({
+        id: memories.id,
+        embedding: memories.embedding,
+        createdAt: memories.createdAt,
+        type: memories.type,
+        salience: memories.salience,
+        entities: memories.entities,
+        tags: memories.tags,
+        summary: memories.summary,
+        text: memories.text,
+        isPrivate: memories.isPrivate,
+      })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          sql`${memories.createdAt} >= ${new Date(sinceMs).toISOString()}`,
+        ),
+      );
+    return rows.map((r) => ({
+      id: r.id,
+      embedding: r.embedding ?? null,
+      createdAtMs: r.createdAt.getTime(),
+      type: r.type as MemoryType,
+      salience: r.salience,
+      entities: r.entities,
+      tags: r.tags,
+      summary: r.summary,
+      text: r.text,
+      isPrivate: r.isPrivate,
+    }));
+  }
+
+  /**
    * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
    * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
    * bipartite `memory_entities` edge table (the read half of the doorway):
