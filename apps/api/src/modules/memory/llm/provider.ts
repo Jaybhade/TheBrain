@@ -183,6 +183,27 @@ export const EXTRACT_SYSTEM_PROMPT =
   '"text" is the surface form as it appears in the note. "resolved" must be false. ' +
   'tags are lowercased salient keywords.';
 
+/** J5 stance-classifier prompt (#201, §08.7) — CLOSED label set, strict one-word reply. */
+export const STANCE_SYSTEM_PROMPT =
+  'You compare two short belief statements from the same person about the same subject. ' +
+  'Classify how the INCOMING belief relates to the EXISTING one, using EXACTLY one of these ' +
+  'labels: agree (restates or reinforces it), refine (same stance but adds detail or narrows ' +
+  'it), contradict (asserts the opposite stance). Judge ONLY from the two statements; never ' +
+  'invent a third position. Respond with the single label word only — no punctuation, no prose.';
+
+/**
+ * Defensively map a model reply to a {@link BeliefStance}. Looks for the first
+ * label keyword anywhere in the (lowercased) reply so trailing punctuation or a
+ * stray word degrades gracefully; an unrecognizable reply falls back to `agree`
+ * (the safe non-destructive default — it never triggers a supersede).
+ */
+export function parseStanceResponse(text: string): BeliefStance {
+  const t = text.toLowerCase();
+  if (/\bcontradict/.test(t)) return 'contradict';
+  if (/\brefine/.test(t)) return 'refine';
+  return 'agree';
+}
+
 export interface LlmProvider {
   /**
    * Whether this provider sends text off-box to a third-party API. The privacy
@@ -248,4 +269,21 @@ export interface LlmProvider {
    * Must never invent: only entities/tags grounded in `text`.
    */
   extract(text: string): Promise<{ entities: Entity[]; tags: string[] }>;
+
+  /**
+   * J5 belief-migration stance classifier (#201, §08.7): given an EXISTING stored
+   * belief and an INCOMING one on the same subject, classify how the incoming
+   * belief relates to the existing — on the cheap (fast) model class:
+   *  - `agree`      — the incoming restates/reinforces the existing belief;
+   *  - `refine`     — the incoming elaborates/narrows it (same stance, more detail);
+   *  - `contradict` — the incoming asserts the opposite ("love the gym" → "dread it").
+   * The caller (never the model) decides what to DO with the stance — the hard
+   * rule "never silently overwrite a belief" lives in {@link decideMigration}, not
+   * here. Fake-by-default so CI is deterministic. Must classify only from the two
+   * texts; never invent a third position.
+   */
+  classifyStance(existing: string, incoming: string): Promise<BeliefStance>;
 }
+
+/** How an incoming belief relates to a stored one on the same subject (§08.7). */
+export type BeliefStance = 'agree' | 'refine' | 'contradict';

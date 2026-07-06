@@ -1,10 +1,44 @@
 import type { ConversationTurn, Entity, EntityRole } from '@thebrain/types';
 import type {
+  BeliefStance,
   LlmProvider,
   ReconstructEvidence,
   ReconstructMode,
   ReconstructResult,
 } from './provider.js';
+
+/** Positive / negative sentiment markers for the deterministic fake stance rule. */
+const POSITIVE_WORDS = new Set([
+  'love',
+  'loves',
+  'like',
+  'likes',
+  'enjoy',
+  'enjoys',
+  'prefer',
+  'prefers',
+  'great',
+  'good',
+  'happy',
+  'glad',
+  'best',
+]);
+const NEGATIVE_WORDS = new Set([
+  'dread',
+  'dreads',
+  'hate',
+  'hates',
+  'dislike',
+  'dislikes',
+  'avoid',
+  'avoids',
+  'bad',
+  'awful',
+  'anxious',
+  'fear',
+  'fears',
+  'worst',
+]);
 
 /** Lowercased temporal words that always classify as role 'time'. */
 const TIME_WORDS = new Set([
@@ -186,6 +220,42 @@ export class FakeLlmProvider implements LlmProvider {
     // is followed by whitespace or end-of-string. No terminator → whole input.
     const match = /^.*?[.!?](?=\s|$)/s.exec(trimmed);
     return (match ? match[0] : trimmed).trim();
+  }
+
+  /**
+   * Deterministic, network-free stance classification (#201, §08.7). NOT a real
+   * stance model — a small sentiment + overlap rule good enough to exercise the
+   * belief-migration branches hermetically and stay STABLE across runs:
+   *  - opposite sentiment polarity (one positive, one negative) → `contradict`
+   *    ("I love the gym" vs "I dread the gym");
+   *  - same polarity AND the incoming adds words beyond the existing (a strict
+   *    content superset) → `refine`;
+   *  - otherwise → `agree`.
+   * Real stance quality is the Claude/OpenAI provider's job.
+   */
+  async classifyStance(existing: string, incoming: string): Promise<BeliefStance> {
+    const polarity = (text: string): number => {
+      let score = 0;
+      for (const raw of text.toLowerCase().split(/\s+/)) {
+        const w = raw.replace(/[^a-z]/g, '');
+        if (POSITIVE_WORDS.has(w)) score += 1;
+        if (NEGATIVE_WORDS.has(w)) score -= 1;
+      }
+      return score;
+    };
+    const pe = polarity(existing);
+    const pi = polarity(incoming);
+    if ((pe > 0 && pi < 0) || (pe < 0 && pi > 0)) return 'contradict';
+
+    const words = (text: string): Set<string> =>
+      new Set(text.toLowerCase().split(/\s+/).map((w) => w.replace(/[^a-z0-9]/g, '')).filter(Boolean));
+    const existingWords = words(existing);
+    const incomingWords = words(incoming);
+    const incomingIsSuperset =
+      incomingWords.size > existingWords.size && [...existingWords].every((w) => incomingWords.has(w));
+    if (incomingIsSuperset) return 'refine';
+
+    return 'agree';
   }
 
   /**

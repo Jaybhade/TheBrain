@@ -1141,6 +1141,138 @@ class MemoryRepository {
   }
 
   /**
+   * Load the night's semantic beliefs (#201, §08.7): the user's ACTIVE, ENCODED,
+   * SEMANTIC memories created since `sinceMs` — J2 roll-ups plus the day's semantic
+   * captures. These are the "incoming" beliefs J5 reconciles against stored ones.
+   * Ordered oldest-first (then by id) so the reconciliation is deterministic.
+   */
+  async loadNightSemanticBeliefs(
+    userId: string,
+    sinceMs: number,
+  ): Promise<Array<{ id: string; text: string; confidence: number; createdAtMs: number; salience: number }>> {
+    const rows = await db
+      .select({
+        id: memories.id,
+        text: memories.text,
+        confidence: memories.confidence,
+        salience: memories.salience,
+        createdAt: memories.createdAt,
+      })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          eq(memories.encodeState, 'encoded'),
+          eq(memories.type, 'semantic'),
+          sql`${memories.createdAt} >= ${new Date(sinceMs).toISOString()}`,
+        ),
+      )
+      .orderBy(memories.createdAt, memories.id);
+    return rows.map((r) => ({
+      id: r.id,
+      text: r.text,
+      confidence: r.confidence,
+      salience: r.salience,
+      createdAtMs: r.createdAt.getTime(),
+    }));
+  }
+
+  /**
+   * Find stored beliefs that CONFLICT with `beliefId` (#201, §08.7): active,
+   * encoded SEMANTIC memories on the SAME subject (a shared entity via the
+   * `memory_entities` overlap) that are strictly OLDER than the incoming belief
+   * (`created_at < beforeMs`). Older-only keeps the reconciliation one-directional
+   * (the new belief migrates against the stored ones, never the reverse) and
+   * deterministic. Excludes the belief itself. DISTINCT per candidate id.
+   */
+  async findConflictingBeliefs(
+    userId: string,
+    beliefId: string,
+    beforeMs: number,
+  ): Promise<Array<{ id: string; text: string; confidence: number; createdAtMs: number; salience: number }>> {
+    const rows = await db.execute<{
+      id: string;
+      text: string;
+      confidence: number;
+      salience: number;
+      created_at: Date;
+    }>(sql`
+      SELECT DISTINCT ON (m.id) m.id, m.text, m.confidence, m.salience, m.created_at
+      FROM ${memoryEntities} me1
+      JOIN ${memoryEntities} me2 ON me2.entity_id = me1.entity_id AND me2.user_id = ${userId}
+      JOIN ${memories} m ON m.id = me2.memory_id
+      WHERE me1.memory_id = ${beliefId}
+        AND me1.user_id = ${userId}
+        AND m.user_id = ${userId}
+        AND m.id <> ${beliefId}
+        AND m.status = 'active'
+        AND m.encode_state = 'encoded'
+        AND m.type = 'semantic'
+        AND m.created_at < ${new Date(beforeMs).toISOString()}
+      ORDER BY m.id
+    `);
+    return rows
+      .map((r) => ({
+        id: r.id,
+        text: r.text,
+        confidence: Number(r.confidence),
+        salience: Number(r.salience),
+        createdAtMs: new Date(r.created_at).getTime(),
+      }))
+      .sort((a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : 1));
+  }
+
+  /**
+   * agree (#201, §08.7): reinforce a stored belief by bumping its salience,
+   * clamped to 1. A stronger belief every time it recurs.
+   */
+  async reinforceBelief(beliefId: string, salienceDelta: number): Promise<void> {
+    await db
+      .update(memories)
+      .set({ salience: sql`least(1, ${memories.salience} + ${salienceDelta})`, updatedAt: new Date() })
+      .where(eq(memories.id, beliefId));
+  }
+
+  /**
+   * refine (#201, §08.7): link the incoming belief to the one it elaborates by
+   * appending `sourceId` to its `derived_from` — idempotent (a no-op if already
+   * present), so a re-run never duplicates the edge.
+   */
+  async linkDerivedFrom(incomingId: string, sourceId: string): Promise<void> {
+    await db
+      .update(memories)
+      .set({ derivedFrom: sql`${memories.derivedFrom} || ${JSON.stringify([sourceId])}::jsonb`, updatedAt: new Date() })
+      .where(and(eq(memories.id, incomingId), sql`NOT (${memories.derivedFrom} @> ${JSON.stringify([sourceId])}::jsonb)`));
+  }
+
+  /**
+   * contradict + margin (#201, §08.7): supersede the OLD belief — tombstone it and
+   * point `superseded_by` at the surviving new belief. The SAME reversible
+   * primitive as J1 compaction (tombstone + back-pointer, never a hard delete), so
+   * consolidation can be undone (#203). Recall (status='active') stops returning
+   * the old belief; the new one wins.
+   */
+  async tombstoneSuperseded(oldId: string, newId: string, now: Date): Promise<void> {
+    await db
+      .update(memories)
+      .set({ status: 'tombstoned', supersededBy: newId, deletedAt: now, updatedAt: now })
+      .where(eq(memories.id, oldId));
+  }
+
+  /**
+   * contradict WITHOUT the margin (#201, §08.7): keep BOTH beliefs and tag each
+   * with {@link CHANGED_VIEW_TAG} (a `tags[]` entry — no schema change) for a future
+   * gentle question (§12). Idempotent — the tag is only appended when absent.
+   */
+  async tagChangedView(ids: [string, string], now: Date): Promise<void> {
+    await db
+      .update(memories)
+      .set({ tags: sql`${memories.tags} || ${JSON.stringify(['CHANGED_VIEW'])}::jsonb`, updatedAt: now })
+      .where(and(inArray(memories.id, ids), sql`NOT (${memories.tags} @> ${JSON.stringify(['CHANGED_VIEW'])}::jsonb)`));
+  }
+
+  /**
    * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
    * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
    * bipartite `memory_entities` edge table (the read half of the doorway):
