@@ -1,13 +1,15 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Notification, NotificationTrigger } from '@thebrain/types';
 import { db } from '../../db/client.js';
 import {
   deviceTokens,
   notifications,
+  topicFeedback,
   users,
   type DeviceTokenRow,
   type NotificationRow,
 } from '../../db/schema.js';
+import { INITIAL_TOPIC_FEEDBACK, type TopicFeedbackState } from './feedback.js';
 
 /**
  * Postgres-backed notifications + device-token store (#9). Scoped by user on
@@ -143,6 +145,50 @@ class NotificationsRepository {
       .where(eq(users.id, userId))
       .limit(1);
     return row?.tz ?? 'UTC';
+  }
+
+  /**
+   * The feedback state for one `(user, topic)`, or the neutral
+   * {@link INITIAL_TOPIC_FEEDBACK} when the topic has no history yet (#120).
+   */
+  async getTopicFeedback(userId: string, topic: string): Promise<TopicFeedbackState> {
+    const [row] = await db
+      .select({
+        multiplier: topicFeedback.multiplier,
+        dismissalCount: topicFeedback.dismissalCount,
+        muted: topicFeedback.muted,
+      })
+      .from(topicFeedback)
+      .where(and(eq(topicFeedback.userId, userId), eq(topicFeedback.topic, topic)))
+      .limit(1);
+    return row ?? { ...INITIAL_TOPIC_FEEDBACK };
+  }
+
+  /** Upsert a topic's feedback state on the `(user, topic)` arbiter (#120). */
+  async upsertTopicFeedback(userId: string, topic: string, state: TopicFeedbackState): Promise<void> {
+    await db
+      .insert(topicFeedback)
+      .values({ userId, topic, ...state, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: [topicFeedback.userId, topicFeedback.topic],
+        set: { ...state, updatedAt: new Date() },
+      });
+  }
+
+  /**
+   * The effective triage multiplier for a memory across its `topics` (#120): the
+   * MINIMUM multiplier among topics that have feedback (most-penalized wins, so a
+   * single dismissed topic dampens the whole surfacing); 1 (neutral) when no topic
+   * has history. Muted topics contribute their (floored) multiplier like any other.
+   */
+  async effectiveMultiplier(userId: string, topics: string[]): Promise<number> {
+    if (!topics || topics.length === 0) return 1;
+    const rows = await db
+      .select({ multiplier: topicFeedback.multiplier })
+      .from(topicFeedback)
+      .where(and(eq(topicFeedback.userId, userId), inArray(topicFeedback.topic, topics)));
+    if (rows.length === 0) return 1;
+    return Math.min(...rows.map((r) => r.multiplier));
   }
 }
 

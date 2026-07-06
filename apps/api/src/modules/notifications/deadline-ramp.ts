@@ -3,6 +3,7 @@ import type { ProspectiveAttrs } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
 import { getBoss } from '../memory/encode-queue.js';
 import { memoryRepository } from '../memory/memory.repository.js';
+import { notificationsRepository } from './notifications.repository.js';
 import { deliverNotification } from './delivery.js';
 import { deliveryKey } from './delivery-key.js';
 import { triage } from './triage.js';
@@ -159,7 +160,14 @@ export async function runRampLead(job: RampJob): Promise<void> {
   const attrs = memory.typeAttrs as Partial<ProspectiveAttrs>;
   if (memory.type !== 'prospective' || attrs.fireState !== 'armed') return;
 
-  const { class: notificationClass } = triage({ urgency: job.urgency, salience: memory.salience });
+  // Feedback loop (#120): a topic the user keeps dismissing is demoted before it
+  // reaches them via its learned multiplier (defaults to 1 with no history).
+  const feedbackMultiplier = await notificationsRepository.effectiveMultiplier(job.userId, memory.tags);
+  const { class: notificationClass } = triage({
+    urgency: job.urgency,
+    salience: memory.salience,
+    feedbackMultiplier,
+  });
   await deliverNotification({
     userId: job.userId,
     deliveryKey: deliveryKey(job.memoryId, job.leadIndex),
