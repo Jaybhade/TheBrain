@@ -964,6 +964,37 @@ class MemoryRepository {
   }
 
   /**
+   * Load the objects a consolidation night CREATED and that need (re)embedding
+   * (#200, §08 J3): the user's active memories created since `sinceMs` whose
+   * `merged_from` is non-empty — the J1 compaction outputs, which carry a fresh
+   * summary but no embedding yet. (J2's `derived_from` roll-ups join here once
+   * #199 lands.) Returns the fields the content-hash-cached re-embed needs.
+   */
+  async loadReembedCandidates(
+    userId: string,
+    sinceMs: number,
+  ): Promise<Array<{ id: string; summary: string | null; text: string; isPrivate: boolean; contentHash: string | null }>> {
+    const rows = await db
+      .select({
+        id: memories.id,
+        summary: memories.summary,
+        text: memories.text,
+        isPrivate: memories.isPrivate,
+        contentHash: memories.contentHash,
+      })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.userId, userId),
+          eq(memories.status, 'active'),
+          sql`jsonb_array_length(${memories.mergedFrom}) > 0`,
+          sql`${memories.createdAt} >= ${new Date(sinceMs).toISOString()}`,
+        ),
+      );
+    return rows;
+  }
+
+  /**
    * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
    * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
    * bipartite `memory_entities` edge table (the read half of the doorway):

@@ -297,8 +297,12 @@ async function refreshUserFreqNorm(userId: string): Promise<number> {
  * chunks until none remain (or the {@link MAX_CHUNKS_PER_USER} guard trips).
  * Owner-isolated: uses THIS user's cached freq norm for every row. Returns the per-
  * user counts.
+ *
+ * Exported so nightly consolidation's J3 (§08 decay/re-tier, #200) can invoke the
+ * SAME recompute over one user's corpus rather than reimplement it — including the
+ * §06.5 hysteresis + dwell gates (automatic drift, never a recall re-warm).
  */
-async function recomputeForUser(
+export async function recomputeForUser(
   userId: string,
   now: Date,
 ): Promise<{ recomputed: number; reTiered: number }> {
