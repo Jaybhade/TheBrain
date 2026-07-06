@@ -9,3 +9,4 @@ export const notificationsModule: AppModule = {
 
 export { startRemindersWorker, scheduleReminder } from './reminders-queue.js';
 export { startDigestWorker } from './digest-flush-queue.js';
+export { triage, triageScore, classifyScore } from './triage.js';

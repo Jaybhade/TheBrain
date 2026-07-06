@@ -10,6 +10,7 @@ import {
   type DeliverNotificationInput,
 } from './delivery.js';
 import { deliveryKey } from './delivery-key.js';
+import { triage } from './triage.js';
 
 /**
  * Durable reminders queue (#9). Reuses the single pg-boss instance from the
@@ -130,13 +131,16 @@ async function runReminder(memoryId: string, userId: string): Promise<void> {
   // The captured text is the reminder body — that's the whole "dumb rule".
   const body = memory.text;
 
+  // Triage (#115, ADR-0004 §07): a reminder firing at its trigger is due NOW, so
+  // urgency = 1; the class then falls out of the memory's salience (feedback +
+  // context match refine it in #120/later). This replaces the placeholder TIMELY.
+  const { class: notificationClass } = triage({ urgency: 1, salience: memory.salience });
+
   const result = await deliverNotification({
     userId,
     deliveryKey: deliveryKey(memoryId, 0),
     trigger: 'time',
-    // Default class until triage (#115) assigns one; TIMELY is non-INTERRUPT so
-    // quiet hours can hold it.
-    notificationClass: 'TIMELY',
+    notificationClass,
     title,
     body,
     memoryId,
