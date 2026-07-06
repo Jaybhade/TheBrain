@@ -86,6 +86,15 @@ const envSchema = z.object({
   // PURGE, disabled in tests (the selection/recompute is exercised directly).
   HEAT_RECOMPUTE_SCHEDULE_CRON: z.string().default('0 * * * *'),
 
+  // Nightly consolidation (#197, ADR-0008 §08.3). The scheduler fires on this
+  // cron (default hourly) and enqueues a night for each user whose LOCAL time is
+  // currently CONSOLIDATION_LOCAL_HOUR (~03:00 by default), keyed
+  // `consolidate:<user>:<local-date>` so it runs at most once per user per night.
+  // Like the other scheduled jobs, disabled in tests (the workflow is exercised
+  // directly via `runConsolidationForUserNight` with injected deps + a fixed clock).
+  CONSOLIDATION_SCHEDULE_CRON: z.string().default('0 * * * *'),
+  CONSOLIDATION_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(3),
+
   // Push delivery (#9, Expo Push). Optional: with no key set, delivery falls
   // back to a deterministic FakePushSender that records sends in-process so
   // dev/CI/tests assert delivery without network. Set EXPO_ACCESS_TOKEN to

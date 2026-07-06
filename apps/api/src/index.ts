@@ -6,6 +6,10 @@ import {
   startHeatRecomputeWorker,
   stopHeatRecomputeQueue,
 } from './modules/memory/heat-recompute-queue.js';
+import {
+  startConsolidationWorker,
+  stopConsolidationQueue,
+} from './modules/memory/consolidation-queue.js';
 import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
 import { startDigestWorker, startRemindersWorker } from './modules/notifications/index.js';
 import { logger } from './shared/logger.js';
@@ -37,6 +41,12 @@ await startPurgeWorker();
 // on their own. Scheduled via pg-boss cron (`HEAT_RECOMPUTE_SCHEDULE_CRON`).
 await startHeatRecomputeWorker();
 
+// Start the nightly consolidation worker (#197, ADR-0008 §08.3) — the per-user
+// nightly workflow (J1–J6, resumable, idempotent on `(user, night)`) that turns
+// the day's captures into durable structure. Scheduled via pg-boss cron
+// (`CONSOLIDATION_SCHEDULE_CRON`); each tick enqueues the users at ~03:00 local.
+await startConsolidationWorker();
+
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
@@ -55,6 +65,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
         stopEncodeQueue(),
         stopPurgeQueue(),
         stopHeatRecomputeQueue(),
+        stopConsolidationQueue(),
       ]).finally(() => process.exit(0));
     });
   });
