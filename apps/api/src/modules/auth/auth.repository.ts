@@ -48,6 +48,15 @@ class AuthRepository {
       .returning();
     return toRecord(row!);
   }
+
+  /**
+   * Stamp `last_active_at = now` (#62). Called whenever a session is issued
+   * (register/login/refresh), so the operator user list reflects recent activity.
+   * A single indexed-PK update — cheap enough for the token-issue path.
+   */
+  async touchLastActive(userId: string, now: Date = new Date()): Promise<void> {
+    await db.update(users).set({ lastActiveAt: now }).where(eq(users.id, userId));
+  }
 }
 
 export const authRepository = new AuthRepository();

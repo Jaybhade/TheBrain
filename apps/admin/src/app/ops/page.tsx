@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
@@ -120,9 +121,24 @@ export default function OpsPage() {
         MNEMO://OPS
       </p>
       <h1 style={{ fontSize: 36, lineHeight: 1, marginBottom: 8 }}>Operations Console</h1>
-      <p style={{ color: 'var(--muted)', marginBottom: 40 }}>
+      <p style={{ color: 'var(--muted)', marginBottom: 16 }}>
         Service health and live system statistics.
       </p>
+      <Link
+        href="/ops/users"
+        style={{
+          display: 'inline-block',
+          marginBottom: 40,
+          color: 'var(--accent)',
+          fontSize: 14,
+          textDecoration: 'none',
+          border: '1px solid rgba(255,255,255,0.15)',
+          borderRadius: 4,
+          padding: '6px 14px',
+        }}
+      >
+        Manage users →
+      </Link>
 
       {error && (
         <div style={{ marginBottom: 32 }}>
