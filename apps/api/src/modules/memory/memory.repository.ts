@@ -1273,6 +1273,77 @@ class MemoryRepository {
   }
 
   /**
+   * J6 miner (#202, §08.8): neglected prospective intents — commitments past their
+   * soft deadline (`ttl_at < now`) that were never acted on (still `armed`, active).
+   * A dropped ball worth resurfacing. Bounded, owner-scoped.
+   */
+  async loadNeglectedIntents(
+    userId: string,
+    now: Date,
+  ): Promise<Array<{ memoryId: string; text: string; salience: number }>> {
+    const rows = await db.execute<{ id: string; text: string; salience: number }>(sql`
+      SELECT id, text, salience
+      FROM ${memories}
+      WHERE user_id = ${userId}
+        AND type = 'prospective'
+        AND status = 'active'
+        AND ttl_at IS NOT NULL
+        AND ttl_at < ${now.toISOString()}
+        AND COALESCE(type_attrs->>'fireState', 'armed') = 'armed'
+      ORDER BY salience DESC, id
+    `);
+    return rows.map((r) => ({ memoryId: r.id, text: r.text, salience: Number(r.salience) }));
+  }
+
+  /**
+   * J6 miner (#202, §08.8): recurring themes — tags seen `minCount`+ times across
+   * the user's active memories in the lookback window. Repetition is the signal of
+   * a genuine theme worth a "you keep coming back to X" nudge.
+   */
+  async loadRecurringThemes(
+    userId: string,
+    sinceMs: number,
+    minCount: number,
+  ): Promise<Array<{ tag: string; count: number }>> {
+    const rows = await db.execute<{ tag: string; count: number }>(sql`
+      SELECT tag, count(*)::int AS count
+      FROM ${memories} m, jsonb_array_elements_text(m.tags) AS tag
+      WHERE m.user_id = ${userId}
+        AND m.status = 'active'
+        AND m.created_at >= ${new Date(sinceMs).toISOString()}
+      GROUP BY tag
+      HAVING count(*) >= ${minCount}
+      ORDER BY count DESC, tag
+    `);
+    return rows.map((r) => ({ tag: r.tag, count: Number(r.count) }));
+  }
+
+  /**
+   * J6 miner (#202, §08.8): emotional patterns — tags that cluster `minCount`+ times
+   * across the user's active EMOTIONAL memories in the window, with their mean
+   * arousal (intensity). The sensitive class: the caller gates it behind a higher
+   * threshold and digest-only routing. Arousal defaults to 0 when unset.
+   */
+  async loadEmotionalClusters(
+    userId: string,
+    sinceMs: number,
+    minCount: number,
+  ): Promise<Array<{ tag: string; count: number; arousal: number }>> {
+    const rows = await db.execute<{ tag: string; count: number; arousal: number }>(sql`
+      SELECT tag, count(*)::int AS count, COALESCE(avg((type_attrs->>'arousal')::float), 0) AS arousal
+      FROM ${memories} m, jsonb_array_elements_text(m.tags) AS tag
+      WHERE m.user_id = ${userId}
+        AND m.status = 'active'
+        AND m.type = 'emotional'
+        AND m.created_at >= ${new Date(sinceMs).toISOString()}
+      GROUP BY tag
+      HAVING count(*) >= ${minCount}
+      ORDER BY count DESC, tag
+    `);
+    return rows.map((r) => ({ tag: r.tag, count: Number(r.count), arousal: Number(r.arousal) }));
+  }
+
+  /**
    * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
    * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
    * bipartite `memory_entities` edge table (the read half of the doorway):
