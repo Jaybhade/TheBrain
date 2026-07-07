@@ -184,7 +184,13 @@ describe.skipIf(!dbReachable)('DB-backed runtime config (#254)', () => {
     expect(ok.status).toBe(200);
     const keys = (ok.body.data.entries as { key: string }[]).map((e) => e.key).sort();
     expect(keys).toEqual(
-      ['notifications.quietHours.default', 'notifications.tokenBucket', 'recall.confidenceBands'].sort(),
+      [
+        'app.minSupportedVersion',
+        'app.recommendedVersion',
+        'notifications.quietHours.default',
+        'notifications.tokenBucket',
+        'recall.confidenceBands',
+      ].sort(),
     );
   });
 });

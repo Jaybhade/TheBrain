@@ -3,6 +3,7 @@ import type {
   AuthResult,
   CaptureRequest,
   CaptureResponse,
+  ClientConfigResponse,
   LoginRequest,
   Notification,
   NotificationFeedbackOutcome,
@@ -45,6 +46,16 @@ export interface VoiceClip {
 }
 
 export const api = {
+  /**
+   * UNAUTHENTICATED client bootstrap (#263): the two mobile version-gate floors.
+   * Called on boot BEFORE auth (a blocked client may not be able to log in). The
+   * caller FAILS OPEN if this throws (network/endpoint down) — the app boots
+   * normally rather than bricking capture (ui-spec M2).
+   */
+  clientConfig() {
+    return request<ClientConfigResponse>('/meta/client-config');
+  },
+
   /** Email + password → access/refresh tokens. */
   login(input: LoginRequest) {
     return request<AuthResult>('/auth/login', {

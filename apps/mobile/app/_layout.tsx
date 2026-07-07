@@ -1,9 +1,13 @@
 import { useEffect } from 'react';
+import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from '../src/auth/AuthContext';
 import { registerNotificationTapHandler } from '../src/lib/push';
+import { useVersionGate } from '../src/lib/version-gate';
+import { UpdateRequiredScreen } from '../src/components/UpdateRequiredScreen';
+import { UpdateNudgeBanner } from '../src/components/UpdateNudgeBanner';
 import { theme } from '../src/theme';
 
 /**
@@ -47,12 +51,33 @@ function AuthGate() {
   );
 }
 
+/**
+ * The version gate (#263) wraps the whole app. A HARD block replaces everything —
+ * including login — because a client below the minimum cannot proceed. A SOFT nudge
+ * renders a dismissible banner ABOVE the normal app. The gate FAILS OPEN: on a config
+ * outage `state` stays 'ok' and the app renders normally (ui-spec M2).
+ */
+function VersionGatedApp() {
+  const { state, dismissNudge } = useVersionGate();
+
+  if (state === 'blocked') {
+    return <UpdateRequiredScreen />;
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.bg }}>
+      {state === 'nudge' && <UpdateNudgeBanner onDismiss={dismissNudge} />}
+      <AuthGate />
+    </View>
+  );
+}
+
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.bg }}>
       <StatusBar style="light" />
       <AuthProvider>
-        <AuthGate />
+        <VersionGatedApp />
       </AuthProvider>
     </GestureHandlerRootView>
   );

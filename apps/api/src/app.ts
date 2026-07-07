@@ -11,11 +11,15 @@ import { authModule } from './modules/auth/index.js';
 import { memoryModule } from './modules/memory/index.js';
 import { notificationsModule } from './modules/notifications/index.js';
 import { healthModule } from './modules/health/index.js';
+import { metaModule } from './modules/meta/index.js';
 import { adminModule } from './modules/admin/index.js';
 
 /** The ordered list of feature modules that make up the monolith. */
 const modules: AppModule[] = [
   healthModule,
+  // `meta` is intentionally public (no requireAuth) — the version gate must be
+  // reachable by a client that cannot yet log in (#263).
+  metaModule,
   authModule,
   memoryModule,
   notificationsModule,
