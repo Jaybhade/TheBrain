@@ -61,6 +61,29 @@ export const notificationsQuietHoursSchema = z
   });
 export type NotificationsQuietHours = z.infer<typeof notificationsQuietHoursSchema>;
 
+/* ── app.minSupportedVersion / app.recommendedVersion (#263, epic #90) ─────────
+ * The mobile app version gate. `minSupportedVersion` is the HARD floor: a client
+ * running strictly below it sees a blocking "update required" screen on next
+ * launch. `recommendedVersion` is the SOFT floor: below it (but at/above min) the
+ * client shows a one-time dismissible nudge. Both are `major.minor.patch` strings.
+ *
+ * These are two independent single-value knobs (not one object) so an operator can
+ * bump either alone from the config panel; each is audited separately (#255). The
+ * client fetches both from the UNAUTHENTICATED `GET /meta/client-config` and
+ * compares with the pure `isBelow` helper in `@thebrain/core` — the gate FAILS OPEN
+ * if the endpoint is unreachable (ui-spec M2).
+ *
+ * Defaults are the current shipped mobile version (`apps/mobile/app.json`), i.e. a
+ * fresh install gates NOTHING until an operator raises a floor.
+ */
+const semverStringSchema = z
+  .string()
+  .regex(/^\d+\.\d+\.\d+$/, 'must be a major.minor.patch version string');
+export const appMinSupportedVersionSchema = semverStringSchema;
+export type AppMinSupportedVersion = z.infer<typeof appMinSupportedVersionSchema>;
+export const appRecommendedVersionSchema = semverStringSchema;
+export type AppRecommendedVersion = z.infer<typeof appRecommendedVersionSchema>;
+
 /**
  * One config key's contract: its zod `schema` (boundary validation) and its
  * code `default` (the value in effect until a DB row overrides it), plus a
@@ -93,6 +116,18 @@ export const CONFIG_REGISTRY = {
     default: { startHour: 22, endHour: 8 },
     description: 'Default overnight quiet-hours window (#116), local hours.',
   } satisfies ConfigKeyDef<NotificationsQuietHours>,
+  'app.minSupportedVersion': {
+    schema: appMinSupportedVersionSchema,
+    default: '0.1.0',
+    description:
+      'Mobile hard version gate (#263): clients strictly below this see a blocking update screen. Bumping it force-locks every older client on next launch.',
+  } satisfies ConfigKeyDef<AppMinSupportedVersion>,
+  'app.recommendedVersion': {
+    schema: appRecommendedVersionSchema,
+    default: '0.1.0',
+    description:
+      'Mobile soft version gate (#263): clients below this (but at/above min) see a one-time dismissible update nudge.',
+  } satisfies ConfigKeyDef<AppRecommendedVersion>,
 } as const;
 
 /** A valid config key (union of the allowlist). */
@@ -137,3 +172,16 @@ export const configListResponseSchema = z.object({
   entries: z.array(configEntrySchema),
 });
 export type ConfigListResponse = z.infer<typeof configListResponseSchema>;
+
+/**
+ * GET /meta/client-config response (#263). The UNAUTHENTICATED, minimal client
+ * bootstrap payload: just the two version-gate floors, read from the runtime-config
+ * allowlist above. Deliberately carries NOTHING user-specific — a blocked client may
+ * not be able to log in, so this endpoint must be reachable without a session and
+ * must never leak per-user data. (#264 will later add a feature-flag snapshot here.)
+ */
+export const clientConfigResponseSchema = z.object({
+  minSupportedVersion: appMinSupportedVersionSchema,
+  recommendedVersion: appRecommendedVersionSchema,
+});
+export type ClientConfigResponse = z.infer<typeof clientConfigResponseSchema>;
