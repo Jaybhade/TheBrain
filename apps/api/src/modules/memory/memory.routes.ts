@@ -2,12 +2,16 @@ import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { askRequestSchema, captureRequestSchema, memoryListQuerySchema, uuid } from '@thebrain/types';
+import { askRequestSchema, captureRequestSchema, importRequestSchema, memoryListQuerySchema, uuid } from '@thebrain/types';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
+import { FixedWindowRateLimiter, rateLimit } from '../../shared/middleware/rate-limit.js';
 import { requireAuth } from '../auth/index.js';
 import { env } from '../../config/env.js';
 import { memoryController } from './memory.controller.js';
+
+/** Import is rate-limited to 3 requests/minute per user (#63) to prevent abuse. */
+const importLimiter = new FixedWindowRateLimiter(3, 60_000);
 
 // Ensure the upload directory exists before any route can use it.
 await mkdir(env.UPLOAD_DIR, { recursive: true });
@@ -43,6 +47,21 @@ memoryRouter.get(
 );
 
 memoryRouter.post('/ask', validate({ body: askRequestSchema }), asyncHandler(memoryController.ask));
+
+// Bulk import (#63). Rate-limited per user (3/min) — the limiter runs after
+// requireAuth (router-level) so it can key on the user id. The status route is
+// literal (`/import/status/:batchId`), registered before the `/:id` param route.
+memoryRouter.post(
+  '/import',
+  rateLimit(importLimiter, (req) => req.user!.sub),
+  validate({ body: importRequestSchema }),
+  asyncHandler(memoryController.importMemories),
+);
+memoryRouter.get(
+  '/import/status/:batchId',
+  validate({ params: z.object({ batchId: uuid }) }),
+  asyncHandler(memoryController.importStatus),
+);
 
 // Consolidation reversal (#203, ADR-0008). Owner-scoped POSTs that undo an
 // automated rewrite: un-merge a J1 compaction / un-supersede a J5 belief. Placed

@@ -141,6 +141,13 @@
       "when": 1783400271947,
       "tag": "0019_sleepy_norrin_radd",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1783402106797,
+      "tag": "0020_serious_thor_girl",
+      "breakpoints": true
     }
   ]
 }

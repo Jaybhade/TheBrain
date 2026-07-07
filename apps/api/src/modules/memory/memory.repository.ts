@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
   EncodeState,
@@ -11,7 +11,7 @@ import type {
   Tier,
 } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { entities, memories, memoryEntities, type MemoryRow } from '../../db/schema.js';
+import { entities, importBatches, memories, memoryEntities, type MemoryRow } from '../../db/schema.js';
 
 /**
  * Postgres-backed memory store (Drizzle + pgvector). Scoped by user on every
@@ -55,13 +55,14 @@ function toMemory(row: MemoryRow): Memory {
 }
 
 class MemoryRepository {
-  async insert(memory: Memory, idempotencyKey?: string): Promise<Memory> {
+  async insert(memory: Memory, idempotencyKey?: string, importBatchId?: string): Promise<Memory> {
     const [row] = await db
       .insert(memories)
       .values({
         id: memory.id,
         userId: memory.userId,
         idempotencyKey: idempotencyKey ?? null,
+        importBatchId: importBatchId ?? null,
         type: memory.type,
         status: memory.status,
         encodeState: memory.encodeState,
@@ -112,6 +113,47 @@ class MemoryRepository {
       )
       .limit(1);
     return row ? toMemory(row) : null;
+  }
+
+  /** Create a bulk-import batch record (#63); returns its generated id. */
+  async createImportBatch(userId: string, accepted: number, rejected: number): Promise<string> {
+    const [row] = await db
+      .insert(importBatches)
+      .values({ userId, accepted, rejected })
+      .returning({ id: importBatches.id });
+    return row!.id;
+  }
+
+  /** Load a batch's accepted/rejected counts, owner-scoped (#63). Null if not the caller's. */
+  async getImportBatch(userId: string, batchId: string): Promise<{ accepted: number; rejected: number } | null> {
+    const [row] = await db
+      .select({ accepted: importBatches.accepted, rejected: importBatches.rejected })
+      .from(importBatches)
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)))
+      .limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * Encode progress for a batch's memories (#63): counts by `encode_state`,
+   * owner-scoped. States absent from the corpus come back as 0.
+   */
+  async importBatchProgress(
+    userId: string,
+    batchId: string,
+  ): Promise<{ pending: number; encoding: number; encoded: number }> {
+    const rows = await db
+      .select({ state: memories.encodeState, n: count() })
+      .from(memories)
+      .where(and(eq(memories.userId, userId), eq(memories.importBatchId, batchId)))
+      .groupBy(memories.encodeState);
+    const progress = { pending: 0, encoding: 0, encoded: 0 };
+    for (const row of rows) {
+      if (row.state === 'pending') progress.pending = Number(row.n);
+      else if (row.state === 'encoding') progress.encoding = Number(row.n);
+      else if (row.state === 'encoded') progress.encoded = Number(row.n);
+    }
+    return progress;
   }
 
   /**

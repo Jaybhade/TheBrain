@@ -93,6 +93,27 @@ export const adminAuditLog = pgTable(
 );
 export type AdminAuditLogRow = typeof adminAuditLog.$inferSelect;
 
+/**
+ * Bulk-import batches (#63). One row per `POST /memory/import` call, recording
+ * how many items were accepted vs rejected. Imported memories carry this row's id
+ * in `memories.import_batch_id`, so `GET /memory/import/status/:batchId` can report
+ * encode progress by grouping those memories' `encode_state`. Owner-scoped on read.
+ */
+export const importBatches = pgTable(
+  'import_batches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    accepted: integer('accepted').notNull().default(0),
+    rejected: integer('rejected').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('import_batches_user_idx').on(table.userId)],
+);
+export type ImportBatchRow = typeof importBatches.$inferSelect;
+
 export const memories = pgTable(
   'memories',
   {
@@ -119,6 +140,10 @@ export const memories = pgTable(
     // encoder skips the embed call rather than churning provider cost. Null
     // until the first embed; nullable so existing rows migrate cleanly.
     contentHash: text('content_hash'),
+    // The bulk-import batch this memory came in with (#63), null for non-import
+    // captures. A soft link (no FK) to an `import_batches` row so the import-status
+    // endpoint can report per-batch encode progress by grouping on it.
+    importBatchId: uuid('import_batch_id'),
     heat: real('heat').notNull(),
     tier: text('tier').notNull(),
     salience: real('salience').notNull().default(0.5),
