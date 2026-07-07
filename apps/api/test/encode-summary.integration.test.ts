@@ -144,12 +144,18 @@ describe.skipIf(!dbReachable)('encoder summarize stage (#97)', () => {
     await runEncode(id, owner);
 
     const after = await memoryRepository.findById(owner, id);
-    expect(after?.version).toBe(2);
+    // Encode appends at least the summarize entry (#97); the #96 type-classifier
+    // stage may append a second entry when it changes the type — so assert the
+    // version bumped PAST the capture version and find the summarize entry by its
+    // cause rather than assuming it is last.
+    expect(after!.version).toBeGreaterThan(1);
     const history = after?.provenance.history ?? [];
-    const last = history[history.length - 1];
-    expect(last?.cause).toBe('summarize');
-    expect(last?.v).toBe(2);
-    expect(last?.summary).toBe(after?.summary);
+    const summarizeEntry = history.find((h) => h.cause === 'summarize');
+    expect(summarizeEntry).toBeDefined();
+    // The summarize entry is the FIRST bump (v = 2): summarize runs before the
+    // classifier in the pipeline.
+    expect(summarizeEntry?.v).toBe(2);
+    expect(summarizeEntry?.summary).toBe(after?.summary);
   });
 
   it('re-encoding twice does not endlessly bump version churn the embedding (idempotent vector)', async () => {

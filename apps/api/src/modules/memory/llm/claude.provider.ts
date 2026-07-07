@@ -1,10 +1,12 @@
 import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
+  CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
+  parseClassifyResponse,
   parseExtractResponse,
   parseStanceResponse,
   reconstructSystemPrompt,
@@ -13,6 +15,7 @@ import {
   type ReconstructEvidence,
   type ReconstructMode,
   type ReconstructResult,
+  type TypeClassification,
 } from './provider.js';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
@@ -238,6 +241,47 @@ export class ClaudeProvider implements LlmProvider {
       .join('')
       .trim();
     return parseStanceResponse(reply);
+  }
+
+  /**
+   * Encoder type classification (#96, §11.7) on the cheap Haiku model. Sends the
+   * note, forces the closed 5-type set + JSON shape via {@link CLASSIFY_SYSTEM_PROMPT},
+   * and defensively parses the reply — a malformed answer degrades to `episodic`
+   * (the safe neutral default) rather than throwing. Returns `episodic` with a
+   * zeroed confidence map on empty input (no network call).
+   */
+  async classifyType(text: string): Promise<TypeClassification> {
+    const trimmed = text.trim();
+    if (!trimmed) return parseClassifyResponse('');
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 128,
+        system: CLASSIFY_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: trimmed }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic classifyType failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const out = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return parseClassifyResponse(out);
   }
 
   /**

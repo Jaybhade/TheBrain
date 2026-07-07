@@ -10,10 +10,13 @@ export type {
   ReconstructEvidence,
   ReconstructMode,
   ReconstructResult,
+  TypeClassification,
 } from './provider.js';
 export {
   parseExtractResponse,
+  parseClassifyResponse,
   EXTRACT_SYSTEM_PROMPT,
+  CLASSIFY_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   reconstructSystemPrompt,

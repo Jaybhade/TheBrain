@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Entity } from '@thebrain/types';
 import type { EmbeddingProvider } from './embedding/provider.js';
-import type { LlmProvider } from './llm/provider.js';
-import { embedForEncode, extractForEncode, summarizeForEncode } from './encode-queue.js';
+import type { LlmProvider, TypeClassification } from './llm/provider.js';
+import { classifyForEncode, embedForEncode, extractForEncode, summarizeForEncode } from './encode-queue.js';
 
 /**
  * Privacy fence for third-party encode work (#112, §11/§12, ADR-0003).
@@ -30,12 +30,13 @@ function spyEmbedder(isThirdParty: boolean): EmbeddingProvider & { calls: string
   };
 }
 
-/** An LLM provider that records every text it is asked to summarize / extract. */
+/** An LLM provider that records every text it is asked to summarize / extract / classify. */
 function spyLlm(
   isThirdParty: boolean,
-): LlmProvider & { summarizeCalls: string[]; extractCalls: string[] } {
+): LlmProvider & { summarizeCalls: string[]; extractCalls: string[]; classifyCalls: string[] } {
   const summarizeCalls: string[] = [];
   const extractCalls: string[] = [];
+  const classifyCalls: string[] = [];
   return {
     isThirdParty,
     async answer(): Promise<{ answer: string; usedIds: string[] }> {
@@ -52,8 +53,19 @@ function spyLlm(
       extractCalls.push(text);
       return { entities: [], tags: [`tag:${text}`] };
     },
+    async classifyStance(): Promise<'agree' | 'refine' | 'contradict'> {
+      return 'agree';
+    },
+    async classifyType(text: string): Promise<TypeClassification> {
+      classifyCalls.push(text);
+      return {
+        type: 'semantic',
+        confidence: { episodic: 0, semantic: 1, prospective: 0, emotional: 0, procedural: 0 },
+      };
+    },
     summarizeCalls,
     extractCalls,
+    classifyCalls,
   };
 }
 
@@ -138,5 +150,33 @@ describe('extractForEncode — entity/tag privacy fence (#98 × #112)', () => {
 
     expect(provider.extractCalls).toEqual(['private but local']);
     expect(result.tags).toEqual(['tag:private but local']);
+  });
+});
+
+describe('classifyForEncode — type-classifier privacy fence (#96 × #112)', () => {
+  it('NEVER sends a private memory to a third-party classifier (leaves type untouched)', async () => {
+    const provider = spyLlm(true); // e.g. Claude / OpenAI
+    const type = await classifyForEncode(provider, { isPrivate: true, text: 'my secret thought' });
+
+    // The third-party LLM saw nothing; null tells the caller to keep the current
+    // type (the conservative capture-time default) — the row never leaves the box.
+    expect(provider.classifyCalls).toEqual([]);
+    expect(type).toBeNull();
+  });
+
+  it('classifies a PUBLIC memory with a third-party classifier as normal', async () => {
+    const provider = spyLlm(true);
+    const type = await classifyForEncode(provider, { isPrivate: false, text: 'shareable note' });
+
+    expect(provider.classifyCalls).toEqual(['shareable note']);
+    expect(type).toBe('semantic');
+  });
+
+  it('a LOCAL classifier (the fake) may classify a private memory — it never leaves the box', async () => {
+    const provider = spyLlm(false); // in-process fake
+    const type = await classifyForEncode(provider, { isPrivate: true, text: 'private but local' });
+
+    expect(provider.classifyCalls).toEqual(['private but local']);
+    expect(type).toBe('semantic');
   });
 });
