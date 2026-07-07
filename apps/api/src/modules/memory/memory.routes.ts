@@ -44,6 +44,21 @@ memoryRouter.get(
 
 memoryRouter.post('/ask', validate({ body: askRequestSchema }), asyncHandler(memoryController.ask));
 
+// Consolidation reversal (#203, ADR-0008). Owner-scoped POSTs that undo an
+// automated rewrite: un-merge a J1 compaction / un-supersede a J5 belief. Placed
+// before the `/:id` GET; `:id` validated as a uuid. Admin surface calls these
+// later — no UI in this ticket.
+memoryRouter.post(
+  '/:id/reverse-merge',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.reverseMerge),
+);
+memoryRouter.post(
+  '/:id/reverse-supersession',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.reverseSupersession),
+);
+
 // Owner-scoped detail (#53). Registered LAST so the param route never shadows
 // the literal `/capture`, `/capture-voice`, `/ask` or `/` routes above. `:id`
 // is validated as a uuid (a non-uuid → 400, not a stray 404).

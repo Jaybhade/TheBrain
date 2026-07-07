@@ -77,6 +77,30 @@ export const memoryController = {
   },
 
   /**
+   * POST /memories/:id/reverse-merge — un-merge a J1 compaction (#203). Restores
+   * the merged fragments and tombstones the merged object. Owner-scoped; a 404
+   * when `:id` is not a mergeable object owned by the caller.
+   */
+  async reverseMerge(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const result = await memoryService.reverseMerge(userId(req), id);
+    if (!result) throw ApiError.notFound('No reversible merge found for this id');
+    return ok(res, result);
+  },
+
+  /**
+   * POST /memories/:id/reverse-supersession — un-supersede a J5 belief (#203).
+   * Restores the old belief to active. Owner-scoped; a 404 when `:id` is not a
+   * tombstoned-superseded belief owned by the caller.
+   */
+  async reverseSupersession(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const result = await memoryService.reverseSupersession(userId(req), id);
+    if (!result) throw ApiError.notFound('No reversible supersession found for this id');
+    return ok(res, result);
+  },
+
+  /**
    * POST /memories/capture-voice
    * Accepts a multipart/form-data upload with an `audio` file field and an
    * optional `idempotencyKey` text field. ACKs immediately (202); STT + embed
