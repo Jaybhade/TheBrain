@@ -1,0 +1,27 @@
+{
+  "agent-contracts": {
+    "number": 236,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/236",
+    "title": "feat(types): agent contracts \u2014 AgentContract + per-agent zod I/O (\u00a709.4, ADR-0009 \u00a7Q2/Q3/Q4)"
+  },
+  "wrap-agents": {
+    "number": 237,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/237",
+    "title": "feat(platform): wrap the six existing agents in their typed contracts (ADR-0009 \u00a7Q2)"
+  },
+  "supervisor": {
+    "number": 238,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/238",
+    "title": "feat(platform): TS supervisor \u2014 deterministic routing + per-request budget over capture/ask/nightly (\u00a709.5, ADR-0009 \u00a7Q1)"
+  },
+  "model-budget": {
+    "number": 239,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/239",
+    "title": "feat(platform): model-class + token budget total across the roster (\u00a709.8, ADR-0009 \u00a7Q3)"
+  },
+  "failure-policy": {
+    "number": 240,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/240",
+    "title": "feat(platform): per-agent failure policy enforced by the supervisor (\u00a709.4, ADR-0009 \u00a7Q4)"
+  }
+}

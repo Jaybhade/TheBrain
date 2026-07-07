@@ -1,0 +1,199 @@
+# TheBrain (MNEMO) — ADR-0009 implementation tickets (multi-agent supervisor).
+#
+# Derived from architecture/decisions/0009-multi-agent-supervisor.md (design
+# issue #205), which resolves §09's five questions with the emulate-then-graduate
+# discipline: adopt the supervisor PATTERN now (typed roster + budgeted TS router
+# over the seams we already run), defer Temporal + LangGraph to named triggers.
+#
+# These are the Phase-1 implementation tickets under epic #17. Sequencing DAG:
+#   agent-contracts → wrap-agents → supervisor → { model-budget, failure-policy }
+#
+# Dry-run / create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/adr-0009-multi-agent.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/adr-0009-multi-agent.toml
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important for the phase, not blocking the loop."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: shared"
+color = "006b75"
+description = "Shared packages (types/core)."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Multi-agent, tiering, consolidation, graph, proactive notifications. (§13.2)"
+
+# ─────────────────────────────── Issues ────────────────────────────────────
+
+[[issues]]
+key = "agent-contracts"
+title = "feat(types): agent contracts — AgentContract + per-agent zod I/O (§09.4, ADR-0009 §Q2/Q3/Q4)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: shared", "module: platform", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** define the typed contract every agent is coordinated by — the foundation the supervisor validates hand-offs against. Per ADR-0009 §Q2, "every agent is defined by a contract, not a personality."
+
+**Why now:** ADR-0009 adopts the §09 supervisor *pattern*; typed hand-offs (not convention) are what separate an auditable roster from a "fog of micro-agents" (§09.3). This ticket is the keystone — the supervisor (#supervisor) and every wrapped agent (#wrap-agents) depend on it.
+
+## How to do it
+1. In `packages/types/src/` add an `agents.ts` module exporting:
+   - `AGENT_NAMES = ['encoder','linker','scheduler','triage','recall','consolidator','supervisor','metacognition'] as const` (the §09.3 eight; metacognition declared but deferred).
+   - `AgentPlane` (`P00·03`, `P04`, `P05`, `P06`, `P07`, `P08`, `P10`).
+   - `ModelClass = 'fast' | 'strong'` (reuse the router's class if already exported).
+   - `AgentFailurePolicy = 'never-drop' | 'degrade' | 'resume' | 'fail-quiet' | 'flag' | 'best-effort'` (§09.4 / ADR-0009 §Q4).
+   - `AgentContract` shape: `{ name, plane, modelClass, tokenBudget: { in: number; out: number }, onFailure: AgentFailurePolicy }` — plus a generic `AgentIO<In, Out>` carrying the zod `inputSchema`/`outputSchema`.
+   - Per-agent input/output zod schemas for the six wired agents (encoder/linker/scheduler/triage/recall/consolidator), reusing existing contracts where they exist (e.g. Recall's `AskRequest`/`AskResponse`, Encoder's capture shapes). Model the §09.4 In/Out shapes.
+2. Export a frozen `AGENT_CONTRACTS: Record<AgentName, AgentContract>` seeded from the §09.8 class table (encoder/linker/scheduler/triage = fast; recall/consolidator/supervisor/metacognition = strong) and the §09.4 failure policies.
+
+## Acceptance criteria
+- [ ] `@thebrain/types` exports `AgentContract`, `ModelClass`, `AgentFailurePolicy`, per-agent I/O zod schemas, and `AGENT_CONTRACTS`.
+- [ ] Model class per agent matches the §09.8 table (unit-assert the map).
+- [ ] Failure policy per agent matches §09.4 / ADR-0009 §Q4 (unit-assert).
+- [ ] No runtime deps added to `@thebrain/types` (schemas only); `pnpm type-check && pnpm build` green across all apps.
+
+Cites ADR-0009 §Q2 (roster + contracts), §Q3 (model budget in the contract), §Q4 (failure policy in the contract).
+"""
+
+[[issues]]
+key = "wrap-agents"
+title = "feat(platform): wrap the six existing agents in their typed contracts (ADR-0009 §Q2)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["agent-contracts"]
+body = """
+**Goal:** make each already-built agent conform to its `AgentContract` — a thin adapter exposing a uniform `run(input): Promise<output>` validated against the contract's zod I/O — so the supervisor can invoke any agent uniformly.
+
+**Why now:** ADR-0009 §Q2 wires the roster onto code that ALREADY exists (encoder pipeline, entity-graph sync, reminders queue, notification triage, the recall state machine, the nightly J1–J6). This ticket adapts them to the typed seam without rewriting them.
+
+## How to do it
+Create `apps/api/src/platform/agents/` with one adapter per agent, each importing its contract from `@thebrain/types` and delegating to the existing module:
+- **encoder** → the encode pipeline (`modules/memory/encode-queue.ts` seams).
+- **linker** → entity-graph sync (`memory.repository` graph writes).
+- **scheduler** → reminders/prospective (`modules/notifications/reminders-queue.ts`).
+- **triage** → the triage scorer (`modules/notifications/triage.ts`).
+- **recall** → the read-path state machine (`memory.service.ask` / `recall/retrieve.ts`).
+- **consolidator** → the nightly jobs (`modules/memory/consolidation/*`).
+Each adapter validates input/output against its contract's schemas (throw `ApiError`/domain error on mismatch) and declares its `modelClass` + `onFailure` from the contract. Do NOT change agent behaviour — this is adaptation only.
+
+## Acceptance criteria
+- [ ] Six adapters exist under `platform/agents/`, each `run()` validated against its contract's zod I/O.
+- [ ] Each adapter is a pure delegation — no behaviour change; existing agent tests still pass.
+- [ ] A registry `AGENTS: Record<AgentName, AgentAdapter>` (the six wired; supervisor/metacognition absent) the supervisor will consume.
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0009 §Q2. Blocked by #agent-contracts.
+"""
+
+[[issues]]
+key = "supervisor"
+title = "feat(platform): TS supervisor — deterministic routing + per-request budget over capture/ask/nightly (§09.5, ADR-0009 §Q1)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: L", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["agent-contracts", "wrap-agents"]
+body = """
+**Goal:** the control-plane router — a plain in-process TS supervisor that, given a typed job state and one of three intents (`capture` | `ask` | `nightly`), decides which agent runs next via **pure state predicates** and debits a per-request budget `{ hopsLeft, tokensLeft, msLeft }`. No LLM in the routing (§09.5); the budget guard runs first on every hop.
+
+**Why now:** ADR-0009 §Q1 chose a plain TS orchestrator over Temporal+LangGraph (deferred to triggers). This is the "adopt the pattern" deliverable — it mirrors the recall state machine's `runPlan` budget/degrade, generalized to the whole roster.
+
+## How to do it
+1. `apps/api/src/platform/agents/supervisor.ts`: a `MnemoState` (intent, payload, userId, per-agent working slots, `budget`, `traceId`) and `route*` functions that are pure predicates over the state (model the §09.5 `route_after_recall` / `route_after_metacog` shape, minus metacognition which is deferred).
+2. Three subgraphs as bounded DAGs (NOT loops): `capture` → encoder → linker → scheduler → (triage if salient); `ask` → recall → finish/finish_partial (metacognition escalation is a deferred no-op hook); `nightly` → consolidator subgraph (the J1–J6 harness).
+3. Budget guard: every hop checks `hopsLeft`/`tokensLeft`/`msLeft` first → on exhaustion return `{ partial: true }`, never loop (§Q4 supervisor policy). Each agent invocation debits its contract's `tokenBudget`.
+4. Wire the `ask` and `capture` request paths through the supervisor (the existing service methods become the agent bodies the supervisor invokes) — behaviour-preserving.
+
+## Acceptance criteria
+- [ ] `capture`/`ask`/`nightly` route through the supervisor; routing decisions are pure predicates unit-tested with NO model (§09.5).
+- [ ] The per-request budget is enforced: a synthetic over-budget job returns `partial: true` and never loops (assert hop count bounded).
+- [ ] Behaviour parity: existing capture/ask/consolidation integration tests pass unchanged.
+- [ ] Trace/telemetry: each hop logs `{ agent, hopsLeft, tokensLeft }` (structured, pino).
+
+Cites ADR-0009 §Q1 (plain TS router), §09.5 (deterministic routing + budget). Blocked by #agent-contracts, #wrap-agents.
+"""
+
+[[issues]]
+key = "model-budget"
+title = "feat(platform): model-class + token budget total across the roster (§09.8, ADR-0009 §Q3)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["supervisor"]
+body = """
+**Goal:** make model class + token budget TOTAL across the roster — every agent invocation goes through the model router with the class declared in its contract, and the supervisor debits the contract's token budget from the per-request pool. Finishes what #105/#108 started (encode→fast, recall→strong) by moving the class into the contract rather than the call site.
+
+**Why now:** ADR-0009 §Q3. Today only encode/recall have an explicit class; the fast agents (linker/scheduler/triage) and consolidator must declare and honour theirs so cost is auditable per §09.8.
+
+## How to do it
+1. Each agent adapter (#wrap-agents) resolves its model via `router` using `contract.modelClass` — never a hard-coded model (assert no agent imports a provider SDK).
+2. The supervisor debits `contract.tokenBudget` on each hop; a hop that would exceed `budget.tokensLeft` is not started (routes to `finish_partial`).
+3. Add a small assertion/test that every roster agent's class matches the §09.8 table and that the router's per-class cost cap (ADR-0002) applies.
+
+## Acceptance criteria
+- [ ] Every agent invocation resolves its model via the router by class; no agent names a vendor/model (grep-asserted in a test).
+- [ ] Per-request token budget is debited per contract; over-budget hop is skipped, not run.
+- [ ] §09.8 class table holds for all eight roster entries (unit test).
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0009 §Q3, §09.8. Blocked by #supervisor.
+"""
+
+[[issues]]
+key = "failure-policy"
+title = "feat(platform): per-agent failure policy enforced by the supervisor (§09.4, ADR-0009 §Q4)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["supervisor"]
+body = """
+**Goal:** the supervisor enforces each agent's declared `onFailure` policy (§09.4) uniformly, mapping onto the primitives we already have — so a failing agent degrades predictably instead of tearing down the job.
+
+**Why now:** ADR-0009 §Q4. The behaviours exist piecemeal (encoder never-drops, `runPlan` degrades, consolidation resumes via its cursor); this ticket makes the policy a declared, supervisor-enforced contract field rather than scattered try/catch.
+
+## How to do it
+When an agent's `run()` rejects, the supervisor applies its `contract.onFailure`:
+- **never-drop** (encoder): substitute a single low-confidence raw object (the #101 attention-gate behaviour) and continue.
+- **degrade** (recall): proceed with partial results (the `runPlan` behaviour — drop the slow/failing doorway).
+- **resume** (consolidator): let pg-boss retry + the `consolidation_progress` cursor handle it; do not re-run inline.
+- **fail-quiet** (triage): default to `digest`, never interrupt.
+- **flag** (scheduler): register no timer, flag for the morning digest.
+- **best-effort** (supervisor): budget exhaustion → `{ partial: true }`, never loop.
+Retries stay in the durable layer (pg-boss), never in agent code (ADR-0009 §Q4).
+
+## Acceptance criteria
+- [ ] Each policy is enforced by the supervisor and unit-tested with a failing fake agent (assert the mapped outcome, not a thrown error).
+- [ ] A failing non-critical agent degrades the job; it never tears down the whole request.
+- [ ] Agents do not contain their own retry loops (retries are the durable layer's job) — code-reviewed + asserted where practical.
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0009 §Q4, §09.4. Blocked by #supervisor.
+"""
