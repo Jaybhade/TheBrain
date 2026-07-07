@@ -1453,6 +1453,26 @@ class MemoryRepository {
   }
 
   /**
+   * Derive graph seed-entity names from a query (#248, §05.3): the user's entity
+   * normalized_names that appear in the query text — a DETERMINISTIC substring
+   * match, no LLM/embedding on the plan step (§05.2). Owner-scoped; names shorter
+   * than 2 chars are ignored (too noisy). These names feed {@link searchByGraph}
+   * so the γ doorway walks out from what the query actually mentions.
+   */
+  async findSeedEntities(userId: string, query: string, limit = 10): Promise<string[]> {
+    const q = query.toLowerCase();
+    const rows = await db.execute<{ normalized_name: string }>(sql`
+      SELECT DISTINCT normalized_name
+      FROM ${entities}
+      WHERE user_id = ${userId}
+        AND char_length(normalized_name) >= 2
+        AND ${q} LIKE '%' || normalized_name || '%'
+      LIMIT ${limit}
+    `);
+    return rows.map((r) => r.normalized_name);
+  }
+
+  /**
    * Graph doorway γ — the associative walk (#138, ADR-0004 §05.3 γ): "what
    * connects to X", recall by RELATIONSHIP not content. A recursive CTE over the
    * bipartite `memory_entities` edge table (the read half of the doorway):
