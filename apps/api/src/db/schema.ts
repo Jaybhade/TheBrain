@@ -148,6 +148,17 @@ export const memories = pgTable(
     // Nullable: rows created by other paths (e.g. derived memories) need none.
     // A unique (user_id, idempotency_key) index makes capture retries safe.
     idempotencyKey: uuid('idempotency_key'),
+    // Multi-object split (#102, §04.5, ADR-0001 §3). One capture may split into N
+    // memory objects that share ONE `parent_capture` (a UUIDv7 stamped at capture)
+    // and the same `origin_text` (the raw capture), yet are typed/embedded/tiered/
+    // forgotten independently. `parent_capture` groups the siblings; `origin_text`
+    // lets recall reconstruct context ("you wrote this when you mentioned …").
+    // Nullable so pre-#102 rows migrate cleanly; a single-object capture (the N=1
+    // case) sets `parent_capture` to its own capture key and `origin_text` to its
+    // text. Child ids are `uuid5(parent_capture, n)` (deterministic, so a replay
+    // re-derives them) inserted with ON CONFLICT DO NOTHING — object-level idempotency.
+    parentCapture: uuid('parent_capture'),
+    originText: text('origin_text'),
     type: text('type').notNull(),
     // Visibility: 'active' | 'tombstoned' (never hard-deleted).
     status: text('status').notNull(),
@@ -273,6 +284,10 @@ export const memories = pgTable(
     index('ix_mo_user_heat_at')
       .on(table.userId, table.heatAt)
       .where(sql`status = 'active'`),
+    // Sibling lookup for the multi-object split (#102, §04.5): "the other objects
+    // this capture produced". Tenancy leads (#110); a null `parent_capture` (pre-#102
+    // rows) simply never matches a grouped read.
+    index('ix_mo_user_parent_capture').on(table.userId, table.parentCapture),
   ],
 );
 

@@ -129,6 +129,10 @@ export async function runJ2RollUp(deps: J2Deps, { userId, now }: { userId: strin
     const derived: Memory = {
       id: randomUUID(),
       userId,
+      // A roll-up is a derived object, not a capture split (#102): no
+      // parent_capture / origin_text; its lineage lives in `derived_from`.
+      parentCapture: null,
+      originText: null,
       type: 'semantic',
       status: 'active',
       encodeState: 'encoded',

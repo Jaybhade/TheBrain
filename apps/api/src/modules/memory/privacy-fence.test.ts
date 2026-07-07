@@ -7,6 +7,7 @@ import {
   embedForEncode,
   extractForEncode,
   extractTypeAttrsForEncode,
+  segmentForEncode,
   summarizeForEncode,
 } from './encode-queue.js';
 
@@ -42,13 +43,19 @@ function spyLlm(isThirdParty: boolean): LlmProvider & {
   extractCalls: string[];
   classifyCalls: string[];
   typeAttrsCalls: string[];
+  segmentCalls: string[];
 } {
   const summarizeCalls: string[] = [];
   const extractCalls: string[] = [];
   const classifyCalls: string[] = [];
   const typeAttrsCalls: string[] = [];
+  const segmentCalls: string[] = [];
   return {
     isThirdParty,
+    async segment(text: string): Promise<string[]> {
+      segmentCalls.push(text);
+      return [text, `${text} (second)`];
+    },
     async answer(): Promise<{ answer: string; usedIds: string[] }> {
       return { answer: '', usedIds: [] };
     },
@@ -84,6 +91,7 @@ function spyLlm(isThirdParty: boolean): LlmProvider & {
     extractCalls,
     classifyCalls,
     typeAttrsCalls,
+    segmentCalls,
   };
 }
 
@@ -233,5 +241,42 @@ describe('extractTypeAttrsForEncode — per-type attribute privacy fence (#100 �
 
     expect(provider.typeAttrsCalls).toEqual(['private but local']);
     expect(attrs).toEqual({ subject: 'private but local' });
+  });
+});
+
+describe('segmentForEncode — multi-object split privacy fence (#102 × #112)', () => {
+  it('NEVER sends a private memory to a third-party splitter (keeps it a single object)', async () => {
+    const provider = spyLlm(true); // e.g. Claude / OpenAI
+    const objects = await segmentForEncode(provider, {
+      isPrivate: true,
+      text: 'call the dentist and Priya is allergic',
+    });
+
+    // The third-party LLM saw nothing; the private capture stays a single object
+    // (no fan-out) and never leaves the box — recall still works via FTS.
+    expect(provider.segmentCalls).toEqual([]);
+    expect(objects).toEqual(['call the dentist and Priya is allergic']);
+  });
+
+  it('splits a PUBLIC memory with a third-party splitter as normal', async () => {
+    const provider = spyLlm(true);
+    const objects = await segmentForEncode(provider, {
+      isPrivate: false,
+      text: 'shareable note',
+    });
+
+    expect(provider.segmentCalls).toEqual(['shareable note']);
+    expect(objects).toEqual(['shareable note', 'shareable note (second)']);
+  });
+
+  it('a LOCAL splitter (the fake) may split a private memory — it never leaves the box', async () => {
+    const provider = spyLlm(false); // in-process fake
+    const objects = await segmentForEncode(provider, {
+      isPrivate: true,
+      text: 'private but local',
+    });
+
+    expect(provider.segmentCalls).toEqual(['private but local']);
+    expect(objects).toEqual(['private but local', 'private but local (second)']);
   });
 });

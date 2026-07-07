@@ -484,7 +484,83 @@ export interface LlmProvider {
     type: Exclude<MemoryType, 'prospective'>,
     text: string,
   ): Promise<MemoryTypeAttrs>;
+
+  /**
+   * Encoder multi-object split stage (#102, §04.5): break `text` into the ORDERED
+   * list of distinct memory objects it contains, on the cheap (fast) model class.
+   * A note that bundles an event + a fact + an intention returns three strings;
+   * a single-memory note returns one (the N=1 case that preserves the existing
+   * single-object pipeline). Each returned string is a self-contained memory in
+   * the note's own words — never invented, never two distinct memories merged.
+   * ALWAYS returns at least one object for non-empty input (a malformed reply
+   * degrades to `[text]`), so the encoder always has something to encode.
+   * Fake-by-default so CI is deterministic and offline.
+   */
+  segment(text: string): Promise<string[]>;
 }
 
 /** How an incoming belief relates to a stored one on the same subject (§08.7). */
 export type BeliefStance = 'agree' | 'refine' | 'contradict';
+
+/**
+ * The §04.5 multi-object split system prompt (#102), shared by the real
+ * providers. A single human sentence often bundles several distinct things to
+ * remember ("Met Sarah at the meetup, she's starting a company, remind me to
+ * email her Friday" = an episodic + a semantic fact + a prospective reminder).
+ * The encoder is a SPLITTER, not a labeller: this asks the model to break the
+ * note into the independent memory objects it actually contains, each a faithful
+ * span/paraphrase of the note — never invented, never merged into one when the
+ * note holds several. A note with exactly one memory returns a single-element
+ * list (the N=1 case), so the single-object path is preserved.
+ */
+export const SEGMENT_SYSTEM_PROMPT =
+  'You are a memory encoder that SPLITS a personal note into the distinct things ' +
+  'it asks to remember. A single sentence often bundles several: an event that ' +
+  'happened, a durable fact, an intention with a deadline, a feeling. Break the ' +
+  'note into those independent pieces — one per distinct memory. Use ONLY the ' +
+  "note's own content; never invent, never merge two distinct memories into one, " +
+  'and if the note is a single memory return exactly one piece. Respond with ' +
+  'STRICT JSON only, no prose outside it, of the form {"objects": string[]}, where ' +
+  'each string is one self-contained memory in the note\'s own words. Preserve the ' +
+  'order the pieces appear in the note.';
+
+/**
+ * Defensively parse a real model's split reply into an ORDERED list of object
+ * texts (#102) — a pure, network-free function so the "never invent / never
+ * crash / always at least one object" contract lives in ONE unit-testable place,
+ * shared by the Claude + OpenAI providers. Tolerates surrounding prose/fences by
+ * extracting the first JSON object. Each `objects[]` entry is kept only if it is
+ * a non-empty trimmed string; order is preserved and exact duplicates are dropped.
+ * A parse failure, a non-object, or an empty/absent list degrades to a
+ * SINGLE-element list of the original `fallbackText` — the split can never lose
+ * the capture or emit zero objects (the encoder always has something to encode).
+ */
+export function parseSegmentResponse(text: string, fallbackText: string): string[] {
+  const one = (): string[] => {
+    const t = fallbackText.trim();
+    return t ? [t] : [];
+  };
+
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return one();
+
+  let obj: { objects?: unknown };
+  try {
+    obj = JSON.parse(text.slice(start, end + 1)) as { objects?: unknown };
+  } catch {
+    return one();
+  }
+
+  if (!Array.isArray(obj.objects)) return one();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of obj.objects) {
+    if (typeof raw !== 'string') continue;
+    const piece = raw.trim();
+    if (!piece || seen.has(piece)) continue;
+    seen.add(piece);
+    out.push(piece);
+  }
+  return out.length > 0 ? out : one();
+}
