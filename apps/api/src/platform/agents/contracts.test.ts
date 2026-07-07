@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   AGENT_CONTRACTS,
   AGENT_IO,
@@ -83,15 +84,15 @@ describe('AGENT_IO', () => {
     );
   });
 
-  it('recall reuses the live ask contract (round-trips a valid AskRequest)', () => {
-    const parsed = AGENT_IO.recall.inputSchema.safeParse({ query: 'what did I decide?' });
-    expect(parsed.success).toBe(true);
+  it('recall reuses the live ask contract (+ userId) — round-trips a valid input', () => {
+    const ok = AGENT_IO.recall.inputSchema.safeParse({ userId: randomUUID(), query: 'what did I decide?' });
+    expect(ok.success).toBe(true);
+    // userId is required — a bare AskRequest is rejected.
+    expect(AGENT_IO.recall.inputSchema.safeParse({ query: 'x' }).success).toBe(false);
   });
 
-  it('encoder output rejects an out-of-range salience (schema really validates)', () => {
-    const bad = AGENT_IO.encoder.outputSchema.safeParse({
-      objects: [{ type: 'episodic', summary: 's', entities: [], salience: 2, ttl: null, confidence: 0.5 }],
-    });
-    expect(bad.success).toBe(false);
+  it('agent I/O schemas really validate (encoder input rejects a non-uuid memoryId)', () => {
+    expect(AGENT_IO.encoder.inputSchema.safeParse({ memoryId: 'not-a-uuid', userId: 'x' }).success).toBe(false);
+    expect(AGENT_IO.encoder.inputSchema.safeParse({ memoryId: randomUUID(), userId: randomUUID() }).success).toBe(true);
   });
 });
