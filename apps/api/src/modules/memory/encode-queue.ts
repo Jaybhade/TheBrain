@@ -592,12 +592,21 @@ export async function startEncodeWorker(): Promise<void> {
   const boss = await getBoss();
   const workOptions = { pollingIntervalSeconds: pollingIntervalSeconds() };
 
+  // Route the async encode through the multi-agent supervisor (#250, ADR-0009):
+  // intent=capture → encoder agent → runEncode, so capture (the 40× volume path)
+  // debits a per-request budget and emits hop traces like every other intent.
+  // Imported DYNAMICALLY at the call site to break the static import cycle
+  // (encode-queue → supervisor → agents/index → encode-queue). Behaviour-preserving:
+  // supervisedCapture re-raises a degraded encoder so pg-boss retries exactly as
+  // the pre-flip inline `runEncode` throw did.
+  const { supervisedCapture } = await import('../../platform/agents/supervisor.js');
+
   await boss.work<EncodeJob>(
     ENCODE_QUEUE,
     workOptions,
     async (jobs: Job<EncodeJob>[]) => {
       for (const job of jobs) {
-        await runEncode(job.data.memoryId, job.data.userId);
+        await supervisedCapture({ userId: job.data.userId, payload: job.data });
       }
     },
   );

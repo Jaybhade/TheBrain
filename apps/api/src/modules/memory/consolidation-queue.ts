@@ -299,13 +299,22 @@ export async function startConsolidationWorker(): Promise<void> {
 
   const boss = await getConsolidationBoss();
 
+  // Route the user-night through the multi-agent supervisor (#250, ADR-0009):
+  // intent=nightly → consolidator agent → runConsolidationForUserNight, so nightly
+  // (the expensive path) debits contract budgets and emits hop traces like every
+  // other intent. Imported DYNAMICALLY at the call site to break the static import
+  // cycle (consolidation-queue → supervisor → agents/index → consolidation-queue).
+  // Behaviour-preserving: the consolidator's `resume` failure policy makes the
+  // supervisor RE-THROW on failure, so pg-boss retries the night from its persisted
+  // resume cursor exactly as the pre-flip inline call did.
+  const { supervisedNightly } = await import('../../platform/agents/supervisor.js');
+
   await boss.work<ConsolidationJobData>(CONSOLIDATION_QUEUE, async (jobs: Job<ConsolidationJobData>[]) => {
     for (const job of jobs) {
       const { userId, night } = job.data;
-      const result = await runConsolidationForUserNight(productionConsolidationDeps, {
+      const result = await supervisedNightly({
         userId,
-        night,
-        now: new Date(),
+        payload: { userId, night, now: new Date().toISOString() },
       });
       logger.info({ userId, night, ...result }, 'nightly consolidation ran for user-night');
     }
