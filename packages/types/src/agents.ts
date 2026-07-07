@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { isoDateTime, uuid } from './common.js';
-import { entitySchema, memoryTypeSchema } from './memory.js';
-import { askRequestSchema, askResponseSchema } from './verbs.js';
+import { entitySchema } from './memory.js';
+import { askRequestSchema, askResponseSchema, notificationClassSchema } from './verbs.js';
 
 /**
  * Agent contracts (§09, ADR-0009) — the typed seam every agent is coordinated by.
@@ -87,79 +87,48 @@ export interface AgentIO<In extends z.ZodTypeAny = z.ZodTypeAny, Out extends z.Z
   outputSchema: Out;
 }
 
-// ─────────────────── Per-agent I/O schemas (§09.4 In/Out shapes) ───────────────────
-// Modelled from §09.4. Recall reuses the live ask contract; the others are the
-// documented shapes the #wrap-agents adapters will validate their delegates against.
+// ─────────────────── Per-agent I/O schemas ───────────────────
+// Reconciled with the REAL agent entry points (#237, "trust the code"): §09.4's
+// idealized shapes are the intent, but each schema below matches the actual
+// function the adapter delegates to (runEncode, syncEntityGraph, scheduleReminder,
+// triage, memoryService.ask, runConsolidationForUserNight). Recall matches the
+// live ask contract exactly.
 
-/** Encoder (A1): a single capture → typed memory objects. Never drops a capture. */
-export const encoderInputSchema = z.object({
-  raw: z.string(),
-  source: z.string(),
-  ts: isoDateTime,
-  userId: uuid,
-});
-export const encoderOutputSchema = z.object({
-  objects: z.array(
-    z.object({
-      type: memoryTypeSchema,
-      summary: z.string(),
-      entities: z.array(entitySchema),
-      salience: z.number().min(0).max(1),
-      ttl: isoDateTime.nullable(),
-      confidence: z.number().min(0).max(1),
-    }),
-  ),
-});
+/** Encoder (A1): run the encode pipeline over a captured memory row. Never drops a capture. */
+export const encoderInputSchema = z.object({ memoryId: uuid, userId: uuid });
+export const encoderOutputSchema = z.object({ memoryId: uuid, encoded: z.boolean() });
 export const encoderIO: AgentIO = { inputSchema: encoderInputSchema, outputSchema: encoderOutputSchema };
 
-/** Linker (A2): resolve entities, stitch the graph. Idempotent upserts. */
-export const linkerInputSchema = z.object({
-  memoryIds: z.array(uuid),
-  userId: uuid,
-});
-export const linkerOutputSchema = z.object({
-  nodeUpserts: z.number().int().nonnegative(),
-  edgeUpserts: z.number().int().nonnegative(),
-});
+/** Linker (A2): resolve entities + stitch the graph for one memory. Idempotent upserts. */
+export const linkerInputSchema = z.object({ userId: uuid, memoryId: uuid, entities: z.array(entitySchema) });
+export const linkerOutputSchema = z.object({ synced: z.boolean() });
 export const linkerIO: AgentIO = { inputSchema: linkerInputSchema, outputSchema: linkerOutputSchema };
 
-/** Scheduler (A3): intent → durable timer. Flags to digest on failure. */
-export const schedulerInputSchema = z.object({
-  memoryIds: z.array(uuid),
-  now: isoDateTime,
-  tz: z.string(),
-});
-export const schedulerOutputSchema = z.object({
-  schedules: z.array(z.object({ fireAt: isoDateTime, kind: z.string(), memoryId: uuid })),
-});
+/** Scheduler (A3): register a durable reminder timer. Flags to digest on failure. */
+export const schedulerInputSchema = z.object({ memoryId: uuid, userId: uuid, deliverAt: isoDateTime });
+export const schedulerOutputSchema = z.object({ scheduled: z.boolean() });
 export const schedulerIO: AgentIO = { inputSchema: schedulerInputSchema, outputSchema: schedulerOutputSchema };
 
-/** Triage (A4): interrupt | digest | silent. Fails quiet (defaults to digest). */
-export const triageActionSchema = z.enum(['interrupt', 'digest', 'silent']);
+/** Triage (A4): score a candidate surfacing → class. Fails quiet (defaults to digest). */
 export const triageInputSchema = z.object({
-  candidateId: uuid,
-  userId: uuid,
+  urgency: z.number(),
+  salience: z.number(),
+  feedbackMultiplier: z.number().optional(),
+  contextMatch: z.boolean().optional(),
 });
-export const triageOutputSchema = z.object({
-  action: triageActionSchema,
-  urgency: z.number().min(0).max(1),
-  importance: z.number().min(0).max(1),
-});
+export const triageOutputSchema = z.object({ score: z.number(), class: notificationClassSchema });
 export const triageIO: AgentIO = { inputSchema: triageInputSchema, outputSchema: triageOutputSchema };
 
-/** Recall (A5): plan → retrieve → rerank → grounded answer. Reuses the live ask contract. */
-export const recallIO: AgentIO = { inputSchema: askRequestSchema, outputSchema: askResponseSchema };
+/** Recall (A5): plan → retrieve → rerank → grounded answer. Reuses the live ask contract (+ userId). */
+export const recallInputSchema = askRequestSchema.extend({ userId: uuid });
+export const recallIO: AgentIO = { inputSchema: recallInputSchema, outputSchema: askResponseSchema };
 
-/** Consolidator (A6): the night shift (§08). Resumable; deltas roll forward on failure. */
-export const consolidatorInputSchema = z.object({
-  userId: uuid,
-  night: z.string(),
-});
+/** Consolidator (A6): run one user-night (§08). Resumable; deltas roll forward on failure. */
+export const consolidatorInputSchema = z.object({ userId: uuid, night: z.string(), now: isoDateTime });
 export const consolidatorOutputSchema = z.object({
-  merges: z.number().int().nonnegative(),
-  summaries: z.number().int().nonnegative(),
-  retiers: z.number().int().nonnegative(),
-  insights: z.number().int().nonnegative(),
+  shortCircuited: z.boolean(),
+  alreadyComplete: z.boolean(),
+  jobsRun: z.array(z.string()),
 });
 export const consolidatorIO: AgentIO = { inputSchema: consolidatorInputSchema, outputSchema: consolidatorOutputSchema };
 
