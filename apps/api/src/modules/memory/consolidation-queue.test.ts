@@ -46,8 +46,9 @@ describe('jobsAfter (resume cursor)', () => {
     expect(jobsAfter(null)).toEqual([...CONSOLIDATION_JOBS]);
   });
 
-  it('a completed job → only the jobs AFTER it (J1–J2 never re-run when resuming at J3)', () => {
-    expect(jobsAfter('J2')).toEqual(['J3', 'J5', 'J6']);
+  it('a completed job → only the jobs AFTER it (J1–J3 never re-run when resuming at J4)', () => {
+    expect(jobsAfter('J2')).toEqual(['J3', 'J4', 'J5', 'J6']);
+    expect(jobsAfter('J3')).toEqual(['J4', 'J5', 'J6']);
     expect(jobsAfter('J6')).toEqual([]);
   });
 
@@ -56,12 +57,12 @@ describe('jobsAfter (resume cursor)', () => {
   });
 
   it('an unknown value → start over from J1 (safe, jobs are idempotent)', () => {
-    expect(jobsAfter('J4')).toEqual([...CONSOLIDATION_JOBS]); // J4 is deferred/unknown
+    expect(jobsAfter('J7')).toEqual([...CONSOLIDATION_JOBS]); // J7 does not exist
     expect(jobsAfter('garbage')).toEqual([...CONSOLIDATION_JOBS]);
   });
 
-  it('the ordered set is J1,J2,J3,J5,J6 (J4 Hebbian deferred per ADR-0008)', () => {
-    expect(CONSOLIDATION_JOBS).toEqual(['J1', 'J2', 'J3', 'J5', 'J6']);
+  it('the ordered set is the full J1–J6 roster (J4 Hebbian landed in #260)', () => {
+    expect(CONSOLIDATION_JOBS).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6']);
   });
 });
 
@@ -69,10 +70,10 @@ describe('runConsolidationForUserNight', () => {
   it('a fresh night runs every job in order, then marks complete', async () => {
     const h = harness(null);
     const res = await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
-    expect(res.jobsRun).toEqual(['J1', 'J2', 'J3', 'J5', 'J6']);
-    expect(h.ranJobs).toEqual(['J1', 'J2', 'J3', 'J5', 'J6']);
+    expect(res.jobsRun).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6']);
+    expect(h.ranJobs).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6']);
     // Progress is recorded AFTER each job, ending at the complete sentinel.
-    expect(h.saves).toEqual(['J1', 'J2', 'J3', 'J5', 'J6', NIGHT_COMPLETE]);
+    expect(h.saves).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', NIGHT_COMPLETE]);
     expect(h.progress).toBe(NIGHT_COMPLETE);
   });
 
@@ -80,8 +81,8 @@ describe('runConsolidationForUserNight', () => {
   it('resumes after the last completed job — never re-running finished ones', async () => {
     const h = harness('J2'); // crashed after J2 completed
     const res = await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
-    expect(res.jobsRun).toEqual(['J3', 'J5', 'J6']);
-    expect(h.ranJobs).toEqual(['J3', 'J5', 'J6']); // J1, J2 NOT re-run
+    expect(res.jobsRun).toEqual(['J3', 'J4', 'J5', 'J6']);
+    expect(h.ranJobs).toEqual(['J3', 'J4', 'J5', 'J6']); // J1, J2 NOT re-run
     expect(h.progress).toBe(NIGHT_COMPLETE);
   });
 
@@ -109,7 +110,7 @@ describe('runConsolidationForUserNight', () => {
     const h = harness('J1', /* quiet */ true);
     const res = await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
     expect(res.shortCircuited).toBe(false);
-    expect(h.ranJobs).toEqual(['J2', 'J3', 'J5', 'J6']);
+    expect(h.ranJobs).toEqual(['J2', 'J3', 'J4', 'J5', 'J6']);
   });
 
   it('records progress AFTER a job, so a crash re-runs only the unfinished job', async () => {

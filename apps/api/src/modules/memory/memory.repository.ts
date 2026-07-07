@@ -1,4 +1,11 @@
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import {
+  EDGE_DECAY_AFTER_NIGHTS,
+  EDGE_DECAY_FACTOR,
+  EDGE_PRUNE_FLOOR,
+  HEBBIAN_INCREMENT,
+  MAX_EDGE_WEIGHT,
+} from '@thebrain/core';
 import type {
   CaptureSource,
   ConfidenceBand,
@@ -972,6 +979,120 @@ class MemoryRepository {
   }
 
   /**
+   * J4 STRENGTHEN (§08.8, #260): for the night's co-activation rows (recall
+   * co-cited memory sets, #259), bump the `memory_entities` weight on edges that
+   * bind co-recalled memories to a SHARED entity — the entity two co-cited
+   * memories both touch is the associative hub between them, so its edges get
+   * heavier ("fire together → wire together"). One bounded increment per edge,
+   * capped at {@link MAX_EDGE_WEIGHT}, stamping `weight_updated_at = now`.
+   *
+   * IDEMPOTENT on the night (AC2): only edges NOT already reinforced this night
+   * are bumped — the guard `weight_updated_at < since` skips edges the same run
+   * already stamped to `now`, so a resume-after-crash re-run of J4 never
+   * double-strengthens. Owner-scoped on every predicate (invariant §2.1). `now`
+   * is injected (§2.6). Returns the counts for the audit log.
+   */
+  async strengthenCoactivatedEdges(
+    userId: string,
+    sinceMs: number,
+    now: Date,
+  ): Promise<{ pairsExamined: number; edgesStrengthened: number }> {
+    const since = new Date(sinceMs);
+    // The (memory, entity) edges to bump: entities shared by ≥2 DISTINCT co-cited
+    // memories within the SAME night co-activation row. `shared` computes those
+    // hub entities per co-activation; we then bump every co-cited memory's edge
+    // to a hub entity. The idempotency guard (`weight_updated_at < since`) keeps a
+    // re-run in the same night from re-bumping an already-stamped edge.
+    const bumped = await db.execute<{ memory_id: string; entity_id: string }>(sql`
+      WITH cited AS (
+        SELECT rc.id AS coact_id, m AS memory_id
+        FROM ${recallCoactivation} rc
+        CROSS JOIN LATERAL unnest(rc.memory_ids) AS m
+        WHERE rc.user_id = ${userId}
+          AND rc.asked_at >= ${since.toISOString()}
+          AND rc.asked_at <= ${now.toISOString()}
+      ),
+      edges AS (
+        SELECT c.coact_id, me.memory_id, me.entity_id
+        FROM cited c
+        JOIN ${memoryEntities} me ON me.memory_id = c.memory_id AND me.user_id = ${userId}
+      ),
+      shared AS (
+        -- hub entities: an entity linked to ≥2 distinct co-cited memories in one row
+        SELECT coact_id, entity_id
+        FROM edges
+        GROUP BY coact_id, entity_id
+        HAVING count(DISTINCT memory_id) >= 2
+      ),
+      to_bump AS (
+        SELECT DISTINCT e.memory_id, e.entity_id
+        FROM edges e
+        JOIN shared s ON s.coact_id = e.coact_id AND s.entity_id = e.entity_id
+      )
+      UPDATE ${memoryEntities} me
+      SET weight = least(${MAX_EDGE_WEIGHT}, me.weight + ${HEBBIAN_INCREMENT}),
+          weight_updated_at = ${now.toISOString()}
+      FROM to_bump b
+      WHERE me.memory_id = b.memory_id
+        AND me.entity_id = b.entity_id
+        AND me.user_id = ${userId}
+        AND me.weight_updated_at < ${since.toISOString()}
+      RETURNING me.memory_id, me.entity_id
+    `);
+
+    const [pairs] = await db.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n
+      FROM ${recallCoactivation} rc
+      WHERE rc.user_id = ${userId}
+        AND rc.asked_at >= ${since.toISOString()}
+        AND rc.asked_at <= ${now.toISOString()}
+    `);
+
+    return { pairsExamined: Number(pairs?.n ?? 0), edgesStrengthened: bumped.length };
+  }
+
+  /**
+   * J4 DECAY (§08.8, #260): multiplicatively cool every edge left untouched for a
+   * full {@link EDGE_DECAY_AFTER_NIGHTS}-night window (from `now`) — an unused
+   * association fades. Scales `weight` by {@link EDGE_DECAY_FACTOR} and re-stamps
+   * `weight_updated_at = now` so the same night's re-run finds the edge freshly
+   * touched and does NOT decay it twice (idempotent within the night, AC2). The
+   * strengthen pass runs first, so an edge reinforced tonight is outside the decay
+   * window and is spared. Owner-scoped (§2.1); `now` injected (§2.6). Returns the
+   * count decayed.
+   */
+  async decayStaleEdges(userId: string, now: Date): Promise<number> {
+    const cutoff = new Date(now.getTime() - EDGE_DECAY_AFTER_NIGHTS * 24 * 60 * 60 * 1000);
+    const decayed = await db.execute<{ memory_id: string }>(sql`
+      UPDATE ${memoryEntities} me
+      SET weight = greatest(0, me.weight * ${EDGE_DECAY_FACTOR}),
+          weight_updated_at = ${now.toISOString()}
+      WHERE me.user_id = ${userId}
+        AND me.weight_updated_at <= ${cutoff.toISOString()}
+      RETURNING me.memory_id
+    `);
+    return decayed.length;
+  }
+
+  /**
+   * J4 PRUNE (§08.8, #260): hard-delete edges whose weight has decayed STRICTLY
+   * below {@link EDGE_PRUNE_FLOOR}. Edges are DERIVED data (rebuilt on re-encode /
+   * re-earned by future co-recall), so this is the sanctioned §2.3 hard-delete
+   * exception — a nightly job, never the request path, and the count is returned
+   * for the audit log (like the purge job). Owner-scoped (§2.1). Idempotent: a
+   * re-run finds nothing below the floor. Returns the count pruned.
+   */
+  async pruneEdgesBelowFloor(userId: string): Promise<number> {
+    const pruned = await db.execute<{ memory_id: string }>(sql`
+      DELETE FROM ${memoryEntities} me
+      WHERE me.user_id = ${userId}
+        AND me.weight < ${EDGE_PRUNE_FLOOR}
+      RETURNING me.memory_id
+    `);
+    return pruned.length;
+  }
+
+  /**
    * Soft-delete (#111, ADR-0003): flip an owner's memory to `tombstoned`,
    * stamping `deleted_at = now()` and bumping `updated_at`. This is the ONLY
    * delete the request path performs — it NEVER issues a hard `DELETE` on the
@@ -1725,13 +1846,17 @@ class MemoryRepository {
       id: string;
       hops: number;
       path: string[];
+      arrival_weight: number;
     }>(sql`
       WITH RECURSIVE walk AS (
-        -- hop 1: memories mentioning a seed entity
+        -- hop 1: memories mentioning a seed entity. arrival_weight is the Hebbian
+        -- weight (§08.8 J4, #260) of the edge that reached this memory — a heavier,
+        -- more-often-co-recalled association.
         SELECT
           me.memory_id AS id,
           1 AS hops,
-          ARRAY[me.memory_id] AS path
+          ARRAY[me.memory_id] AS path,
+          me.weight AS arrival_weight
         FROM ${entities} e
         JOIN ${memoryEntities} me ON me.entity_id = e.id AND me.user_id = ${userId}
         JOIN ${memories} m ON m.id = me.memory_id
@@ -1744,11 +1869,15 @@ class MemoryRepository {
           AND m.status = 'active'
           AND m.encode_state = 'encoded'
         UNION ALL
-        -- hop h+1: from a memory at hop h, step to memories sharing one of ITS entities
+        -- hop h+1: from a memory at hop h, step to memories sharing one of ITS
+        -- entities. The arrival weight is the weight of the edge stepped INTO the
+        -- next memory (me2), so a heavier association ranks first among same-hop
+        -- neighbours.
         SELECT
           me2.memory_id AS id,
           w.hops + 1 AS hops,
-          w.path || me2.memory_id AS path
+          w.path || me2.memory_id AS path,
+          me2.weight AS arrival_weight
         FROM walk w
         JOIN ${memoryEntities} me1 ON me1.memory_id = w.id AND me1.user_id = ${userId}
         JOIN ${memoryEntities} me2 ON me2.entity_id = me1.entity_id AND me2.user_id = ${userId}
@@ -1759,19 +1888,23 @@ class MemoryRepository {
           AND m2.status = 'active'
           AND m2.encode_state = 'encoded'
       )
-      -- Collapse to each memory's MINIMUM hop (its nearest route), keeping the
-      -- path that achieved it. DISTINCT ON + ORDER BY hops picks the min-hop row.
-      SELECT DISTINCT ON (id) id, hops, path
+      -- Collapse to each memory's MINIMUM hop (its nearest route); among routes at
+      -- that min hop, keep the HEAVIEST-weight arrival (ORDER BY hops asc, weight
+      -- desc). So proximity dominates (1-hop always above 2-hop) and edge weight
+      -- orders neighbours WITHIN a hop tier (AC3).
+      SELECT DISTINCT ON (id) id, hops, path, arrival_weight
       FROM walk
-      ORDER BY id, hops ASC
+      ORDER BY id, hops ASC, arrival_weight DESC
     `);
 
-    // graph_prox = 1/(1+hops); order nearest-first, cap at k. The DISTINCT ON
-    // above already dedups to the min hop; we sort by score here (the SQL sort
-    // was by id, needed for DISTINCT ON) and hydrate the Memory rows.
+    // graph_prox = 1/(1+hops), a strict function of proximity so 1-hop always
+    // outranks 2-hop; the arrival weight breaks ties WITHIN a hop tier so heavier
+    // (more co-recalled) associations surface first. DISTINCT ON above already
+    // dedups to the min-hop/heaviest route; we re-sort here (the SQL sort was by
+    // id for DISTINCT ON) and hydrate the Memory rows.
     const scored = rows
-      .map((r) => ({ id: r.id, hops: Number(r.hops), path: r.path }))
-      .sort((a, b) => a.hops - b.hops)
+      .map((r) => ({ id: r.id, hops: Number(r.hops), path: r.path, weight: Number(r.arrival_weight) }))
+      .sort((a, b) => a.hops - b.hops || b.weight - a.weight)
       .slice(0, k);
     if (scored.length === 0) return [];
 
