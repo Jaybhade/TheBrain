@@ -1,4 +1,4 @@
-import type { ApiResponse, AskRequest, AskResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, Tier } from '@thebrain/types';
+import type { AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -142,5 +142,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }, token);
+  },
+  /** One page of the operator user list (#62). Admin-only; a non-admin call 403s. */
+  listUsers(token: string, opts: { page?: number; limit?: number } = {}) {
+    const params = new URLSearchParams({
+      page: String(opts.page ?? 1),
+      limit: String(opts.limit ?? 25),
+    });
+    return request<AdminUserListResponse>(`/admin/users?${params.toString()}`, undefined, token);
+  },
+  /** Change a user's role (#62), audited server-side. */
+  changeUserRole(token: string, id: string, role: UserRole) {
+    return request<{ role: UserRole }>(`/admin/users/${id}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }, token);
+  },
+  /** Revoke all of a user's sessions (#62), audited server-side. */
+  revokeUserSessions(token: string, id: string) {
+    return request<RevokeSessionsResponse>(`/admin/users/${id}/sessions`, { method: 'DELETE' }, token);
   },
 };

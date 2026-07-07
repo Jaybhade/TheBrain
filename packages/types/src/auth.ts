@@ -60,3 +60,48 @@ export const authResultSchema = z.object({
   tokens: authTokensSchema,
 });
 export type AuthResult = z.infer<typeof authResultSchema>;
+
+/* ── Admin user management (#62) ─────────────────────────────────────────── */
+
+/** One row in the operator user list — public fields + usage signals. */
+export const adminUserSummarySchema = z.object({
+  id: uuid,
+  email: z.string().email(),
+  displayName: z.string(),
+  role: userRoleSchema,
+  /** Count of the user's memories (all statuses) — a usage signal for operators. */
+  memoryCount: z.number().int().nonnegative(),
+  createdAt: isoDateTime,
+  /** Last time the user was issued a session (login/refresh); null if never since the column landed. */
+  lastActiveAt: isoDateTime.nullable(),
+});
+export type AdminUserSummary = z.infer<typeof adminUserSummarySchema>;
+
+/** Query for the paginated admin user list. Page-based, 25 per page by default. */
+export const adminUserListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type AdminUserListQuery = z.infer<typeof adminUserListQuerySchema>;
+
+/** One page of the operator user list. */
+export const adminUserListResponseSchema = z.object({
+  users: z.array(adminUserSummarySchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  limit: z.number().int().min(1),
+});
+export type AdminUserListResponse = z.infer<typeof adminUserListResponseSchema>;
+
+/** Body for changing a user's role (user ↔ admin). */
+export const changeUserRoleRequestSchema = z.object({ role: userRoleSchema });
+export type ChangeUserRoleRequest = z.infer<typeof changeUserRoleRequestSchema>;
+
+/** The result of revoking a user's sessions. */
+export const revokeSessionsResponseSchema = z.object({ revokedCount: z.number().int().nonnegative() });
+export type RevokeSessionsResponse = z.infer<typeof revokeSessionsResponseSchema>;
+
+/** The audited admin actions (#62) — every one writes an admin_audit_log row. */
+export const ADMIN_AUDIT_ACTIONS = ['role_change', 'session_revoke'] as const;
+export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
+export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;

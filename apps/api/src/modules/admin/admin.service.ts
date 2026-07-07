@@ -1,10 +1,20 @@
 import { count, sql as drizzleSql } from 'drizzle-orm';
+import type {
+  AdminUserListQuery,
+  AdminUserListResponse,
+  RevokeSessionsResponse,
+  UserRole,
+} from '@thebrain/types';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
+import { ApiError } from '../../shared/http/api-error.js';
 import { logger } from '../../shared/logger.js';
+import { authRepository } from '../auth/auth.repository.js';
+import { refreshTokenRepository } from '../auth/refresh-token.repository.js';
 import { getAckLatencyStats } from '../memory/ack-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
+import { adminRepository } from './admin.repository.js';
 
 /** A single service's health as surfaced by `/admin/health`. */
 type ServiceStatus = { status: string };
@@ -104,5 +114,52 @@ export const adminService = {
         nats: { status: 'reserved' },
       },
     };
+  },
+
+  /** One page of the operator user list (#62): users + memory counts, newest first. */
+  async listUsers(query: AdminUserListQuery): Promise<AdminUserListResponse> {
+    const { users: page, total } = await adminRepository.listUsers(query.page, query.limit);
+    return { users: page, total, page: query.page, limit: query.limit };
+  },
+
+  /**
+   * Change a user's role (#62), audited. Throws 404 if the target doesn't exist.
+   * Writes an `admin_audit_log` row recording the actor, target, and old→new role.
+   */
+  async changeUserRole(actorUserId: string, targetUserId: string, role: UserRole): Promise<{ role: UserRole }> {
+    const target = await authRepository.findById(targetUserId);
+    if (!target) throw ApiError.notFound('User not found');
+
+    const updated = await adminRepository.updateRole(targetUserId, role);
+    if (!updated) throw ApiError.notFound('User not found');
+
+    await adminRepository.writeAudit({
+      actorUserId,
+      action: 'role_change',
+      targetUserId,
+      metadata: { from: target.role, to: role },
+    });
+    logger.info({ actorUserId, targetUserId, from: target.role, to: role }, 'admin changed user role');
+    return { role: updated };
+  },
+
+  /**
+   * Revoke all of a user's sessions (#62), audited. Throws 404 if the target
+   * doesn't exist; otherwise revokes every active refresh token and records the
+   * count in the audit trail.
+   */
+  async revokeUserSessions(actorUserId: string, targetUserId: string): Promise<RevokeSessionsResponse> {
+    const target = await authRepository.findById(targetUserId);
+    if (!target) throw ApiError.notFound('User not found');
+
+    const revokedCount = await refreshTokenRepository.revokeAllForUser(targetUserId);
+    await adminRepository.writeAudit({
+      actorUserId,
+      action: 'session_revoke',
+      targetUserId,
+      metadata: { revokedCount },
+    });
+    logger.info({ actorUserId, targetUserId, revokedCount }, 'admin revoked user sessions');
+    return { revokedCount };
   },
 };

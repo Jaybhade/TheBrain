@@ -59,9 +59,39 @@ export const users = pgTable('users', {
   // self-corrects next cycle. Nullable so existing rows migrate cleanly (the
   // job seeds it on its first sweep).
   userFreqNorm: real('user_freq_norm'),
+  // Last time the user was issued a session — set on register/login/refresh
+  // (#62, ADR-0004). Drives the operator user list's "last active" column.
+  // Nullable so existing rows migrate cleanly (null = not seen since it landed).
+  lastActiveAt: timestamp('last_active_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Admin audit log (#62). Every operator action that mutates another account —
+ * a role change or a session revoke — writes one immutable row here: WHO did WHAT
+ * to WHOM, WHEN, with structured detail. Append-only in the request path; there
+ * is no update/delete surface. `target_user_id` is nullable + ON DELETE SET NULL
+ * so the trail survives even if the target account is later removed.
+ */
+export const adminAuditLog = pgTable(
+  'admin_audit_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actorUserId: uuid('actor_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    action: text('action').notNull(),
+    targetUserId: uuid('target_user_id').references(() => users.id, { onDelete: 'set null' }),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('admin_audit_actor_idx').on(table.actorUserId),
+    index('admin_audit_target_idx').on(table.targetUserId),
+  ],
+);
+export type AdminAuditLogRow = typeof adminAuditLog.$inferSelect;
 
 export const memories = pgTable(
   'memories',

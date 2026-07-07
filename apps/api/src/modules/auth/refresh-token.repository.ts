@@ -43,6 +43,22 @@ class RefreshTokenRepository {
       .set({ revokedAt: new Date() })
       .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.revokedAt)));
   }
+
+  /**
+   * Revoke ALL of a user's active refresh tokens (#62, operator session revoke).
+   * Only touches not-yet-revoked rows, so it's idempotent and the returned count
+   * reflects the sessions actually killed by THIS call. The user's current access
+   * token keeps working until it expires (short TTL); with no valid refresh token
+   * they can't mint a new session.
+   */
+  async revokeAllForUser(userId: string): Promise<number> {
+    const revoked = await db
+      .update(refreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)))
+      .returning({ id: refreshTokens.id });
+    return revoked.length;
+  }
 }
 
 export const refreshTokenRepository = new RefreshTokenRepository();

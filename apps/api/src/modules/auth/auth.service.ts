@@ -44,6 +44,9 @@ async function issueTokens(user: User): Promise<AuthTokens> {
     tokenHash: hashToken(refreshToken),
     expiresAt: new Date(Date.now() + env.JWT_REFRESH_TTL * 1000),
   });
+  // Stamp activity on every session issuance (register/login/refresh) so the
+  // operator user list (#62) reflects when the user was last seen.
+  await authRepository.touchLastActive(user.id);
   return { accessToken, refreshToken, expiresIn: env.JWT_ACCESS_TTL };
 }
 
