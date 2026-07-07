@@ -1,4 +1,4 @@
-import { count, desc, eq, sql } from 'drizzle-orm';
+import { count, desc, eq, inArray } from 'drizzle-orm';
 import type { AdminAuditAction, AdminUserSummary, UserRole } from '@thebrain/types';
 import { db } from '../../db/client.js';
 import { adminAuditLog, memories, users } from '../../db/schema.js';
@@ -12,9 +12,10 @@ import { adminAuditLog, memories, users } from '../../db/schema.js';
 class AdminRepository {
   /**
    * One page of users (newest first) with their memory count, for the operator
-   * list. The count is a correlated sub-select so users with zero memories still
-   * appear (a LEFT JOIN + GROUP BY would too, but the sub-select keeps the row
-   * shape flat and the pagination window exact). Returns the page + the total.
+   * list. Two queries: the user page window, then a single grouped count over just
+   * those users' memories, merged in memory (zero-memory users default to 0). This
+   * avoids a correlated sub-select while keeping the pagination window exact.
+   * Returns the page + the total user count.
    */
   async listUsers(page: number, limit: number): Promise<{ users: AdminUserSummary[]; total: number }> {
     const offset = (page - 1) * limit;
@@ -26,12 +27,22 @@ class AdminRepository {
         role: users.role,
         createdAt: users.createdAt,
         lastActiveAt: users.lastActiveAt,
-        memoryCount: sql<number>`(SELECT count(*) FROM ${memories} WHERE ${memories.userId} = ${users.id})`,
       })
       .from(users)
       .orderBy(desc(users.createdAt))
       .limit(limit)
       .offset(offset);
+
+    const ids = rows.map((r) => r.id);
+    const counts = new Map<string, number>();
+    if (ids.length > 0) {
+      const countRows = await db
+        .select({ userId: memories.userId, c: count() })
+        .from(memories)
+        .where(inArray(memories.userId, ids))
+        .groupBy(memories.userId);
+      for (const row of countRows) counts.set(row.userId, Number(row.c));
+    }
 
     const [totalRow] = await db.select({ total: count() }).from(users);
 
@@ -42,7 +53,7 @@ class AdminRepository {
         email: r.email,
         displayName: r.displayName,
         role: r.role as UserRole,
-        memoryCount: Number(r.memoryCount),
+        memoryCount: counts.get(r.id) ?? 0,
         createdAt: r.createdAt.toISOString(),
         lastActiveAt: r.lastActiveAt ? r.lastActiveAt.toISOString() : null,
       })),
