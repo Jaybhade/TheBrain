@@ -130,6 +130,79 @@ function ChipRow({ items }: { items: string[] }) {
   );
 }
 
+/**
+ * Provenance (#65): a memory's trust + version trail — where it came from and
+ * how its summary has been rewritten over time. `provenance.origin` is always
+ * present; `provenance.history` is a (possibly empty) list of lossy-rewrite
+ * entries `{ v, cause, at, summary }`. Pure display — no fetch, no state; the
+ * clicked row already carries the full `Memory` (§ 11).
+ */
+function ProvenanceSection({ memory }: { memory: Memory }) {
+  const { origin, history } = memory.provenance;
+  // Newest first, so the most recent rewrite reads at the top of the trail.
+  const trail = [...history].sort((a, b) => b.v - a.v);
+  return (
+    <div>
+      <div style={labelStyle}>Provenance</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+            gap: 16,
+          }}
+        >
+          <Field label="Origin">{origin.source}</Field>
+          <Field label="Captured">{formatDateTime(origin.at)}</Field>
+          {origin.device && <Field label="Device">{origin.device}</Field>}
+          <Field label="Version">v{memory.version}</Field>
+        </div>
+
+        {trail.length === 0 ? (
+          <p style={{ color: 'var(--muted)', fontSize: 13, margin: 0 }}>No edits yet.</p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {trail.map((entry) => (
+              <div
+                key={entry.v}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  background: 'rgba(255,255,255,0.03)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--accent)', fontSize: 12, fontWeight: 600 }}>
+                    v{entry.v}
+                  </span>
+                  <span style={{ color: 'var(--muted)', fontSize: 12 }}>{entry.cause}</span>
+                  <span style={{ color: 'var(--muted)', fontSize: 12, marginLeft: 'auto' }}>
+                    {formatDateTime(entry.at)}
+                  </span>
+                </div>
+                {entry.summary && (
+                  <p
+                    style={{
+                      color: 'var(--ink)',
+                      fontSize: 13,
+                      lineHeight: 1.5,
+                      margin: '6px 0 0',
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {entry.summary}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** One linked-memory card; clicking drills into it (fetched by the parent). */
 function LinkCard({ link, onOpen }: { link: MemoryLink; onOpen: (id: string) => void }) {
   return (
@@ -270,6 +343,8 @@ function DetailBody({
           <ChipRow items={memory.entities.map((e) => `${e.text} (${e.role})`)} />
         </Field>
       )}
+
+      <ProvenanceSection memory={memory} />
 
       {memory.links.length > 0 && (
         <div>
