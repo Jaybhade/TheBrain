@@ -1,5 +1,6 @@
 import type { Memory } from '@thebrain/types';
 import { type RankedHit, type RerankCandidate, applyRerank, reciprocalRankFusion } from '@thebrain/core';
+import type { DateRange } from './date-range.js';
 import { type DoorwayName, type SessionCtx, planFor } from './planner.js';
 import { type DoorwayHit, type DoorwayRunners, runPlan } from './state-machine.js';
 
@@ -13,11 +14,13 @@ import { type DoorwayHit, type DoorwayRunners, runPlan } from './state-machine.j
  * where the graph/keyword-vs-pure-vector recall win comes from (#148).
  *
  * Doorways are INJECTED so this is unit-testable with fake runners (and so a
- * follow-up session cache, #206, can count retriever calls). Two doorways are
- * wired today — vector + keyword, both dependency-free to run in parallel. The
- * graph (needs seed-entity derivation) and temporal (needs NL date-range parsing)
- * doorways are planned-but-unwired: {@link runPlan} simply skips a planned doorway
- * with no runner, so they degrade cleanly until their own follow-ups land.
+ * follow-up session cache, #206, can count retriever calls). Four doorways are
+ * wired today — vector + keyword (dependency-free, run in parallel), graph (#248,
+ * needs seed-entity derivation) and temporal (#249, needs NL date-range parsing).
+ * The graph and temporal doorways are CONDITIONAL: they run only when the plan
+ * requests them AND their precondition holds (≥1 seed entity / a parseable date
+ * range); otherwise {@link runPlan} simply skips the unwired doorway and the query
+ * degrades cleanly to today's vector+keyword behaviour.
  *
  * CALIBRATION NOTE: this changes retrieval ORDERING only. The §05.6 confidence
  * honesty-gate (miss band) stays calibrated on the vector doorway's cosine
@@ -48,6 +51,20 @@ export interface RetrievalDeps {
   graph(seeds: string[], depth: number, k: number): Promise<ScoredMemory[]>;
   /** Derive graph seed-entity names from the query — deterministic, no LLM (§05.2). */
   deriveSeedEntities(query: string): Promise<string[]>;
+  /**
+   * Temporal (δ) doorway (#249, §05.3). Bounded B-tree scan over `[range.from,
+   * range.to]`. Wired only when the plan requests `temporal` (TEMPORAL/SUMMARIZE
+   * templates) AND {@link parseDateRange} yields a range. `searchByTimeRange`
+   * returns time-ordered rows with NO score, so the wiring assigns a recency-RANK
+   * score (earliest = highest) purely so RRF fusion has an ordering to consume.
+   */
+  temporal(range: DateRange, k: number): Promise<ScoredMemory[]>;
+  /**
+   * Parse the query's NL date cues into an absolute window — deterministic, no LLM
+   * (§05.3). Returns `null` when the query names no recognised range (⇒ skip the
+   * doorway). `now` is injected (invariant §2.6); production passes the request time.
+   */
+  parseDateRange(query: string, now: Date): DateRange | null;
   /**
    * Cross-encoder rerank of the shortlist → objectId→ce in [0,1]. `isPrivate` is
    * threaded so the wiring can apply the privacy fence (a private summary must
@@ -85,11 +102,19 @@ export async function retrieveCandidates(
     limit,
     sessionCtx,
     cached,
+    now = new Date(),
   }: {
     query: string;
     queryVec: number[] | null;
     limit: number;
     sessionCtx?: SessionCtx;
+    /**
+     * The request instant, threaded to {@link RetrievalDeps.parseDateRange} for the
+     * temporal doorway (invariant §2.6 — the parser never reads the wall clock).
+     * Defaults to `new Date()` at the boundary for the non-temporal call sites /
+     * tests that don't exercise the doorway; production passes the request time.
+     */
+    now?: Date;
     /**
      * A prior session's working set (#206, §05.9). When present (a cache hit), it
      * is folded into fusion as an extra ranked list AND the keyword doorway is
@@ -132,6 +157,23 @@ export async function retrieveCandidates(
       if (seeds.length > 0) {
         const depth = graphDoorway.depth ?? 2;
         runners.graph = async () => capture(await deps.graph(seeds, depth, graphDoorway.k ?? RETRIEVE_SHORTLIST));
+      }
+    }
+
+    // Temporal (δ) doorway (#249): wired only when the plan requests it (TEMPORAL /
+    // SUMMARIZE templates) AND the query carries a parseable NL date range. No
+    // range ⇒ no runner ⇒ runPlan degrades to vector+keyword, exactly as before.
+    // Parsing is deterministic + on-box (no LLM/embed). `searchByTimeRange` returns
+    // time-ordered rows with NO score, so we assign a recency-RANK score (earliest
+    // position = highest) purely to give RRF a stable ordering to fuse on — heat is
+    // deliberately δ≈0 for temporal asks (planner PLAN_TEMPLATES), so ranking here
+    // is by window position, not warmth.
+    const temporalDoorway = plan.doorways.find((d) => d.name === 'temporal');
+    if (temporalDoorway) {
+      const range = deps.parseDateRange(query, now);
+      if (range) {
+        const k = temporalDoorway.k ?? RETRIEVE_SHORTLIST;
+        runners.temporal = async () => capture(await deps.temporal(range, k));
       }
     }
   }
