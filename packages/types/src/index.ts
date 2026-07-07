@@ -8,3 +8,4 @@ export * from './heat.js';
 export * from './memory.js';
 export * from './auth.js';
 export * from './verbs.js';
+export * from './agents.js';
