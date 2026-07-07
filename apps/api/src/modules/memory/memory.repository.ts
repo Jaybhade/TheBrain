@@ -858,13 +858,19 @@ class MemoryRepository {
     },
   ): Promise<void> {
     const { sessionId, question, answer, citedMemoryIds, confidenceBand, now } = input;
+    // The user turn precedes the assistant turn WITHIN one exchange. Stamp the
+    // assistant turn 1ms after so `ORDER BY created_at` is deterministic even
+    // when both turns of an exchange share the same injected `now` (a plain tie
+    // on `created_at` would leave intra-exchange order undefined). `last_turn_at`
+    // tracks the later (assistant) turn.
+    const assistantAt = new Date(now.getTime() + 1);
     await db.transaction(async (tx) => {
       const [conversation] = await tx
         .insert(conversations)
-        .values({ userId, sessionId, status: 'active', createdAt: now, lastTurnAt: now })
+        .values({ userId, sessionId, status: 'active', createdAt: now, lastTurnAt: assistantAt })
         .onConflictDoUpdate({
           target: [conversations.userId, conversations.sessionId],
-          set: { lastTurnAt: now, status: 'active', deletedAt: null },
+          set: { lastTurnAt: assistantAt, status: 'active', deletedAt: null },
         })
         .returning({ id: conversations.id });
       const conversationId = conversation!.id;
@@ -876,7 +882,7 @@ class MemoryRepository {
           content: answer,
           citedMemoryIds,
           confidenceBand,
-          createdAt: now,
+          createdAt: assistantAt,
         },
       ]);
     });

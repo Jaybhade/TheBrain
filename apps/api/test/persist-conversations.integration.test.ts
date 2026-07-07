@@ -175,7 +175,10 @@ describe.skipIf(!dbReachable)('persisted ask conversations (§05.9, #265)', () =
     // ordering is deterministic and the append is confirmed on the same thread.
     await waitForTurns(conv!.id, 2);
 
-    const r2 = await memoryService.ask(owner, { query: 'and is she allergic to anything else?', limit: 8, sessionId });
+    // Second ask on the SAME session. Reuse the matching query so it also grounds
+    // in the seeded rows (a follow-up whose vector matches) → a second answered
+    // exchange, giving the thread its full four turns.
+    const r2 = await memoryService.ask(owner, { query, limit: 8, sessionId });
     expect(r2.citations.length).toBeGreaterThanOrEqual(1);
 
     // Exactly ONE conversation for the shared session.
