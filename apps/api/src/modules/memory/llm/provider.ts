@@ -9,8 +9,14 @@
  * reports which of the PROVIDED context ids it used; the caller maps those back
  * to real retrieved memories. A provider can never invent a memory id.
  */
-import type { ConversationTurn, Entity, EntityRole, MemoryType } from '@thebrain/types';
-import { ENTITY_ROLES, MEMORY_TYPES } from '@thebrain/types';
+import type {
+  ConversationTurn,
+  Entity,
+  EntityRole,
+  MemoryType,
+  MemoryTypeAttrs,
+} from '@thebrain/types';
+import { ENTITY_ROLES, MEMORY_TYPES, memoryTypeAttrsFor } from '@thebrain/types';
 
 /** The closed role set, as a Set for O(1) validation of model output. */
 const ROLE_SET = new Set<string>(ENTITY_ROLES);
@@ -289,6 +295,85 @@ export function parseClassifyResponse(text: string): TypeClassification {
   return { type, confidence };
 }
 
+/**
+ * The §11.7 per-type attribute-extraction system prompts (#100), shared by the
+ * real providers. AFTER the type is decided (#96), the encoder fills the
+ * matching `typeAttrs` sub-schema (`memoryTypeAttrsFor`). Each prompt names ONLY
+ * the fields that type's sub-schema owns, forbids invention (unknown → omit the
+ * field), and forces a strict JSON reply. `prospective` is deliberately absent:
+ * its `typeAttrs` are owned by the deterministic reminder-arm override
+ * (`maybeArmReminder`), never the model — so the encoder never asks the model to
+ * fill a prospective payload. Requesting one is a programming error.
+ */
+export const TYPE_ATTRS_SYSTEM_PROMPT: Readonly<Record<Exclude<MemoryType, 'prospective'>, string>> =
+  {
+    episodic:
+      'You are a memory encoder extracting the structured attributes of an EPISODIC memory ' +
+      '(a specific event that happened). From the note, extract ONLY what is explicitly present. ' +
+      'Respond with STRICT JSON only, no prose outside it, of the form ' +
+      '{"participants": string[], "location": string, "eventTime": string}. ' +
+      '"participants" are the people involved (surface names as written); "location" is where it ' +
+      'happened; "eventTime" is an ISO-8601 datetime IF and only if the note states a concrete time. ' +
+      'Omit any field the note does not support — never invent a participant, place, or time.',
+    semantic:
+      'You are a memory encoder extracting the structured attributes of a SEMANTIC memory ' +
+      '(a durable fact or belief) as a subject–predicate pair. From the note, extract ONLY what is ' +
+      'explicitly present. Respond with STRICT JSON only, no prose outside it, of the form ' +
+      '{"subject": string, "predicate": string}. "subject" is what the fact is ABOUT; "predicate" ' +
+      'is what is asserted about it (e.g. "Priya is allergic to peanuts" → subject "Priya", ' +
+      'predicate "is allergic to peanuts"). Omit a field you cannot ground in the note — never invent.',
+    emotional:
+      'You are a memory encoder extracting the structured attributes of an EMOTIONAL memory ' +
+      '(an affective trace). Respond with STRICT JSON only, no prose outside it, of the form ' +
+      '{"valence": number, "arousal": number, "triggerTopic": string}. "valence" is pleasantness in ' +
+      '[-1, 1] (−1 very unpleasant, 0 neutral, 1 very pleasant); "arousal" is intensity in [0, 1] ' +
+      '(0 calm, 1 highly activated). "triggerTopic" is what the feeling is about, IF stated. Judge ' +
+      'valence and arousal ONLY from the note; omit triggerTopic if the note does not name one.',
+    procedural:
+      'You are a memory encoder extracting the structured attributes of a PROCEDURAL memory ' +
+      '(a how-to / process). Respond with STRICT JSON only, no prose outside it, of the form ' +
+      '{"steps": string[], "appliesTo": string}. "steps" is the ORDERED list of steps as stated in ' +
+      'the note (preserve their order; one step per array element); "appliesTo" is what the procedure ' +
+      'is for, IF stated. Use ONLY steps present in the note — never invent or reorder them.',
+  };
+
+/**
+ * Defensively parse a real model's per-type attribute reply into a
+ * {@link MemoryTypeAttrs} payload (#100) — a pure, network-free function so the
+ * "never invent / never crash / always schema-valid" contract lives in ONE
+ * unit-testable place, shared by the Claude + OpenAI providers. Tolerates
+ * surrounding prose/fences by extracting the first JSON object, then validates
+ * the parsed object against the type's own sub-schema (`memoryTypeAttrsFor`):
+ * a payload that fails validation (out-of-range valence, wrong field types, a
+ * parse failure) degrades to `{}` — always valid, defaults fill over time — so
+ * the encoder never persists a schema-violating payload. `prospective` is never
+ * a valid argument (its attrs are the reminder-arm override's, not the model's).
+ */
+export function parseTypeAttrsResponse(type: MemoryType, text: string): MemoryTypeAttrs {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return {};
+
+  let obj: unknown;
+  try {
+    obj = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return {};
+  }
+
+  // Drop null/undefined fields BEFORE validating: a real model commonly emits
+  // `"location": null` for an absent optional, which the schema would reject —
+  // treat it as "omitted" so the rest of the payload survives.
+  if (typeof obj !== 'object' || obj === null) return {};
+  const pruned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (v !== null && v !== undefined) pruned[k] = v;
+  }
+
+  const parsed = memoryTypeAttrsFor(type).safeParse(pruned);
+  return parsed.success ? (parsed.data as MemoryTypeAttrs) : {};
+}
+
 export interface LlmProvider {
   /**
    * Whether this provider sends text off-box to a third-party API. The privacy
@@ -381,6 +466,24 @@ export interface LlmProvider {
    * invent a sixth type (a malformed reply degrades to `episodic`).
    */
   classifyType(text: string): Promise<TypeClassification>;
+
+  /**
+   * Encoder per-type attribute extraction (#100, §11.7): AFTER the type is
+   * decided (#96), fill the matching `typeAttrs` sub-schema for `text` on the
+   * cheap (fast) model class — episodic `participants`/`location`/`eventTime`,
+   * semantic `subject`/`predicate`, emotional `valence`/`arousal`, procedural
+   * ordered `steps`. Returns a payload that ALWAYS validates against
+   * `memoryTypeAttrsFor(type)` (an empty `{}` when nothing is groundable —
+   * defaults fill over time); the caller re-validates before persist as a
+   * belt-and-braces guard. `prospective` is NOT a valid argument here: its
+   * `typeAttrs` are owned by the deterministic reminder-arm override
+   * (`maybeArmReminder`), never the model. Fake-by-default so CI is deterministic
+   * and offline. Must extract only from `text`; never invent a field.
+   */
+  extractTypeAttrs(
+    type: Exclude<MemoryType, 'prospective'>,
+    text: string,
+  ): Promise<MemoryTypeAttrs>;
 }
 
 /** How an incoming belief relates to a stored one on the same subject (§08.7). */

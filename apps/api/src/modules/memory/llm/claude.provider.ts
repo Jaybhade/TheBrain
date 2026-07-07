@@ -1,14 +1,16 @@
-import type { ConversationTurn, Entity } from '@thebrain/types';
+import type { ConversationTurn, Entity, MemoryType, MemoryTypeAttrs } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
   CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
+  TYPE_ATTRS_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseClassifyResponse,
   parseExtractResponse,
   parseStanceResponse,
+  parseTypeAttrsResponse,
   reconstructSystemPrompt,
   type BeliefStance,
   type LlmProvider,
@@ -325,6 +327,52 @@ export class ClaudeProvider implements LlmProvider {
       .trim();
 
     return parseExtractResponse(out);
+  }
+
+  /**
+   * Encoder per-type attribute extraction (#100, §11.7) on the cheap Haiku model.
+   * AFTER the type is decided (#96), fills the matching `typeAttrs` sub-schema
+   * with the per-type system prompt; {@link parseTypeAttrsResponse} defensively
+   * parses AND schema-validates the reply, so a malformed/out-of-range answer
+   * degrades to `{}` rather than throwing. Returns `{}` on empty input (no
+   * network call). `prospective` is not a valid argument (its attrs are the
+   * reminder-arm override's), so the type excludes it.
+   */
+  async extractTypeAttrs(
+    type: Exclude<MemoryType, 'prospective'>,
+    text: string,
+  ): Promise<MemoryTypeAttrs> {
+    const trimmed = text.trim();
+    if (!trimmed) return {};
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 512,
+        system: TYPE_ATTRS_SYSTEM_PROMPT[type],
+        messages: [{ role: 'user', content: trimmed }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic extractTypeAttrs failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const out = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return parseTypeAttrsResponse(type, out);
   }
 
   private tryParse(text: string): { answer: string; usedIds: string[] } | null {

@@ -1,4 +1,10 @@
-import type { ConversationTurn, Entity, EntityRole, MemoryType } from '@thebrain/types';
+import type {
+  ConversationTurn,
+  Entity,
+  EntityRole,
+  MemoryType,
+  MemoryTypeAttrs,
+} from '@thebrain/types';
 import type {
   BeliefStance,
   LlmProvider,
@@ -7,6 +13,7 @@ import type {
   ReconstructResult,
   TypeClassification,
 } from './provider.js';
+import { parseTypeAttrsResponse } from './provider.js';
 
 /** Positive / negative sentiment markers for the deterministic fake stance rule. */
 const POSITIVE_WORDS = new Set([
@@ -456,6 +463,91 @@ export class FakeLlmProvider implements LlmProvider {
     }
 
     return { type: best, confidence };
+  }
+
+  /**
+   * Deterministic, network-free per-type attribute extraction (#100, §11.7). NOT
+   * a real extractor — a small, STABLE rule set per type, good enough to exercise
+   * every branch hermetically (AC1/AC2) and stay reproducible across re-encodes.
+   * Each branch returns ONLY fields it can ground in the text; a signal-less note
+   * yields `{}` (always schema-valid — defaults fill over time). The result is run
+   * through {@link parseTypeAttrsResponse} exactly as a real reply would be, so
+   * the fake and real paths share the same schema guard. `prospective` is not a
+   * valid argument (its attrs are the reminder-arm override's), so the type
+   * excludes it. Real extraction quality is the Claude/OpenAI provider's job.
+   */
+  async extractTypeAttrs(
+    type: Exclude<MemoryType, 'prospective'>,
+    text: string,
+  ): Promise<MemoryTypeAttrs> {
+    const trimmed = text.trim();
+    if (!trimmed) return {};
+
+    // Reuse the #98 entity heuristic so people/places/times are consistent with
+    // what the extraction stage would surface for the same note.
+    const { entities } = await this.extract(trimmed);
+
+    let payload: Record<string, unknown> = {};
+    switch (type) {
+      case 'episodic': {
+        const participants = entities.filter((e) => e.role === 'person').map((e) => e.text);
+        const location = entities.find((e) => e.role === 'place')?.text;
+        payload = {
+          participants,
+          ...(location ? { location } : {}),
+          // eventTime is deliberately omitted: the fake does not parse a concrete
+          // ISO datetime here (that is the reminder-arm rule's job for prospective).
+        };
+        break;
+      }
+      case 'semantic': {
+        // Split on the FIRST stative/relational verb: everything before is the
+        // subject, the verb + everything after is the predicate ("Priya is
+        // allergic to peanuts" → subject "Priya", predicate "is allergic to peanuts").
+        const tokens = trimmed.split(/\s+/);
+        const pivot = tokens.findIndex((t) => SEMANTIC_VERBS.has(normToken(t)));
+        if (pivot > 0) {
+          payload = {
+            subject: tokens.slice(0, pivot).join(' '),
+            predicate: tokens.slice(pivot).join(' '),
+          };
+        }
+        break;
+      }
+      case 'emotional': {
+        // Valence from sentiment polarity (clamped to [-1,1]); arousal from the
+        // number of affect markers present (clamped to [0,1]). Deterministic.
+        let polarity = 0;
+        let affect = 0;
+        for (const raw of trimmed.toLowerCase().split(/\s+/)) {
+          const w = raw.replace(/[^a-z']/g, '');
+          if (POSITIVE_WORDS.has(w)) polarity += 1;
+          if (NEGATIVE_WORDS.has(w)) polarity -= 1;
+          if (EMOTION_WORDS.has(w)) affect += 1;
+        }
+        const valence = Math.max(-1, Math.min(1, polarity));
+        // At least one affect marker fired (the note was classified emotional),
+        // so arousal is a positive, bounded function of how many markers appear.
+        const arousal = Math.max(0, Math.min(1, 0.4 + 0.2 * affect));
+        payload = { valence, arousal };
+        break;
+      }
+      case 'procedural': {
+        // Steps: split on a trailing "…:" lead-in, then on separators
+        // (commas / semicolons / " then " / numbered "1." markers). Order preserved.
+        const afterColon = trimmed.includes(':') ? trimmed.slice(trimmed.indexOf(':') + 1) : trimmed;
+        const steps = afterColon
+          .split(/[;,]|\bthen\b|\d+\.\s*/i)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        payload = { steps };
+        break;
+      }
+    }
+
+    // Round-trip through the shared schema guard so the fake and real paths are
+    // validated identically — an out-of-range value could never reach the caller.
+    return parseTypeAttrsResponse(type, JSON.stringify(payload));
   }
 
   /**
