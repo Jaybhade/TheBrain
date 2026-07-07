@@ -760,6 +760,73 @@ class MemoryRepository {
   }
 
   /**
+   * Reverse a J1 compaction merge (#203, §08.5): restore every `merged_from`
+   * fragment to `active` (clearing `superseded_by` + `deleted_at` so it exits the
+   * purge window) and tombstone the merged object — the exact inverse of
+   * {@link persistCompactionMerge}. Owner-scoped: the merged object is looked up
+   * WHERE `user_id = userId`, so another user's id returns `null` (isolation
+   * invariant #110). Returns the restored fragment ids, or `null` when the id is
+   * not the caller's mergeable object. Atomic: fragment-restore + merged-tombstone
+   * commit together. Graph edges need no explicit repointing — the fragments'
+   * `memory_entities` rows were never removed by the merge, so reactivating the
+   * fragments restores their participation in the active-only graph walk, while the
+   * now-tombstoned merged object drops out of it.
+   */
+  async reverseMerge(
+    userId: string,
+    mergedId: string,
+  ): Promise<{ mergedId: string; restoredIds: string[] } | null> {
+    return db.transaction(async (tx) => {
+      const [merged] = await tx
+        .select({ id: memories.id, mergedFrom: memories.mergedFrom })
+        .from(memories)
+        .where(and(eq(memories.id, mergedId), eq(memories.userId, userId)))
+        .limit(1);
+      // Not found (or not the caller's), or not a merge (no fragments to restore).
+      if (!merged || merged.mergedFrom.length === 0) return null;
+
+      const now = new Date();
+      await tx
+        .update(memories)
+        .set({ status: 'active', supersededBy: null, deletedAt: null, updatedAt: now })
+        .where(and(eq(memories.userId, userId), inArray(memories.id, merged.mergedFrom)));
+
+      await tx
+        .update(memories)
+        .set({ status: 'tombstoned', deletedAt: now, updatedAt: now })
+        .where(and(eq(memories.id, mergedId), eq(memories.userId, userId)));
+
+      return { mergedId, restoredIds: merged.mergedFrom };
+    });
+  }
+
+  /**
+   * Reverse a J5 belief supersession (#203, §08.7): clear the tombstone +
+   * `superseded_by` + `deleted_at` on a belief that J5 superseded, restoring it to
+   * `active` (and out of the purge window). Owner-scoped, and guarded to only touch
+   * a row that is actually a tombstoned-superseded belief (`status='tombstoned'`
+   * AND `superseded_by IS NOT NULL`) — so it never accidentally un-deletes an
+   * ordinary user delete. Returns the restored id, or `null` when there is no such
+   * belief for this user.
+   */
+  async reverseSupersession(userId: string, oldBeliefId: string): Promise<{ restoredId: string } | null> {
+    const now = new Date();
+    const updated = await db
+      .update(memories)
+      .set({ status: 'active', supersededBy: null, deletedAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(memories.id, oldBeliefId),
+          eq(memories.userId, userId),
+          eq(memories.status, 'tombstoned'),
+          isNotNull(memories.supersededBy),
+        ),
+      )
+      .returning({ id: memories.id });
+    return updated.length > 0 ? { restoredId: updated[0]!.id } : null;
+  }
+
+  /**
    * Graph doorway γ — the index fan-out (#138, ADR-0004 §05.3 γ). Populates the
    * normalized `entities` nodes + `memory_entities` edges from a memory's
    * extracted `entities[]` (#98), so the recursive-CTE walk ({@link searchByGraph})

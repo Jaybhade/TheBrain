@@ -362,6 +362,26 @@ export const memoryService = {
   },
 
   /**
+   * Reverse a J1 compaction merge (#203, §08.5) — the inverse of consolidation.
+   * Restores the merged fragments to active + recallable and tombstones the merged
+   * object. Owner-scoped (the repository bakes in `WHERE user_id`), so a user can
+   * only reverse their own merge. Returns the restored fragment ids, or `null`
+   * when `mergedId` is not a mergeable object owned by the caller (→ 404).
+   */
+  async reverseMerge(userId: string, mergedId: string): Promise<{ mergedId: string; restoredIds: string[] } | null> {
+    return memoryRepository.reverseMerge(userId, mergedId);
+  },
+
+  /**
+   * Reverse a J5 belief supersession (#203, §08.7): restore a superseded belief to
+   * active. Owner-scoped. Returns the restored id, or `null` when there is no
+   * tombstoned-superseded belief with that id for the caller (→ 404).
+   */
+  async reverseSupersession(userId: string, oldBeliefId: string): Promise<{ restoredId: string } | null> {
+    return memoryRepository.reverseSupersession(userId, oldBeliefId);
+  },
+
+  /**
    * ASK — the single Recall agent (§ 13.5): embed the query, ANN top-k over
    * pgvector, hand the hits to a fast LLM, and return a GROUNDED answer with
    * citations to the source memories + a calibrated confidence.
