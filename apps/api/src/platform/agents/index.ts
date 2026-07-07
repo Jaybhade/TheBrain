@@ -3,6 +3,7 @@ import {
   type AgentContract,
   type AgentIO,
   type AgentName,
+  type ModelClass,
   consolidatorIO,
   encoderIO,
   linkerIO,
@@ -125,3 +126,15 @@ export const AGENTS = {
   recall,
   consolidator,
 } as const satisfies Partial<Record<AgentName, AgentAdapter>>;
+
+/**
+ * The model class an agent runs at (#239, §Q3, §09.8) — read from the CONTRACT,
+ * the single source of truth. Call sites request a class from the router; the
+ * class is declared here (in the contract), never hard-coded per call. Agents
+ * that call no model (linker/scheduler/triage) still declare a class for
+ * completeness; only the model-using agents (encoder/recall/consolidator) resolve
+ * an actual model from it via the router.
+ */
+export function modelClassOf(name: AgentName): ModelClass {
+  return AGENT_CONTRACTS[name].modelClass;
+}
