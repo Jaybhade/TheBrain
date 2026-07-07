@@ -24,6 +24,8 @@ vi.mock('../src/modules/memory/memory.repository.js', () => ({
     ],
     // #248: ask() derives graph seeds for OPEN queries; no seeds → graph degrades.
     findSeedEntities: async () => [],
+    // #259: ask() fire-and-forgets the co-activation log; stub so it's a no-op.
+    recordCoactivation: async () => {},
   },
 }));
 

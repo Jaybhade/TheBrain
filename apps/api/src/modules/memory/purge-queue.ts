@@ -1,7 +1,7 @@
 import { PgBoss, type Job } from 'pg-boss';
 import { and, eq, lt } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { memories } from '../../db/schema.js';
+import { memories, recallCoactivation } from '../../db/schema.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 
@@ -37,6 +37,8 @@ export interface PurgeSummary {
   purgedCount: number;
   /** The ids that were hard-deleted (the audit trail). */
   purgedIds: string[];
+  /** How many recall co-activation rows were TTL'd out (§08.8, #259). */
+  purgedCoactivationCount: number;
 }
 
 /**
@@ -73,16 +75,32 @@ export async function runPurge(
     .returning({ id: memories.id });
 
   const purgedIds = removed.map((r) => r.id);
+
+  // §08.8 co-activation log (#259) is TTL'd by the same retention window, keyed on
+  // `asked_at` (the rows reference tombstonable memories with NO FK cascade, so
+  // they must be swept independently). Same strict `< cutoff` boundary.
+  const removedCoactivation = await db
+    .delete(recallCoactivation)
+    .where(lt(recallCoactivation.askedAt, cutoff))
+    .returning({ id: recallCoactivation.id });
+
   const summary: PurgeSummary = {
     cutoff: cutoff.toISOString(),
     retentionDays,
     purgedCount: purgedIds.length,
     purgedIds,
+    purgedCoactivationCount: removedCoactivation.length,
   };
 
   // Audit log: count + ids of every permanently removed memory.
   logger.info(
-    { purgedCount: summary.purgedCount, purgedIds, cutoff: summary.cutoff, retentionDays },
+    {
+      purgedCount: summary.purgedCount,
+      purgedIds,
+      purgedCoactivationCount: summary.purgedCoactivationCount,
+      cutoff: summary.cutoff,
+      retentionDays,
+    },
     'purge job hard-deleted past-retention tombstones',
   );
 

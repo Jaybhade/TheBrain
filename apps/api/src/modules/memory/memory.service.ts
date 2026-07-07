@@ -139,6 +139,22 @@ function fireRecallRewrite(userId: string, query: string, cited: Memory[]): void
 }
 
 /**
+ * Record the §08.8 recall co-activation fire-and-forget (#259): log which cited
+ * memory ids grounded THIS answer, the write-only training signal for J4 (#260)
+ * Hebbian link strengthening. Only a genuine co-activation is logged — 2+ cited
+ * ids (a single citation co-activates with nothing, so we skip it). Runs AFTER
+ * the answer is composed and NEVER blocks or fails the response: a logging error
+ * is swallowed, exactly like {@link fireRecallRewrite}. `askedAt` is injected so
+ * the write is testable and off the response path.
+ */
+function fireCoactivationLog(userId: string, memoryIds: string[], askedAt: Date): void {
+  if (memoryIds.length < 2) return;
+  void memoryRepository.recordCoactivation(userId, { memoryIds, askedAt }).catch((err) => {
+    logger.error({ err, userId, event: 'recall.coactivation-failed' }, 'co-activation log failed');
+  });
+}
+
+/**
  * A sensible default `typeAttrs` payload for a freshly captured memory of the
  * given type (§ 11.7). Fields the encoder cannot yet know are left out;
  * required fields get neutral defaults so downstream stages have a stable shape.
@@ -676,6 +692,12 @@ export const memoryService = {
     // the re-warm (+ optional summary refine) never counts against latency. A
     // recall that grounded in ≥1 memory re-warms exactly those cited memories.
     fireRecallRewrite(userId, input.query, citationHits.map((h) => h.memory));
+
+    // §08.8 co-activation log (#259): record the cited (post-verifier) ids that
+    // GROUNDED this answer as the J4 training signal — fire-and-forget, off the
+    // response path. Uses `now` (the request instant) as `askedAt`. Skips solo
+    // citations (a single id co-activates with nothing).
+    fireCoactivationLog(userId, citationHits.map((h) => h.memory.id), now);
 
     return {
       answer,
