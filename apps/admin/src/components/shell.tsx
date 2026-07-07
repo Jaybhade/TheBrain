@@ -50,6 +50,7 @@ function Nav() {
         TheBrain
       </Link>
       <span style={{ flex: 1 }} />
+      <Link href="/capture" style={linkStyle('/capture')}>Capture</Link>
       <Link href="/ask" style={linkStyle('/ask')}>Ask</Link>
       <Link href="/memories" style={linkStyle('/memories')}>Memories</Link>
       <Link href="/ops" style={linkStyle('/ops')}>Ops</Link>
