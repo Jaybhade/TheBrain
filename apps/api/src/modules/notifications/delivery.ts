@@ -80,6 +80,12 @@ export interface DeliverNotificationResult {
   notificationId: string | null;
   /** Device tokens pushed to (0 on a no-op, a hold, or a digest divert). */
   devices: number;
+  /**
+   * True when delivery was SUPPRESSED because the recipient is a suspended
+   * account (#267): nothing is claimed, sent, held, or digested — the push is
+   * dropped. Resumes automatically on reactivation (no persisted state here).
+   */
+  suppressed: boolean;
 }
 
 /**
@@ -92,6 +98,12 @@ export interface DeliverDeps {
   now?: Date;
   /** Resolve the user's IANA tz (defaults to the DB accessor). */
   tzForUser?: (userId: string) => Promise<string>;
+  /**
+   * Resolve the recipient's account status (#267). A 'suspended' recipient has
+   * ALL delivery suppressed (nothing claimed/sent/held/digested). Defaults to the
+   * DB accessor; tests inject a fake to drive the suspended case hermetically.
+   */
+  statusForUser?: (userId: string) => Promise<string>;
   /**
    * Re-defer a held delivery to `releaseAt`. Defaults to the pg-boss
    * hold-release queue (see `reminders-queue.ts`). Keyed idempotently so the
@@ -147,10 +159,32 @@ export async function deliverNotification(
 ): Promise<DeliverNotificationResult> {
   const now = deps.now ?? new Date();
   const tzForUser = deps.tzForUser ?? ((id: string) => notificationsRepository.tzForUser(id));
+  const statusForUser =
+    deps.statusForUser ?? ((id: string) => notificationsRepository.statusForUser(id));
   const tryConsumeToken =
     deps.tryConsumeToken ?? ((id: string, at: Date) => defaultTokenBucket.tryConsume(id, at));
   const enqueueDigestJob = deps.enqueueDigest ?? enqueueDigest;
   const armFlush = deps.armDigestFlush ?? armDigestFlush;
+
+  // Suspended-recipient gate (#267): a suspended account receives NOTHING —
+  // BEFORE any claim, quiet-hours hold, or token spend, so the delivery key stays
+  // free and nothing is recorded. This covers every class, INTERRUPT included.
+  // Delivery resumes automatically on reactivation (no persisted state here).
+  if ((await statusForUser(input.userId)) === 'suspended') {
+    logger.info(
+      { deliveryKey: input.deliveryKey, userId: input.userId },
+      'notification suppressed (recipient suspended)',
+    );
+    return {
+      delivered: false,
+      held: false,
+      digested: false,
+      releaseAt: null,
+      notificationId: null,
+      devices: 0,
+      suppressed: true,
+    };
+  }
 
   // Non-INTERRUPT gates (#116 quiet hours, then #117 token bucket). INTERRUPT is
   // EXEMPT from BOTH — it falls straight through to claim + push below.
@@ -181,6 +215,7 @@ export async function deliverNotification(
         releaseAt,
         notificationId: null,
         devices: 0,
+        suppressed: false,
       };
     }
 
@@ -211,6 +246,7 @@ export async function deliverNotification(
           releaseAt: null,
           notificationId: null,
           devices: 0,
+          suppressed: false,
         };
       }
       enqueueDigestJob({
@@ -236,6 +272,7 @@ export async function deliverNotification(
         releaseAt: null,
         notificationId: claimed.id,
         devices: 0,
+        suppressed: false,
       };
     }
   }
@@ -261,6 +298,7 @@ export async function deliverNotification(
       releaseAt: null,
       notificationId: null,
       devices: 0,
+      suppressed: false,
     };
   }
 
@@ -290,5 +328,6 @@ export async function deliverNotification(
     releaseAt: null,
     notificationId: notification.id,
     devices: tokens.length,
+    suppressed: false,
   };
 }

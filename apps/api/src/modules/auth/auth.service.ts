@@ -17,6 +17,16 @@ import type { UserRecord } from './auth.types.js';
 
 const SALT_ROUNDS = 12;
 
+/**
+ * The lockout error a suspended account hits at every gate (#267). A 401 with a
+ * DISTINCT machine-readable code (`ACCOUNT_SUSPENDED`) so a client can tell
+ * "suspended" apart from "bad credentials" / "expired token" — and no detail
+ * leak beyond "account suspended".
+ */
+export function accountSuspendedError(): ApiError {
+  return new ApiError(401, 'ACCOUNT_SUSPENDED', 'Account suspended');
+}
+
 function toPublicUser(record: UserRecord): User {
   const { passwordHash: _passwordHash, ...user } = record;
   return user;
@@ -73,6 +83,11 @@ export const authService = {
     const valid = await bcrypt.compare(input.password, record.passwordHash);
     if (!valid) throw ApiError.unauthorized('Invalid credentials');
 
+    // A suspended account is locked out at the login gate (#267) — checked only
+    // AFTER a valid password so we never reveal suspension to an attacker who
+    // doesn't already hold the credentials.
+    if (record.status === 'suspended') throw accountSuspendedError();
+
     const user = toPublicUser(record);
     return { user, tokens: await issueTokens(user) };
   },
@@ -94,6 +109,11 @@ export const authService = {
 
     const record = await authRepository.findById(sub);
     if (!record) throw ApiError.unauthorized('Invalid refresh token');
+
+    // A suspended account cannot mint a fresh session (#267) even holding a
+    // still-live refresh token. Suspend already revokes all refresh tokens, but
+    // this is the belt-and-braces gate for any token issued in a race.
+    if (record.status === 'suspended') throw accountSuspendedError();
 
     // Rotate: revoke the presented token, then issue + persist a fresh pair.
     await refreshTokenRepository.revokeByHash(tokenHash);

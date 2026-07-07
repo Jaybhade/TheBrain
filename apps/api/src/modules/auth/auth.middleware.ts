@@ -1,18 +1,41 @@
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { UserRole } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
-import { authService } from './auth.service.js';
+import { authRepository } from './auth.repository.js';
+import { accountSuspendedError, authService } from './auth.service.js';
 
-/** Requires a valid Bearer access token; attaches `req.user`. */
-export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
+/**
+ * Requires a valid Bearer access token; attaches `req.user`. Also enforces the
+ * account lifecycle status (#267): an in-flight access token belonging to a
+ * SUSPENDED user is rejected on its next request — so suspension BITES before
+ * the short-lived access token would otherwise expire. The status is a single
+ * PK-indexed read (the JWT itself carries no status, and the stateless access
+ * path has no per-request session row to piggyback on). This is async, so it is
+ * exported wrapped for Express 5 (which does not catch async rejections).
+ */
+async function authenticate(req: Request): Promise<void> {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
     throw ApiError.unauthorized('Missing bearer token');
   }
   const token = header.slice('Bearer '.length);
-  req.user = authService.verifyAccessToken(token);
-  next();
+  const payload = authService.verifyAccessToken(token);
+
+  const status = await authRepository.findStatusById(payload.sub);
+  // A missing user (deleted since the token was minted) or a suspended one is
+  // rejected — the suspended case with the distinct `ACCOUNT_SUSPENDED` code.
+  if (status === null) throw ApiError.unauthorized('Invalid or expired token');
+  if (status === 'suspended') throw accountSuspendedError();
+
+  req.user = payload;
 }
+
+/** Requires a valid, non-suspended session; attaches `req.user`. */
+export const requireAuth: RequestHandler = (req, _res, next) => {
+  authenticate(req)
+    .then(() => next())
+    .catch(next);
+};
 
 /**
  * Role rank — higher outranks lower. A user's role satisfies any required role

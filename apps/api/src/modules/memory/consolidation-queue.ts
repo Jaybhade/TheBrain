@@ -247,7 +247,13 @@ export async function runConsolidationTick(
   boss: Pick<PgBoss, 'send'>,
   { now }: { now: Date } = { now: new Date() },
 ): Promise<{ enqueued: number }> {
-  const rows = await db.select({ id: users.id, tz: users.tz }).from(users);
+  // Suspended accounts (#267) get NO consolidation night — filtered here at the
+  // enqueue point so a suspended user's nightly workflow never spawns. Nightly
+  // resumes automatically on reactivation (this predicate simply passes again).
+  const rows = await db
+    .select({ id: users.id, tz: users.tz })
+    .from(users)
+    .where(eq(users.status, 'active'));
   let enqueued = 0;
   for (const user of rows) {
     const tz = user.tz ?? 'UTC';

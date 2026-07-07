@@ -71,4 +71,23 @@ export const adminController = {
     const query = req.query as unknown as AuditLogQuery;
     return ok(res, await auditService.list(query));
   },
+
+  /**
+   * POST /admin/users/:id/suspend — SUPERADMIN suspend an account (#267),
+   * audited. Behind requireRole('superadmin'); `actorId` is the operator, `:id`
+   * the target. Self-suspension is rejected (400) in the service.
+   */
+  async suspendUser(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    return ok(res, await adminService.suspendUser(actorId(req), id));
+  },
+
+  /**
+   * POST /admin/users/:id/reactivate — SUPERADMIN reactivate an account (#267),
+   * audited. Behind requireRole('superadmin').
+   */
+  async reactivateUser(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    return ok(res, await adminService.reactivateUser(actorId(req), id));
+  },
 };

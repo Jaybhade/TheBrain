@@ -63,3 +63,22 @@ adminRouter.get(
   validate({ query: auditLogQuerySchema }),
   asyncHandler(adminController.listAudit),
 );
+
+// User lifecycle controls (#267, epic #90). Suspend an account (revoking all
+// sessions + refresh tokens atomically, locking both auth gates, halting side
+// effects) and reactivate it — data fully retained (§2.3). SUPERADMIN-ONLY: the
+// router-level guard admits `admin`, so these carry their OWN
+// `requireRole('superadmin')`. Both actions are audited (#255). Self-suspension
+// is rejected in the service.
+adminRouter.post(
+  '/users/:id/suspend',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(adminController.suspendUser),
+);
+adminRouter.post(
+  '/users/:id/reactivate',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(adminController.reactivateUser),
+);

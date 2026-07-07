@@ -1,7 +1,7 @@
-import { and, count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
-import type { AdminUserSummary, UserRole } from '@thebrain/types';
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull } from 'drizzle-orm';
+import type { AdminUserSummary, UserRole, UserStatus } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { consolidationProgress, memories, notifications, users } from '../../db/schema.js';
+import { consolidationProgress, memories, notifications, refreshTokens, users } from '../../db/schema.js';
 
 /**
  * Operator user-management store (#62). All admin-surface reads/writes over the
@@ -25,6 +25,7 @@ class AdminRepository {
         email: users.email,
         displayName: users.displayName,
         role: users.role,
+        status: users.status,
         createdAt: users.createdAt,
         lastActiveAt: users.lastActiveAt,
       })
@@ -53,6 +54,7 @@ class AdminRepository {
         email: r.email,
         displayName: r.displayName,
         role: r.role as UserRole,
+        status: r.status as UserStatus,
         memoryCount: counts.get(r.id) ?? 0,
         createdAt: r.createdAt.toISOString(),
         lastActiveAt: r.lastActiveAt ? r.lastActiveAt.toISOString() : null,
@@ -127,6 +129,51 @@ class AdminRepository {
       .where(eq(users.id, userId))
       .returning({ role: users.role });
     return updated.length > 0 ? (updated[0]!.role as UserRole) : null;
+  }
+
+  /**
+   * Suspend a user (#267) ATOMICALLY: in ONE transaction flip `status` →
+   * 'suspended' (stamping `suspended_at`/`suspended_by`) AND revoke every active
+   * refresh token. Either both land or neither does, so a suspended account can
+   * never be left with a live session. Touches ONLY the status + session rows —
+   * NO user-data mutation (invariant §2.3). Returns null when no such user, else
+   * the count of sessions killed by THIS call. `now` is injected (§2.6).
+   */
+  async suspendUser(
+    userId: string,
+    actorUserId: string,
+    now: Date = new Date(),
+  ): Promise<{ revokedCount: number } | null> {
+    return db.transaction(async (tx) => {
+      const updated = await tx
+        .update(users)
+        .set({ status: 'suspended', suspendedAt: now, suspendedBy: actorUserId, updatedAt: now })
+        .where(eq(users.id, userId))
+        .returning({ id: users.id });
+      if (updated.length === 0) return null;
+
+      const revoked = await tx
+        .update(refreshTokens)
+        .set({ revokedAt: now })
+        .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)))
+        .returning({ id: refreshTokens.id });
+      return { revokedCount: revoked.length };
+    });
+  }
+
+  /**
+   * Reactivate a user (#267): flip `status` → 'active' and clear the suspension
+   * stamps. The user logs in fresh (suspension already revoked their sessions);
+   * no session rows are created here. Touches ONLY the status columns — NO
+   * user-data mutation (§2.3). Returns true if a row was updated, else false.
+   */
+  async reactivateUser(userId: string, now: Date = new Date()): Promise<boolean> {
+    const updated = await db
+      .update(users)
+      .set({ status: 'active', suspendedAt: null, suspendedBy: null, updatedAt: now })
+      .where(eq(users.id, userId))
+      .returning({ id: users.id });
+    return updated.length > 0;
   }
 }
 

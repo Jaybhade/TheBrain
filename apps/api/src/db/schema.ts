@@ -26,6 +26,15 @@ export const users = pgTable('users', {
   email: text('email').notNull().unique(),
   displayName: text('display_name').notNull(),
   role: text('role').notNull().default('user'),
+  // Account lifecycle status (#267, epic #90): 'active' | 'suspended'. A
+  // suspended account is locked out at both auth gates and stops receiving side
+  // effects (notifications, nightly consolidation) — with NO data change
+  // (§2.3). Defaults to 'active' so existing rows migrate cleanly. `suspended_at`
+  // / `suspended_by` record WHEN and by WHICH operator; both null while active
+  // and cleared on reactivation.
+  status: text('status').notNull().default('active'),
+  suspendedAt: timestamp('suspended_at', { withTimezone: true }),
+  suspendedBy: uuid('suspended_by'),
   passwordHash: text('password_hash').notNull(),
   // Per-user budget cap (#106, ADR-0002 §2). The DB column is the SOURCE OF
   // TRUTH for spend enforcement — it survives restart. The model router holds an
