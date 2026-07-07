@@ -1,0 +1,67 @@
+{
+  "graph-doorway-wire": {
+    "number": 248,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/248",
+    "title": "feat(recall): wire the graph doorway into ask \u2014 seed-entity derivation + \u03b3 runner (\u00a705.3)"
+  },
+  "temporal-doorway-wire": {
+    "number": 249,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/249",
+    "title": "feat(recall): wire the temporal doorway into ask \u2014 NL date-range parsing + \u03b4 runner (\u00a705.3)"
+  },
+  "supervisor-live-flips": {
+    "number": 250,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/250",
+    "title": "feat(platform): flip capture + nightly live through the supervisor \u2014 multi-hop capture DAG (\u00a709.5, ADR-0009 follow-up)"
+  },
+  "exit-gate-telemetry": {
+    "number": 251,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/251",
+    "title": "feat(admin): exit-gate telemetry \u2014 \u00a713.2 criteria as live numbers in /admin/stats (#204)"
+  },
+  "superadmin-role": {
+    "number": 252,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/252",
+    "title": "feat(auth): superadmin role tier + requireRole guard extension (epic #90)"
+  },
+  "admin-cross-user": {
+    "number": 253,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/253",
+    "title": "feat(admin): audited cross-user memory browser \u2014 operator read paths (epic #90)"
+  },
+  "admin-runtime-config": {
+    "number": 254,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/254",
+    "title": "feat(admin): DB-backed runtime config \u2014 editable system knobs with audit (epic #90)"
+  },
+  "admin-audit-log": {
+    "number": 255,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/255",
+    "title": "feat(admin): unified audit log \u2014 one append-only trail + operator viewer (epic #90)"
+  },
+  "vault-arch": {
+    "number": 256,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/256",
+    "title": "arch(platform): the vault \u2014 per-memory envelope encryption + on-device private mode \u2192 ADR-0010 (epic #21, \u00a712.2)"
+  },
+  "eval-ci-gate": {
+    "number": 257,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/257",
+    "title": "feat(recall): recall-quality eval harness with a CI regression gate (epic #22, \u00a712.4)"
+  },
+  "mobile-inform-feed": {
+    "number": 258,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/258",
+    "title": "feat(mobile): inform feed \u2014 notifications/reminders list + rating & dismiss affordances (ui-spec Part 6)"
+  },
+  "recall-coactivation-log": {
+    "number": 259,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/259",
+    "title": "feat(recall): co-activation log \u2014 record which memories surface together (\u00a708.8 prerequisite)"
+  },
+  "j4-hebbian": {
+    "number": 260,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/260",
+    "title": "feat(memory): consolidation J4 \u2014 Hebbian link strengthening + edge decay/prune (\u00a708.8)"
+  }
+}

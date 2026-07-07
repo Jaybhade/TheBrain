@@ -1,0 +1,458 @@
+# TheBrain (MNEMO) — Phase 1 gap-closers + Phase 2 seed tickets.
+#
+# Derived from an architecture-vs-code-vs-tracker diff (2026-07-07):
+#   - architecture/mnemo-deep-dive §05/§08/§09/§12/§13 + ADR-0007/0008/0009
+#   - code state verified in apps/api/src/modules/memory/recall/retrieve.ts
+#     (graph/temporal doorways planned-but-unwired), platform/agents/supervisor.ts
+#     (capture/nightly live flips are named follow-ups), admin.service.ts
+#     (stats lack the §13.2 exit-gate numbers)
+#   - open epics #90 (operator control plane), #21 (vault), #22 (eval CI gate)
+#     have no implementation tickets under them; ui-spec Part 6's inform feed
+#     is un-ticketed; consolidation J4 was explicitly deferred with no ticket.
+#
+# Sequencing DAG (within this plan):
+#   superadmin-role → { admin-cross-user, admin-runtime-config, admin-audit-log }
+#   recall-coactivation-log → j4-hebbian
+#   (everything else independent; parent epics cited in bodies)
+#
+# Dry-run / create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-gaps-phase2-seed.toml --dry-run
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important. Needed for the phase, but not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: mobile"
+color = "5319e7"
+description = "Expo mobile app."
+[[labels]]
+name = "scope: frontend"
+color = "0e8a16"
+description = "Next.js admin web."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Read path / ask."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Memory substrate / encode / consolidation."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin/operator surface."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / delivery."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+[[labels]]
+name = "type: chore"
+color = "ededed"
+description = "Maintenance / tooling."
+[[labels]]
+name = "type: spike"
+color = "cccccc"
+description = "Time-boxed investigation → decision."
+
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Multi-agent, tiering, consolidation, graph, proactive notifications. (§13.2)"
+[[milestones]]
+title = "Phase 2 · Make it a company"
+description = "Scale-out, vault, eval gates, operator console, non-founder users. (§13.2)"
+
+# ══════════════════════ Phase 1 · gap-closers (feed #204) ══════════════════
+
+[[issues]]
+key = "graph-doorway-wire"
+title = "feat(recall): wire the graph doorway into ask — seed-entity derivation + γ runner (§05.3)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** the graph doorway actually participates in `ask()`. #138 built the entity/edge model and the recursive-CTE associative walk, but `apps/api/src/modules/memory/recall/retrieve.ts` wires only **vector + keyword** runners — its own header says the graph doorway is *"planned-but-unwired (needs seed-entity derivation)"* and `runPlan` silently skips it. This ticket derives seed entities from the query and registers the graph runner.
+
+**Why now:** the #204 exit gate requires *"graph-walk recall beats pure-vector on the held-out question set"*. Today the eval (#168) can only measure keyword-vs-vector — the γ doorway that gives the claimed win never runs. This is the last structural gap in the §05 read path.
+
+## How to do it
+1. **Seed-entity derivation** in `apps/api/src/modules/memory/recall/planner.ts` (or a sibling `seed-entities.ts`): match query tokens against the user's entity table (the #138 model) — deterministic trigram/exact match first; no LLM call on the plan step (§05.2 planner is `fast`-class at most).
+2. **Graph runner**: implement the `graph` member of `DoorwayRunners` (see `state-machine.ts`) delegating to the existing recursive-CTE walk in `memory.repository.ts` (same query `spreading-activation.ts` uses), scoped by `userId`, capped depth/rows per plan budget.
+3. Register the runner in `retrieve.ts`'s production wiring so LOOKUP/OPEN plans that request `graph` actually fan it out; RRF fusion needs no change (heterogeneous lists are the point).
+4. Re-run the held-out eval (`recall/eval/`) and record the delta in the PR body.
+
+## Acceptance criteria
+- [ ] A query naming a known entity produces a non-empty graph doorway list (integration test: capture linked memories, ask, assert the graph runner was called and contributed hits — count via the injected-runner seam).
+- [ ] Queries with no seed-entity match skip the graph doorway cleanly (no error, plan degrades as today).
+- [ ] Held-out eval (#168) runs with the graph doorway live; result recorded in the PR (win or not — honest numbers).
+- [ ] No LLM/embedding call added to seed derivation; privacy fence untouched (graph walk is on-box Postgres).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §05.3 (γ doorway), ADR-0006/0007. Closes the follow-up named in `retrieve.ts`. Feeds exit gate #204.
+"""
+
+[[issues]]
+key = "temporal-doorway-wire"
+title = "feat(recall): wire the temporal doorway into ask — NL date-range parsing + δ runner (§05.3)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** TEMPORAL-class queries ("what did I do last Tuesday", "first time I mentioned X") actually use the temporal doorway. #137 built the B-tree range + last/first-occurrence retriever, but `retrieve.ts` never wires it — the header names *"NL date-range parsing"* as the missing piece, so TEMPORAL plans fall back to vector+keyword.
+
+**Why now:** the query planner (#160) already classifies TEMPORAL asks and plans the doorway; the plan is silently unfulfilled. Temporal asks are a core §01 "ask" shape and the doorway is the cheap one (pure B-tree, no model).
+
+## How to do it
+1. **Date-range parser** `apps/api/src/modules/memory/recall/date-range.ts`: deterministic NL → `{from, to}` for the common shapes (yesterday, last week/month, last Tuesday, in June, N days ago, since X). Pure function of `(query, now, timeZone)` — **inject `now`** (invariant §2.6); reuse the tz plumbing from `notifications/quiet-hours.ts`. No LLM.
+2. **Temporal runner**: implement the `temporal` member of `DoorwayRunners`, delegating to the #137 repository retriever with the parsed range; `userId`-scoped.
+3. Wire into `retrieve.ts` production runners; TEMPORAL plans with an unparseable range degrade to today's behaviour (skip the doorway, log a counter).
+4. Unit-test the parser with a frozen `now` across DST boundaries (`forceDaytimeTz()` helper).
+
+## Acceptance criteria
+- [ ] "what did I capture yesterday"-style asks hit the temporal doorway (integration test with frozen clock: seed timestamped memories, assert temporal hits fused into the shortlist).
+- [ ] Parser is pure `(query, now, tz)` — unit tests pass with a pinned `now`; zero wall-clock reads (M10).
+- [ ] Unparseable ranges degrade cleanly; no user-visible error.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §05.3 (δ doorway), ADR-0007. Closes the follow-up named in `retrieve.ts`. Feeds exit gate #204.
+"""
+
+[[issues]]
+key = "supervisor-live-flips"
+title = "feat(platform): flip capture + nightly live through the supervisor — multi-hop capture DAG (§09.5, ADR-0009 follow-up)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: platform", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** finish what #238 started. Today only `ask → recall` routes live through the supervisor; `apps/api/src/platform/agents/supervisor.ts` documents that *"capture is one encoder hop, not encoder→linker→scheduler→triage"* and that the *"capture/nightly live flips are follow-ups"*. This ticket wires the real multi-hop capture plan and routes the nightly consolidation entry through the supervisor.
+
+**Why now:** ADR-0009's value — total per-request budgets, uniform failure policy (#245), auditable hop traces — only holds for paths that actually route through the supervisor. Capture (the 40× volume path) and nightly (the expensive path) are exactly where budget/policy enforcement matters most (§09.8).
+
+## How to do it
+1. Extend `INTENT_PLANS` in `supervisor.ts`: `capture` → `encoder → linker → scheduler → (triage if salient)` as a bounded DAG (§09.5); the conditional edge is a pure predicate on the encoder output's salience (no LLM in routing).
+2. The linker/scheduler/triage agent adapters exist (#242) — the capture hop bodies delegate to the same code the encode queue calls today (entity/graph sync, reminder arming via `reminder-arm.ts`, triage via `notifications/triage.ts`). Behaviour-preserving: the pg-boss encode worker invokes the supervisor with intent `capture` instead of calling the pipeline inline.
+3. `nightly`: the consolidation queue worker enters via the supervisor (`intent: 'nightly'` → consolidator), so nightly runs debit contract budgets and emit hop traces like everything else. The J1–J6 harness and its resume cursor stay exactly where they are.
+4. Keep the per-intent budgets from `supervisor.ts` (`capture` ~3 hops — raise to fit the DAG, cite §09.5's ~1.5k-token envelope).
+
+## Acceptance criteria
+- [ ] Capture routes encoder→linker→scheduler(→triage) via the supervisor; routing predicates unit-tested with no model (§09.5).
+- [ ] Behaviour parity: existing capture/consolidation integration tests pass unchanged (encode results, reminders armed, tiers assigned identical).
+- [ ] Budget/failure policy applies on all three intents: a failing linker degrades per its contract (#245) instead of failing the capture.
+- [ ] Hop traces logged (`{ traceId, agent, hopsLeft, tokensLeft }`, pino structured).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites ADR-0009 §Q1/§Q4, §09.5. Follow-up named in `supervisor.ts`; finishes epic #17's Phase-1 scope.
+"""
+
+[[issues]]
+key = "exit-gate-telemetry"
+title = "feat(admin): exit-gate telemetry — §13.2 criteria as live numbers in /admin/stats (#204)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: admin", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** every #204 exit criterion is a number someone can read, not a vibe. `GET /admin/stats` (`apps/api/src/modules/admin/admin.service.ts`) today returns `memoriesByTier`, `captureAckLatency`, `modelCost` — it lacks the dismissal rate, the consolidation-nights streak, and the WARM/COOL demotion percentage that the gate is judged on.
+
+**Why now:** #204 is the only open P1 roadmap item; three of its five criteria currently have no measurement. You can't close a gate you can't read.
+
+## How to do it
+Extend the stats service (repository methods, `userId`-scoped where per-user, aggregate where operator-level):
+1. **Dismissal rate** (< 20% target): from the notification outcomes the feedback loop (#129) already records — `dismissed / (dismissed + engaged + snoozed)` over a trailing 30-day window; expose per-class too (INTERRUPT/TIMELY/DIGEST).
+2. **Consolidation streak** (14-night target): from `consolidation_progress` — consecutive completed nights up to last night, plus last failure night if any. Quiet-day short-circuits count as completed (ADR-0008).
+3. **Tier demotion %** (> 70% WARM-or-cooler target): derive from the existing `memoriesByTier` (percentage, not just counts) so the gate reads directly.
+4. **Proactive-recall count**: insights surfaced per week (J6 → digest deliveries), so the "≥1 useful surfacing/week" criterion has a denominator. The "glad it told me" rating affordance itself is the inform-feed ticket (#mobile-inform-feed).
+5. Surface the block in the admin ops page (`apps/admin/src/app/ops/page.tsx`) as a small "Phase 1 gate" panel with the five criteria and pass/fail chips.
+
+## Acceptance criteria
+- [ ] `GET /admin/stats` returns `exitGate: { dismissalRate30d, consolidationStreakNights, pctWarmOrCooler, insightsSurfacedLast7d }` — each unit-tested against seeded fixtures with a frozen `now` (M10).
+- [ ] Ops page renders the gate panel with thresholds from #204 (visual check, stated honestly in the PR per M11).
+- [ ] All new queries go through repositories, `userId`/aggregate scoping reviewed (M8).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §13.2. Feeds exit gate #204 directly.
+"""
+
+# ══════════════════ Phase 2 · seed tickets (decompose the epics) ════════════
+
+[[issues]]
+key = "superadmin-role"
+title = "feat(auth): superadmin role tier + requireRole guard extension (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: S", "scope: backend", "module: admin", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** a real operator tier. Roles today are `['user', 'admin']` (`packages/types/src/auth.ts`) and `admin` is granted ad-hoc; epic #90 needs a `superadmin` above them before any cross-user surface can exist.
+
+**Why now:** first brick of epic #90 — every other control-plane ticket (cross-user browser, runtime config, audit viewer) gates on this role existing. Small, self-contained, unblocks three siblings.
+
+## How to do it
+1. Add `'superadmin'` to the role enum in `packages/types/src/auth.ts` (shared-types change — run the full gate suite, all apps).
+2. Drizzle migration: no schema change if role is a text column; if enum-typed, migrate additively (numbered last, check journal vs main — M6 rule).
+3. Extend `requireRole` (auth middleware) so `superadmin` satisfies `admin` checks (strict hierarchy, not a parallel role).
+4. Seed/dev script gains a superadmin bootstrap (env-gated, never a default credential); document promotion path (SQL or an admin-CLI one-liner) in the module README.
+5. `/admin/*` routes stay `admin`-gated; new operator-only routes (siblings of this ticket) will use `requireRole('superadmin')`.
+
+## Acceptance criteria
+- [ ] `superadmin` exists in `@thebrain/types`; type-check green across api/admin/mobile.
+- [ ] `requireRole('admin')` accepts superadmin; `requireRole('superadmin')` rejects admin (unit tests both ways).
+- [ ] No default/seeded superadmin credential in committed code; bootstrap is env-gated (security review note in PR).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocks the cross-user browser, runtime-config, and audit-log tickets in this plan.
+"""
+
+[[issues]]
+key = "admin-cross-user"
+title = "feat(admin): audited cross-user memory browser — operator read paths (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: admin", "type: feature"]
+blocked_by = ["superadmin-role"]
+body = """
+**Goal:** the operator can inspect any user's memories from the admin UI — via **explicit admin-scoped repository methods**, never by weakening the user-scoped ones. Epic #90's core deliverable.
+
+**Why now:** today even an admin sees only their own rows (every memory repository query bakes in `WHERE user_id`, invariant §2.1 — correct and untouched). Operating the system (debugging a user's recall, checking consolidation output) currently means raw SQL against prod.
+
+## How to do it
+1. New **admin repository** (`apps/api/src/modules/admin/admin-memory.repository.ts`): read-only methods that take an explicit `targetUserId` (list, detail, per-user tier distribution). Keep them physically separate from `memory.repository.ts` so the user-scoped invariant stays grep-ably intact (M8).
+2. Routes under `/admin/users/:id/memories` (+ `/:memoryId`), `requireRole('superadmin')`, zod-validated pagination/filters mirroring the user-facing browser.
+3. **Every access is audit-logged** (who, target user, what, when) — write to the audit trail this plan's #admin-audit-log ticket formalizes; if it hasn't landed yet, log via the role-change audit mechanism from #62 and migrate later.
+4. Admin UI: user list (#62 exists) gains a "view memories" drill-in reusing the `/memories` browser components (`apps/admin/src/app/memories/`) pointed at the operator endpoints. Read-only — no capture/delete on someone else's data in this ticket.
+5. **Privacy fence consideration:** private memories render as fenced summaries/redacted exactly as the owner's third-party fence treats them, and the detail view labels them; decide + document in the PR (this is operator-reads-user-data — the #90 epic body owns the policy call).
+
+## Acceptance criteria
+- [ ] Superadmin can list/inspect another user's memories; plain admin gets 403 (integration tests both).
+- [ ] User-facing repository methods untouched (diff shows zero changes to `memory.repository.ts` scoping).
+- [ ] Every cross-user read emits an audit record (integration test asserts the row).
+- [ ] `isPrivate` memories are visibly labelled and their handling documented in the PR.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by the superadmin-role ticket.
+"""
+
+[[issues]]
+key = "admin-runtime-config"
+title = "feat(admin): DB-backed runtime config — editable system knobs with audit (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: admin", "type: feature"]
+blocked_by = ["superadmin-role"]
+body = """
+**Goal:** the operator can change system knobs from the UI instead of redeploying. Epic #90 names the problem: config is hardcoded in source (recall thresholds, notification budgets) or frozen in `.env` (provider selection).
+
+**Why now:** Phase 2 means real users; tuning triage thresholds or recall bands by editing a `const` and redeploying doesn't survive contact with them.
+
+## How to do it
+1. Drizzle migration: `system_config(key text pk, value jsonb, updated_at, updated_by)` — single-row-per-key, no history table (audit log carries the trail).
+2. `apps/api/src/platform/config/`: a typed config service — **zod schema per key** in `@thebrain/types` (e.g. `recall.confidenceBands`, `notifications.tokenBucket`, `notifications.quietHours.default`), DB value overrides the code default, cached in-process with a short TTL, `now`-injected where time matters.
+3. Start with a **small deliberate allowlist** (3–5 knobs that have actually needed tuning: confidence bands, token-bucket rate/cap, quiet-hours default). Explicitly NOT model/vendor selection (stays in the router's config, ADR-0002) and NOT tier thresholds/half-lives (heat math is `packages/core` — changing those is an ADR, per CLAUDE.md).
+4. Routes: `GET/PATCH /admin/config` (`requireRole('superadmin')`, zod-validated per key); every change audit-logged with before/after.
+5. Admin UI: a config panel on the ops page listing each knob with its current value, default, and last-changed-by.
+
+## Acceptance criteria
+- [ ] A superadmin PATCH changes live behaviour without restart (integration test: change token-bucket cap, observe delivery pipeline honour it).
+- [ ] Invalid values rejected at the boundary by the per-key zod schema (test).
+- [ ] Every change writes an audit record with before/after and actor (test).
+- [ ] Out-of-scope knobs (model routing, heat constants) are NOT exposed; stated in the PR.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by the superadmin-role ticket.
+"""
+
+[[issues]]
+key = "admin-audit-log"
+title = "feat(admin): unified audit log — one append-only trail + operator viewer (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: admin", "type: feature"]
+blocked_by = ["superadmin-role"]
+body = """
+**Goal:** one append-only audit trail for privileged actions, with a viewer in the admin UI. Epic #90: today there is no audit log and no in-app log viewer (pino goes to stdout only) — role changes (#62) write their own ad-hoc record.
+
+**Why now:** the cross-user browser and runtime-config tickets in this plan both *require* an audit sink; building it once beats two ad-hoc ones. It's also the §12.2 compliance substrate (breach notification, accountability) Phase 2 onboarding needs.
+
+## How to do it
+1. Drizzle migration: `audit_log(id uuidv7 pk, actor_user_id, action text, target_user_id nullable, target_ref nullable, detail jsonb, created_at)` — append-only (no UPDATE/DELETE path in any repository; the purge job does NOT touch it inside the retention window).
+2. `apps/api/src/modules/admin/audit.repository.ts` + a tiny `audit(actor, action, target, detail)` service helper; migrate the #62 role-change record onto it.
+3. Instrument the privileged surfaces: role changes, session revocation, cross-user memory reads (#admin-cross-user), config changes (#admin-runtime-config), manual purge triggers.
+4. Routes: `GET /admin/audit` (`requireRole('superadmin')`, cursor-paginated, filter by actor/action/target).
+5. Admin UI: audit page — reverse-chron table, filters, detail expansion. Reuse the pagination/table components from `/memories`.
+
+## Acceptance criteria
+- [ ] All five instrumented actions produce audit rows (integration tests per action).
+- [ ] Trail is structurally append-only: no repository method updates or deletes audit rows (code review + grep assertion in a test).
+- [ ] Viewer pages through 1k+ seeded records with filters (integration or run-evidence, stated per M11).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by the superadmin-role ticket. Coordinate with (don't duplicate) the cross-user and runtime-config tickets — they call this trail.
+"""
+
+[[issues]]
+key = "vault-arch"
+title = "arch(platform): the vault — per-memory envelope encryption + on-device private mode → ADR-0010 (epic #21, §12.2)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: platform", "type: spike"]
+blocked_by = []
+body = """
+**Goal:** a written, decided design for the vault (epic #21) — per-user envelope encryption (DEK wrapped by KEK), crypto-shred deletion, and the on-device/self-hosted path for vault-tier memories — landing as **ADR-0010** with an implementation ticket plan, following the #205 → ADR-0009 → tickets pattern.
+
+**Why now:** §13.7 R1 — the vault is *the gate into onboarding strangers*, and §12.2 is explicit that key architecture can't be retrofitted (envelope encryption changes the repository read path, crypto-shred changes what "delete" means vs. the tombstone/purge model of ADR-0003/#111). Deciding this before Phase 2 implementation starts is the cheap moment.
+
+**Timebox:** 3 days. Deliverable is a decision + ADR + ticket plan, not code.
+
+## Questions the ADR must answer
+1. **Envelope scheme:** per-user DEK wrapped by a KMS KEK (§12.2) — which KMS for self-hosted-first (file-based age/KMS-lite? cloud KMS?); where decryption happens (repository seam? column-level?); what stays queryable (embeddings/summaries of encrypted rows — and what THAT leaks).
+2. **Crypto-shred vs. purge:** how DEK destruction composes with ADR-0003 tombstones and the audited purge job (#111) — is "real delete" DEK-scoped (whole user) only, or per-memory-key granular?
+3. **Vault tier UX/semantics:** what marks a memory vault-tier vs. today's `isPrivate` (which already fences third-party providers, #112) — is vault a stronger superset (fence + encryption + re-auth-per-recall, §12.2)?
+4. **On-device / self-hosted inference:** which encode/recall stages can run vault memories (embedding? summarize? answer synthesis?) given the fake-by-default provider seams — name the minimum viable local stack and what capability is lost.
+5. **Migration:** existing `isPrivate` rows — grandfather, migrate, or leave as the weaker tier?
+
+## Acceptance criteria
+- [ ] ADR-0010 written (decision one sentence, ≥1 real alternative with why it lost, genuine negative consequences, revisit trigger), row added to `architecture/decisions/README.md`.
+- [ ] Answers all five questions above with the §12.2 threat model stated.
+- [ ] A follow-up TOML ticket plan (`.github/issue-plans/`) decomposing the accepted design, dry-run output attached to this issue for approval.
+- [ ] No implementation in this issue's PR beyond the docs.
+
+Parent epic: #21. Cites §12.2, §13.7 R1, ADR-0003 (extends its Phase-1 privacy floor).
+"""
+
+[[issues]]
+key = "eval-ci-gate"
+title = "feat(recall): recall-quality eval harness with a CI regression gate (epic #22, §12.4)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** recall quality becomes a number CI computes on every PR and refuses to let regress. Grows the Phase-1 held-out eval (#168, `apps/api/src/modules/memory/recall/eval/`) from a one-shot comparison into a tracked gate — epic #22's deliverable.
+
+**Why now:** Phase 2 means users whose corpus you can't eyeball (§13.5); "did this deploy make recall worse?" must be answerable by a machine before the first non-founder signs up.
+
+## How to do it
+1. **Fixture corpus + question set:** version a deterministic eval corpus in-repo (builds on the synthetic persona work, #86 — coordinate, don't duplicate) with a hand-curated question set: expected memory ids per question, grown from the #168 held-out set. Deterministic fakes only (embeddings/LLM/rerank) so CI never hits the network (invariant §2.5) — the gate measures the *retrieval machinery* (doorways, fusion, rerank, confidence), which is exactly what PRs change.
+2. **Harness:** a Vitest-runnable eval (`recall/eval/harness.ts`) that seeds the corpus into the test DB, runs the question set through the full `ask()` state machine, and computes Recall@5, MRR, citation-faithfulness (every cited id ∈ expected set), and miss-rate on unanswerables.
+3. **Baseline + gate:** commit `recall-baseline.json`; the CI step fails if Recall@5 drops > 2pts or faithfulness drops at all. Improving PRs update the baseline in the same PR (reviewed diff, not a ratchet service).
+4. **CI wiring:** a step in `.github/workflows/ci.yml` after `verify` — remember `verify` is not a required check (M4), so document that the gate is advisory until branch protection changes (operator call, flagged in the PR).
+5. Report the metric line in the job summary so the number is visible on every PR.
+
+## Acceptance criteria
+- [ ] `pnpm eval:recall` (or a Vitest tag) computes Recall@5 / MRR / faithfulness against the fixture corpus, deterministically (two consecutive runs byte-identical).
+- [ ] CI runs it on every PR and fails on regression past the thresholds; evidence: a deliberately-broken retrieval PR run shown red (M11 — run it for real).
+- [ ] Question set ≥ 30 questions covering all four query classes (LOOKUP/TEMPORAL/SUMMARIZE/OPEN) + unanswerables.
+- [ ] Baseline update path documented in the harness README.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #22. Cites §12.4 (regression gates), builds on #168/#86.
+"""
+
+[[issues]]
+key = "mobile-inform-feed"
+title = "feat(mobile): inform feed — notifications/reminders list + rating & dismiss affordances (ui-spec Part 6)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: mobile", "module: notifications", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** the inform verb gets a surface. Push notifications land via Expo but vanish once swiped — there is no in-app list (ui-spec.md Part 6 names this as the first un-built surface). Ship a feed screen: reminders and insights, newest first, with **dismiss** and a **"glad it told me" / thumbs rating** on insight cards.
+
+**Why now:** two #204 exit criteria depend on signal this screen generates — dismissal-rate telemetry gets a second (in-app) capture point, and the *"≥1 unprompted surfacing/week the founder rates glad-it-told-me"* criterion literally has no place to record the rating today. It is also the last ui-spec Part 6 surface with no ticket (#207 privacy toggle and #208 delete affordance cover the other two).
+
+## How to do it
+1. **API:** `GET /notifications` and `POST /notifications/:id/dismiss` already exist (`apps/api/src/modules/notifications/`). Add `POST /notifications/:id/feedback` (zod body: `{ outcome: 'engaged' | 'glad' | 'not-useful' }`) mapping onto the #129 feedback loop's salience deltas; a `glad` outcome is the #204 rating event (persist it — the exit-gate telemetry ticket reads it).
+2. **Mobile screen:** `apps/mobile/app/feed.tsx` (Expo Router) — reverse-chron list, monochrome per the mobile theme (`ui-spec.md` Part 1A: restraint is the point), card per notification: class chip (TIMELY/DIGEST), summary, relative time. Swipe-to-dismiss calls the dismiss endpoint; insight cards (J6-sourced) show the glad/not-useful pair.
+3. **Navigation:** minimal — a small affordance on the capture screen (`app/index.tsx`) that doesn't compete with the mic (capture is "the reason the app exists", ui-spec M2); tapping a push deep-links to the feed.
+4. Tapping a notification with a memory ref shows the memory summary (respect the privacy fence rendering rules for `isPrivate`).
+
+## Acceptance criteria
+- [ ] Feed lists the user's notifications (integration test on the API list/feedback endpoints; screen verified by running the app — stated per M11).
+- [ ] Dismiss and rating write through to the feedback loop: outcomes produce the #129 salience deltas (integration test).
+- [ ] `glad` ratings are persisted and countable (the #204 criterion's data source; exit-gate telemetry ticket consumes it).
+- [ ] Push deep-link opens the feed (run-evidence).
+- [ ] `userId`-scoped queries only (M8); `type-check` / `lint` / `build` / `test` green.
+
+Cites ui-spec.md Part 6, §07.7 (feedback), feeds exit gate #204. Sibling of #207/#208.
+"""
+
+[[issues]]
+key = "recall-coactivation-log"
+title = "feat(recall): co-activation log — record which memories surface together (§08.8 prerequisite)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: S", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** every recall records which memories surfaced together, giving J4 (Hebbian link strengthening) its input signal. The consolidation tranche (#198–#202) explicitly deferred J4 because this log doesn't exist.
+
+**Why now:** the signal is lossy-forever — every recall that happens before the log exists is training data J4 never gets. Cheap to capture now, impossible to backfill.
+
+## How to do it
+1. Drizzle migration: `recall_coactivation(id, user_id, trace_id, memory_ids uuid[], asked_at)` — one row per answered ask, the cited/used ids (post-citation-verifier, i.e. the ids that actually grounded the answer — not the raw shortlist, which would strengthen noise).
+2. Write it in the recall finish path (`memory.service.ts` ask flow, after the citation verifier) — async/fire-into-pg-boss-or-inline-cheap, must not add latency to the answer (the ACK-style rule: user-facing path never waits on bookkeeping).
+3. Repository method `userId`-scoped; rows TTL'd by the audited purge job after a retention window (they reference tombstonable memories — no hard FK cascade, tolerate dangling ids).
+4. No reads yet — J4 (the follow-up ticket in this plan) is the consumer.
+
+## Acceptance criteria
+- [ ] An answered ask writes one co-activation row with the cited ids (integration test).
+- [ ] A miss/zero-citation ask writes nothing (test).
+- [ ] Answer latency unaffected (the write is off the response path — assert ordering/awaits in review).
+- [ ] Purge-job retention covers the table (test with frozen `now`).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §08.8. Prerequisite the #198–#202 tranche named for J4. Blocks the J4 ticket in this plan.
+"""
+
+[[issues]]
+key = "j4-hebbian"
+title = "feat(memory): consolidation J4 — Hebbian link strengthening + edge decay/prune (§08.8)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["recall-coactivation-log"]
+body = """
+**Goal:** the missing sixth consolidation job. Nightly, edges between co-recalled memories get heavier, untouched edges decay, and edges below a floor are pruned — the §08.8 Hebbian rule ("edges that fire together get heavier"). Completes the J1–J6 roster (#198–#202 shipped J1/J2/J3/J5/J6; J4 was explicitly deferred pending the co-activation log).
+
+**Why now (Phase 2):** deliberately deferred out of Phase 1 by the consolidation tranche — honour that. But it directly sharpens the graph doorway (γ) and spreading activation: strengthened edges are what make associative recall improve with use instead of staying static.
+
+## How to do it
+1. **Edge weights:** extend the #138 entity/edge model with a `weight` (default per edge type) if not present; migration numbered last (M6 rule).
+2. `apps/api/src/modules/memory/consolidation/j4.ts`, slotted into the nightly harness (`consolidation-queue.ts`) between J3 and J5, resumable via the same `consolidation_progress` cursor and idempotent on `(user_id, night)` like its siblings (ADR-0008).
+3. **Strengthen:** for the night's co-activation rows (from the co-activation log ticket), bump weight on edges between co-cited memories (bounded increment, cap 1.0). **Decay:** multiplicative decay on edges untouched for N nights (constants in `packages/core`, injected `now` — read thresholds from code, not docs). **Prune:** delete edges below the floor — edges are derived data, prune is safe hard-delete, but log counts (auditable like the purge job).
+4. Pure math (increment/decay/floor) lives in `packages/core/src/` next to `heat.ts`, unit-tested with frozen time.
+5. The graph doorway and `spreading-activation.ts` order neighbours by weight — verify the recursive CTE uses it (small change if it doesn't).
+6. Quiet-day short-circuit already skips the night — J4 inherits it.
+
+## Acceptance criteria
+- [ ] Co-recalled pairs' edge weights increase across a simulated night; untouched edges decay; sub-floor edges pruned with a logged count (unit + integration, frozen `now` — M10).
+- [ ] J4 is resumable: kill mid-job, re-run resumes at J4 without double-strengthening (idempotency test like J1–J6's).
+- [ ] Graph-walk ordering respects weights (spreading-activation test with a weighted fixture).
+- [ ] Eval evidence: held-out eval (#168) run before/after on a fixture with recall history; delta reported honestly in the PR.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §08.8, ADR-0008. Completes epic #15's roster. Blocked by the co-activation log ticket.
+"""
