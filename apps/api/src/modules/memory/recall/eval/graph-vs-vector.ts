@@ -60,6 +60,46 @@ export interface EvalQuestion {
   kind: 'direct' | 'associative';
 }
 
+/**
+ * The canonical held-out question set over the {@link buildSeedMemories} corpus,
+ * shared by the Phase-1 exit-criterion test and the #257 CI regression gate so
+ * both score the SAME questions. `direct` questions share surface wording with
+ * the answer (a vector pass should find them); `associative` questions name an
+ * entity but describe the answer obliquely, so a similarity search ranks other
+ * memories higher and only the graph doorway (one hop from the query's entities)
+ * reaches it. Changing this set changes the baseline — update both in one PR.
+ */
+export const EVAL_QUESTIONS: readonly EvalQuestion[] = [
+  // ── direct: surface overlap should find these (baseline can compete) ──
+  { q: 'What is Priya allergic to, her peanut allergy?', expected: ['priya-allergy'], kind: 'direct' },
+  { q: 'deploy runbook steps: migrate, build, roll api', expected: ['deploy-runbook'], kind: 'direct' },
+  { q: 'pgvector cosine distance operator', expected: ['pgvector-fact'], kind: 'direct' },
+  { q: "Priya's birthday date in March", expected: ['priya-birthday'], kind: 'direct' },
+  { q: 'weekend Eagle Peak hike summit', expected: ['weekend-hike'], kind: 'direct' },
+  { q: 'HTTP 418 teapot status code', expected: ['old-fact-http'], kind: 'direct' },
+  { q: 'nightly Postgres backup off-site archive', expected: ['backup-procedure'], kind: 'direct' },
+  { q: 'renew passport before the fall trip', expected: ['renew-passport'], kind: 'direct' },
+  { q: 'finer grind stronger espresso', expected: ['coffee-grind-fact'], kind: 'direct' },
+  { q: 'new Thai place team lunch', expected: ['lunch-thai'], kind: 'direct' },
+
+  // ── associative: the answer shares an ENTITY with a lexically-matched seed but
+  // ZERO words with the query, so a similarity pass cannot reach it. Each query
+  // hooks the "Blue Bottle / café" seed (cafe-with-priya); the answer is one of
+  // its graph neighbours (via the shared "Priya" entity), found only by the
+  // spreading-activation graph walk from the seed's entities. ──
+  { q: 'Heading to Blue Bottle again — what should I be careful not to bring?', expected: ['priya-allergy'], kind: 'associative' },
+  { q: 'At the café where we planned the launch, what work did I owe someone?', expected: ['review-pr'], kind: 'associative' },
+  { q: 'Prepping for the Blue Bottle meetup — is there a celebration coming up?', expected: ['priya-birthday'], kind: 'associative' },
+  { q: 'For our next Blue Bottle sit-down, how should I order for my companion?', expected: ['priya-coffee-order'], kind: 'associative' },
+  // Entity-set question: everything connected to the café catch-up — the graph
+  // returns the whole neighbourhood a similarity pass never assembles.
+  {
+    q: 'Pull up everything tied to my Blue Bottle catch-ups.',
+    expected: ['cafe-with-priya', 'priya-allergy', 'priya-birthday', 'priya-coffee-order', 'review-pr'],
+    kind: 'associative',
+  },
+];
+
 /** Per-pipeline aggregate scores. */
 export interface PipelineScore {
   /** Mean recall@k across all questions. */
@@ -181,7 +221,7 @@ async function rerankIds(fused: FusedHit[], query: string, byId: Map<string, Mem
  */
 export async function runEval(
   corpus: Memory[],
-  questions: EvalQuestion[],
+  questions: readonly EvalQuestion[],
   k = 5,
 ): Promise<EvalReport> {
   const byId = new Map(corpus.map((m) => [m.id, m]));
