@@ -8,6 +8,8 @@ import {
   type SupervisorDeps,
   nextHop,
   runSupervised,
+  supervisedCapture,
+  supervisedNightly,
 } from './supervisor.js';
 
 /**
@@ -102,5 +104,80 @@ describe('runSupervised', () => {
     expect(PLANS.ask).toEqual(['recall']);
     expect(PLANS.capture).toEqual(['encoder']);
     expect(PLANS.nightly).toEqual(['consolidator']);
+  });
+});
+
+/**
+ * The #250 live-flip entries (`supervisedCapture` / `supervisedNightly`) — the
+ * worker-side seams that route the async encode + nightly through the supervisor.
+ * Tested hermetically with injected fake agents (no DB, no model): the behaviour-
+ * parity contract is the assertion — a clean run mirrors the pre-flip inline call,
+ * and a failure re-surfaces so pg-boss keeps its durable retry semantics.
+ */
+describe('supervisedCapture (#250 encode-worker seam)', () => {
+  const captureDeps = (agents: Record<string, AgentAdapter>): SupervisorDeps => ({
+    agents,
+    inputFor: (_agent, s) => s.payload,
+  });
+
+  it('resolves (void) when the encoder runs cleanly — parity with the pre-flip inline call', async () => {
+    const encoder = fakeAgent('encoder', { in: 700, out: 300 });
+    await expect(
+      supervisedCapture({ userId: 'u1', payload: { memoryId: 'm1', userId: 'u1' } }, captureDeps({ encoder })),
+    ).resolves.toBeUndefined();
+    expect(encoder.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('RE-THROWS when the encoder degrades, so pg-boss retries exactly as before', async () => {
+    // The encoder's `never-drop` policy makes the supervisor catch+degrade rather
+    // than rethrow; supervisedCapture re-surfaces that so the durable retry survives.
+    const encoder: AgentAdapter = {
+      contract: { name: 'encoder', tokenBudget: { in: 700, out: 300 }, onFailure: 'never-drop' } as unknown as AgentContract,
+      io: {} as never,
+      run: vi.fn(async () => {
+        throw new Error('encode boom');
+      }),
+    };
+    await expect(
+      supervisedCapture({ userId: 'u1', payload: { memoryId: 'm1', userId: 'u1' } }, captureDeps({ encoder })),
+    ).rejects.toThrow(/encoder degraded/);
+  });
+});
+
+describe('supervisedNightly (#250 consolidation-worker seam)', () => {
+  const nightlyDeps = (agents: Record<string, AgentAdapter>): SupervisorDeps => ({
+    agents,
+    inputFor: (_agent, s) => s.payload,
+  });
+
+  it('returns the consolidator result on a clean run — parity with the pre-flip inline call', async () => {
+    const result = { shortCircuited: false, alreadyComplete: false, jobsRun: ['J1', 'J2'] };
+    const consolidator: AgentAdapter = {
+      contract: { name: 'consolidator', tokenBudget: { in: 12000, out: 2000 }, onFailure: 'resume' } as unknown as AgentContract,
+      io: {} as never,
+      run: vi.fn(async () => result),
+    };
+    await expect(
+      supervisedNightly(
+        { userId: 'u1', payload: { userId: 'u1', night: '2026-07-07', now: new Date().toISOString() } },
+        nightlyDeps({ consolidator }),
+      ),
+    ).resolves.toEqual(result);
+  });
+
+  it('RE-THROWS on consolidator failure (resume policy) → pg-boss resumes from its cursor', async () => {
+    const consolidator: AgentAdapter = {
+      contract: { name: 'consolidator', tokenBudget: { in: 12000, out: 2000 }, onFailure: 'resume' } as unknown as AgentContract,
+      io: {} as never,
+      run: vi.fn(async () => {
+        throw new Error('nightly boom');
+      }),
+    };
+    await expect(
+      supervisedNightly(
+        { userId: 'u1', payload: { userId: 'u1', night: '2026-07-07', now: new Date().toISOString() } },
+        nightlyDeps({ consolidator }),
+      ),
+    ).rejects.toThrow('nightly boom');
   });
 });

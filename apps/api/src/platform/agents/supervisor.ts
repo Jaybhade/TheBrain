@@ -1,6 +1,7 @@
 import type { AskResponse } from '@thebrain/types';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/logger.js';
+import type { ConsolidationRunResult } from '../../modules/memory/consolidation-queue.js';
 import { AGENTS, type AgentAdapter } from './index.js';
 
 /**
@@ -14,10 +15,19 @@ import { AGENTS, type AgentAdapter } from './index.js';
  *
  * Phase-1 plans are single-hop (the encoder is still a monolith that also links,
  * so `capture` is one `encoder` hop, not encoder→linker→scheduler→triage — that
- * decomposition is a follow-up). The mechanism handles arbitrary-length plans
- * regardless; the multi-hop budget/routing is proven with fake agents in the tests.
- * Only `ask` is wired to a live request path in this ticket (via the controller,
- * cycle-free); `capture`/`nightly` live flips are follow-ups.
+ * full decomposition is a follow-up: `runEncode` fuses gate→summarize→embed→
+ * extract→link→score→arm with data dependencies between the stages, so splitting
+ * it into separate supervised hops is a larger, behaviour-changing refactor than
+ * this ticket's behaviour-preserving flip warrants). The mechanism handles
+ * arbitrary-length plans regardless; the multi-hop budget/routing is proven with
+ * fake agents in the tests.
+ *
+ * All three intents are now live-wired: `ask` from the controller
+ * ({@link supervisedAsk}); `capture` from the durable encode worker
+ * ({@link supervisedCapture}); `nightly` from the consolidation worker
+ * ({@link supervisedNightly}). The two worker flips (#250) import THIS module
+ * dynamically at the call site to avoid a static import cycle
+ * (worker → supervisor → agents/index → worker).
  */
 
 export type Intent = 'capture' | 'ask' | 'nightly';
@@ -198,4 +208,57 @@ export async function supervisedAsk(input: { userId: string; payload: unknown })
     return { answer: 'I could not complete that recall right now.', confidence: 0, citations: [] };
   }
   return answer;
+}
+
+/**
+ * Live `capture` entry (#250): route the ASYNC encode path through the supervisor
+ * (`intent: 'capture'` → encoder agent → `runEncode`). Called ONLY from the
+ * durable encode worker — never from `memoryService.capture` (that path stays the
+ * instant durable-write + <400ms ACK, untouched). Single-hop today (the encoder
+ * is a monolith; see the module header for why full DAG decomposition is
+ * deferred), but now budget-guarded and hop-traced like every other intent.
+ *
+ * Behaviour parity with the pre-flip worker (which called `runEncode` inline and
+ * let a throw propagate to pg-boss for retry): the encoder's `never-drop` policy
+ * means the supervisor CATCHES its error and degrades rather than rethrowing, so
+ * we re-surface that failure here — a degraded encoder RE-THROWS so pg-boss
+ * retries with backoff exactly as before. A clean run returns void, identical to
+ * the old inline call. `payload` is the encoder's input shape `{ memoryId, userId }`.
+ */
+export async function supervisedCapture(
+  input: { userId: string; payload: unknown },
+  deps: SupervisorDeps = productionSupervisorDeps,
+): Promise<void> {
+  const state = await runSupervised(deps, { intent: 'capture', ...input });
+  // Preserve durability: the pre-flip worker let a `runEncode` throw bubble to
+  // pg-boss (retry with backoff). The encoder degrades under `never-drop` instead
+  // of rethrowing, so re-raise here to keep the durable retry semantics unchanged.
+  if (state.degraded.includes('encoder')) {
+    throw new Error(`supervised capture: encoder degraded (traceId=${state.traceId})`);
+  }
+}
+
+/**
+ * Live `nightly` entry (#250): route one user-night through the supervisor
+ * (`intent: 'nightly'` → consolidator agent → `runConsolidationForUserNight`).
+ * Called ONLY from the consolidation worker. Behaviour-preserving: the consolidator's
+ * `resume` policy makes the supervisor RE-THROW on failure, so pg-boss retries the
+ * night from its persisted resume cursor exactly as the pre-flip inline call did.
+ * On success it returns the same `ConsolidationRunResult` the worker logs today.
+ * `payload` is the consolidator's input shape `{ userId, night, now: ISO string }`.
+ */
+export async function supervisedNightly(
+  input: { userId: string; payload: unknown },
+  deps: SupervisorDeps = productionSupervisorDeps,
+): Promise<ConsolidationRunResult> {
+  const state = await runSupervised(deps, { intent: 'nightly', ...input });
+  const result = state.slots.consolidator as ConsolidationRunResult | null;
+  // The consolidator's `resume` policy rethrows on failure (durable retry), so a
+  // reached-and-run consolidator always populates its slot. A null slot here means
+  // the budget was exhausted before the single hop ran — impossible for the
+  // one-hop nightly plan, but we guard defensively rather than assert.
+  if (!result) {
+    return { shortCircuited: false, alreadyComplete: false, jobsRun: [] };
+  }
+  return result;
 }
