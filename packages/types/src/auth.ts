@@ -101,7 +101,69 @@ export type ChangeUserRoleRequest = z.infer<typeof changeUserRoleRequestSchema>;
 export const revokeSessionsResponseSchema = z.object({ revokedCount: z.number().int().nonnegative() });
 export type RevokeSessionsResponse = z.infer<typeof revokeSessionsResponseSchema>;
 
-/** The audited admin actions (#62) — every one writes an admin_audit_log row. */
-export const ADMIN_AUDIT_ACTIONS = ['role_change', 'session_revoke', 'operator_notify'] as const;
+/** The audited admin actions (#62, #262, #253) — every one writes an admin_audit_log row. */
+export const ADMIN_AUDIT_ACTIONS = [
+  'role_change',
+  'session_revoke',
+  // #262 — operator-initiated notification to a user.
+  'operator_notify',
+  // #253 — the sanctioned cross-user memory reads (operator browser). Every
+  // access to ANOTHER user's memories emits one of these rows.
+  'memory_list_view',
+  'memory_detail_view',
+] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;
+
+/* ── Cross-user memory browser (#253, epic #90) ──────────────────────────────
+ * The ONE sanctioned exception to the user-isolation invariant (§2.1): a
+ * SUPERADMIN operator reading another user's memories. Distinct query/response
+ * contracts from the owner-facing browser, so the owner-scoped path is never
+ * widened to serve this. Every read here is audited (see ADMIN_AUDIT_ACTIONS).
+ */
+
+/** Filters + pagination for the operator cross-user memory list. Mirrors the
+ * owner-facing browser's shape (tier/type/q), page-based like the user list. */
+export const adminMemoryListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  tier: z.enum(['hot', 'warm', 'cool', 'cold']).optional(),
+  type: z.enum(['episodic', 'semantic', 'procedural', 'prospective']).optional(),
+  q: z.string().min(1).max(200).optional(),
+});
+export type AdminMemoryListQuery = z.infer<typeof adminMemoryListQuerySchema>;
+
+/**
+ * One row in the operator cross-user memory list. Content-bearing fields
+ * (`text`/`summary`) are NULL when `isPrivate` — a private memory is surfaced
+ * as a fenced placeholder to the operator exactly as the third-party fence
+ * (§2.2) treats it for the owner: the operator sees that it EXISTS and its
+ * metadata, never its content. `redacted` flags that fencing to the UI.
+ */
+export const adminMemoryViewSchema = z.object({
+  id: uuid,
+  type: z.string(),
+  status: z.string(),
+  tier: z.string(),
+  heat: z.number(),
+  isPrivate: z.boolean(),
+  /** True when content was fenced (`isPrivate`) — the UI labels it. */
+  redacted: z.boolean(),
+  /** null when redacted (private) — never the private content. */
+  text: z.string().nullable(),
+  summary: z.string().nullable(),
+  tags: z.array(z.string()),
+  createdAt: isoDateTime,
+  updatedAt: isoDateTime,
+});
+export type AdminMemoryView = z.infer<typeof adminMemoryViewSchema>;
+
+/** One page of another user's memories, for the operator browser. */
+export const adminMemoryListResponseSchema = z.object({
+  userId: uuid,
+  memories: z.array(adminMemoryViewSchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  limit: z.number().int().min(1),
+});
+export type AdminMemoryListResponse = z.infer<typeof adminMemoryListResponseSchema>;
