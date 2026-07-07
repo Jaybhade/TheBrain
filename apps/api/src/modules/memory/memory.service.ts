@@ -373,6 +373,7 @@ export const memoryService = {
   async captureVoice(
     userId: string,
     idempotencyKey: string,
+    isPrivate = false,
   ): Promise<CaptureResponse & { enqueue: boolean }> {
     const existing = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
     if (existing) {
@@ -413,9 +414,10 @@ export const memoryService = {
       provenance: { origin: { source: 'voice', at: now }, history: [] },
       typeAttrs: { participants: [] },
       version: 1,
-      // Voice captures default to non-private; privacy fence (#43) applies the
-      // same as text capture once the transcript lands.
-      isPrivate: false,
+      // The caller may mark a voice capture private (#207); the privacy fence
+      // (#112) then applies at encode exactly as for text — a private transcript
+      // is never sent to a third-party model.
+      isPrivate,
       createdAt: now,
       updatedAt: now,
       lastAccessedAt: null,

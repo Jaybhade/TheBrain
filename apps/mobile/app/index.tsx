@@ -54,6 +54,9 @@ export default function CaptureScreen() {
   const [toast, setToast] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState('');
+  // Per-capture privacy (#207): armed by a deliberate tap, NOT sticky — it resets
+  // after every send so nothing becomes accidentally-everything-private.
+  const [isPrivate, setIsPrivate] = useState(false);
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recordingRef = useRef(false);
@@ -117,7 +120,8 @@ export default function CaptureScreen() {
       }
       setPhase('sending');
       // ACK the instant the 202 returns — never block on processing.
-      await api.captureVoice({ uri, mimeType: 'audio/m4a', name: 'capture.m4a' }, randomUUID());
+      await api.captureVoice({ uri, mimeType: 'audio/m4a', name: 'capture.m4a' }, randomUUID(), isPrivate);
+      setIsPrivate(false); // per-capture: privacy disarms after each send
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showAck();
     } catch {
@@ -125,7 +129,7 @@ export default function CaptureScreen() {
       flash('Upload failed — try again');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [recorder, pulse, flash, showAck]);
+  }, [recorder, pulse, flash, showAck, isPrivate]);
 
   // Clean up any in-flight pulse animation on unmount.
   useEffect(() => () => cancelAnimation(pulse), [pulse]);
@@ -152,10 +156,11 @@ export default function CaptureScreen() {
       text,
       source: 'text',
       idempotencyKey: randomUUID(),
-      isPrivate: false,
+      isPrivate,
     };
     try {
       await api.capture(body);
+      setIsPrivate(false); // per-capture: privacy disarms after each send
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showAck();
     } catch {
@@ -163,7 +168,7 @@ export default function CaptureScreen() {
       flash('Send failed — try again');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [draft, closeComposer, showAck, flash]);
+  }, [draft, closeComposer, showAck, flash, isPrivate]);
 
   // ── gestures ────────────────────────────────────────────────────────────
   // Hold the mic → record; release → stop + upload.
@@ -252,8 +257,30 @@ export default function CaptureScreen() {
         </View>
 
         <Animated.Text style={[styles.hint, hintStyle]}>
-          {recording ? 'listening…' : 'hold to talk · slide up to type'}
+          {recording
+            ? 'listening…'
+            : isPrivate
+              ? 'private — stays on this device'
+              : 'hold to talk · slide up to type'}
         </Animated.Text>
+
+        {/* Per-capture privacy toggle (#207) — arm before capturing (voice or text).
+            Monochrome, existing tokens only; hidden while recording. */}
+        {!recording ? (
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: isPrivate }}
+            accessibilityLabel="Private capture — keep this memory on-device"
+            onPress={() => setIsPrivate((p) => !p)}
+            hitSlop={12}
+            style={styles.privateToggle}
+          >
+            <View style={[styles.privateDot, isPrivate && styles.privateDotOn]} />
+            <Text style={[styles.privateLabel, isPrivate && styles.privateLabelOn]}>
+              {isPrivate ? 'private' : 'make private'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
 
       {/* ACK badge — pops the instant the 202 lands. */}
@@ -350,6 +377,33 @@ const styles = StyleSheet.create({
     color: theme.colors.inkMuted,
     fontSize: 14,
     letterSpacing: 0.4,
+  },
+  privateToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginTop: 16,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  privateDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: theme.colors.inkMuted,
+  },
+  privateDotOn: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  privateLabel: {
+    color: theme.colors.inkMuted,
+    fontSize: 13,
+    letterSpacing: 0.6,
+  },
+  privateLabelOn: {
+    color: theme.colors.accent,
   },
   ack: {
     position: 'absolute',
