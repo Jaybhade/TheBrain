@@ -54,6 +54,8 @@ vi.mock('../src/modules/memory/memory.repository.js', () => ({
     recordAccess: recordAccessMock,
     setSummaryWithProvenance: vi.fn(async () => {}),
     setEmbedding: vi.fn(async () => {}),
+    // #248: ask() derives graph seeds for OPEN queries; no seeds → graph degrades.
+    findSeedEntities: async () => [],
   },
 }));
 
