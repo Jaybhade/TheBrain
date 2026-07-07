@@ -73,9 +73,10 @@ export const api = {
   /**
    * CAPTURE (voice) — multipart upload of the recorded clip under the `audio`
    * field. The server runs STT + encode asynchronously and ACKs 202. We send
-   * the idempotencyKey as a text field so retries never double-write.
+   * the idempotencyKey as a text field so retries never double-write. `isPrivate`
+   * (#207) rides along as a text field so the privacy fence applies to voice too.
    */
-  async captureVoice(clip: VoiceClip, idempotencyKey: string): Promise<CaptureResponse> {
+  async captureVoice(clip: VoiceClip, idempotencyKey: string, isPrivate = false): Promise<CaptureResponse> {
     const token = getToken();
     const form = new FormData();
     // React Native's FormData accepts this { uri, name, type } shape for files.
@@ -85,6 +86,7 @@ export const api = {
       type: clip.mimeType ?? 'audio/m4a',
     } as unknown as Blob);
     form.append('idempotencyKey', idempotencyKey);
+    form.append('isPrivate', String(isPrivate));
 
     const res = await fetch(`${BASE_URL}/memory/capture-voice`, {
       method: 'POST',

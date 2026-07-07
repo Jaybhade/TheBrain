@@ -130,10 +130,13 @@ export const memoryController = {
     if (!req.file) throw ApiError.badRequest('No audio file uploaded');
     const idempotencyKey =
       (req.body.idempotencyKey as string | undefined) ?? randomUUID();
+    // Multipart text field arrives as a string; only the literal 'true' arms privacy (#207).
+    const isPrivate = req.body.isPrivate === 'true';
     const owner = userId(req);
     const { enqueue, ...result } = await memoryService.captureVoice(
       owner,
       idempotencyKey,
+      isPrivate,
     );
     ok(res, result, 202);
     if (enqueue) enqueueVoiceEncode(result.memoryId, req.file.path, owner);

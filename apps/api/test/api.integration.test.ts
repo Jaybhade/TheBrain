@@ -319,6 +319,30 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('voice capture: an isPrivate=true multipart field marks the memory private (#207)', async () => {
+    const { writeFile, mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+
+    const { accessToken } = await registerAndLogin();
+    const dir = await mkdtemp(join(tmpdir(), 'tbrain-voice-priv-'));
+    const srcPath = join(dir, 'note.webm');
+    await writeFile(srcPath, Buffer.from('fake audio bytes'));
+
+    const capture = await request(app)
+      .post('/api/memory/capture-voice')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .field('idempotencyKey', randomUUID())
+      .field('isPrivate', 'true')
+      .attach('audio', srcPath);
+    expect(capture.status).toBe(202);
+    const memoryId: string = capture.body.data.memoryId;
+
+    const [row] = await sql<{ is_private: boolean }[]>`SELECT is_private FROM memories WHERE id = ${memoryId}`;
+    expect(row?.is_private).toBe(true);
+    await rm(dir, { recursive: true, force: true });
+  });
+
   /** Capture a memory and poll until the async encoder marks it `encoded`. */
   async function captureEncoded(auth: string, text: string): Promise<string> {
     const capture = await request(app)
