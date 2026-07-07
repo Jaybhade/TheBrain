@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tierForHeat } from '@thebrain/core';
 import type { Entity, EntityRole, Memory, MemoryType } from '@thebrain/types';
+import { CURRENT_ENCODER_VERSION } from '../modules/memory/encoder-version.js';
 
 /**
  * Deterministic synthetic-persona corpus generator (#86).
@@ -907,6 +908,9 @@ export function buildSyntheticCorpus(options: CorpusOptions): Memory[] {
       },
       typeAttrs: spec.typeAttrs,
       version: 1,
+      // Seeded already-encoded (#103): stamp the current encoder so the backfill
+      // treats synthetic rows as fresh, not stale.
+      encoderVersion: CURRENT_ENCODER_VERSION,
       isPrivate: spec.isPrivate ?? false,
       createdAt,
       updatedAt: createdAt,

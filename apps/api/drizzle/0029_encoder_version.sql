@@ -1,0 +1,1 @@
+ALTER TABLE "memories" ADD COLUMN "encoder_version" integer DEFAULT 0 NOT NULL;

@@ -3,6 +3,7 @@ import type { Entity, Memory, MemoryType } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { memoryRepository } from '../memory.repository.js';
 import { getLlmProvider } from '../llm/index.js';
+import { CURRENT_ENCODER_VERSION } from '../encoder-version.js';
 import { logger } from '../../../shared/logger.js';
 import { type CompactionCandidate, clusterSameMoment, mergeClusterFields } from './compaction.js';
 
@@ -111,6 +112,9 @@ export async function runJ1Compaction(
       links: [],
       isPrivate: fragments.some((f) => f.isPrivate),
       version: 1,
+      // A finished derived object (#103): stamped with the current encoder so the
+      // versioned re-encode backfill does not churn it as a stale raw capture.
+      encoderVersion: CURRENT_ENCODER_VERSION,
       provenance: { origin: { source: 'text', at: nowIso }, history: [] },
       typeAttrs: {},
       rawRef: null,

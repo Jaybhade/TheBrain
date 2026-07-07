@@ -10,6 +10,7 @@ import { type LlmProvider } from './llm/index.js';
 import { resolveIngest } from '../../platform/model-router/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
+import { CURRENT_ENCODER_VERSION } from './encoder-version.js';
 import { maybeArmReminder } from './reminder-arm.js';
 import { scoreMemory, resolveTtl } from './scoring.js';
 import {
@@ -526,7 +527,7 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // keeps the capture but tags it `low_confidence`.
   const verdict = await runAttentionGate(memory);
   if (verdict === 'removed') {
-    await memoryRepository.markEncoded(memoryId);
+    await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);
     return;
   }
   const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
@@ -561,7 +562,7 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   await maybeArmReminder(memory);
 
   // encoding → encoded (done).
-  await memoryRepository.markEncoded(memoryId);
+  await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);
 }
 
 /**
@@ -607,7 +608,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     // before extract/score/arm; a `removed` verdict short-circuits the rest.
     const verdict = await runAttentionGate({ ...memory, text: transcript });
     if (verdict === 'removed') {
-      await memoryRepository.markEncoded(memoryId);
+      await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);
       return;
     }
     const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
@@ -638,7 +639,7 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     await maybeArmReminder({ ...memory, text: transcript });
 
     // encoding → encoded (done).
-    await memoryRepository.markEncoded(memoryId);
+    await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);
   } finally {
     // Discard the temp audio whether STT succeeded or threw — we keep only the
     // transcript, never the blob.

@@ -197,6 +197,11 @@ export const memories = pgTable(
     typeAttrs: jsonb('type_attrs').$type<MemoryTypeAttrs>().notNull().default({}),
     isPrivate: boolean('is_private').notNull().default(false),
     version: integer('version').notNull().default(1),
+    // Encode-pipeline BEHAVIOUR version that last encoded this row (#103, §04).
+    // Stamped by `markEncoded`; the versioned re-encode backfill re-runs the
+    // pipeline over rows with `encoder_version < CURRENT_ENCODER_VERSION`. Default
+    // 0 so every pre-#103 row is stale on the first backfill (0 < current).
+    encoderVersion: integer('encoder_version').notNull().default(0),
     // Reversible-merge provenance (#198, ADR-0008 J1 compaction). When same-moment
     // fragments are merged into one richer object, each fragment is tombstoned and
     // `superseded_by` points at the surviving merged memory; the merged memory's

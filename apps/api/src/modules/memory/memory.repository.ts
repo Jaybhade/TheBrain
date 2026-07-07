@@ -67,6 +67,7 @@ function toMemory(row: MemoryRow): Memory {
     provenance: row.provenance as Provenance,
     typeAttrs: row.typeAttrs as MemoryTypeAttrs,
     version: row.version,
+    encoderVersion: row.encoderVersion,
     isPrivate: row.isPrivate,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -131,6 +132,7 @@ class MemoryRepository {
         provenance: memory.provenance,
         typeAttrs: memory.typeAttrs,
         version: memory.version,
+        encoderVersion: memory.encoderVersion,
         isPrivate: memory.isPrivate,
         createdAt: new Date(memory.createdAt),
         updatedAt: new Date(memory.updatedAt),
@@ -424,11 +426,19 @@ class MemoryRepository {
    * Final encode step: advance `encoding → encoded`. The structured `summary`
    * is written separately by {@link setSummaryWithProvenance} (#97) before this
    * runs, so this no longer overwrites it.
+   *
+   * Also STAMPS the `encoder_version` (#103, §04) that produced these derivations.
+   * This is the single choke point every encode (text + voice, first-time + re-
+   * encode + backfill) passes through exactly once, so stamping here guarantees
+   * "every newly-encoded object carries the current version" without touching the
+   * individual `runEncode`/`runVoiceEncode` stage bodies. The version travels in
+   * from the caller (the module constant `CURRENT_ENCODER_VERSION`) so the pure
+   * DB layer stays free of the domain constant.
    */
-  async markEncoded(id: string): Promise<void> {
+  async markEncoded(id: string, encoderVersion: number): Promise<void> {
     await db
       .update(memories)
-      .set({ encodeState: 'encoded', updatedAt: new Date() })
+      .set({ encodeState: 'encoded', encoderVersion, updatedAt: new Date() })
       .where(eq(memories.id, id));
   }
 

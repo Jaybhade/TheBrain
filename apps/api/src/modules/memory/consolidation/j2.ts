@@ -5,6 +5,7 @@ import { memoryRepository } from '../memory.repository.js';
 import { getLlmProvider } from '../llm/index.js';
 import { getEmbeddingProvider } from '../embedding/index.js';
 import { embedForEncode } from '../encode-queue.js';
+import { CURRENT_ENCODER_VERSION } from '../encoder-version.js';
 import { logger } from '../../../shared/logger.js';
 import { mergeClusterFields } from './compaction.js';
 import { type ThemeCandidate, clusterThemes } from './rollup.js';
@@ -145,6 +146,9 @@ export async function runJ2RollUp(deps: J2Deps, { userId, now }: { userId: strin
       links: [],
       isPrivate: members.some((m) => m.isPrivate),
       version: 1,
+      // A finished derived roll-up (#103): stamped with the current encoder so the
+      // versioned re-encode backfill does not churn it as a stale raw capture.
+      encoderVersion: CURRENT_ENCODER_VERSION,
       provenance: { origin: { source: 'derived', at: nowIso }, history: [] },
       typeAttrs: {},
       rawRef: null,

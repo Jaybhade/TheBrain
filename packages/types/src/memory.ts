@@ -269,6 +269,17 @@ export const memorySchema = z.object({
   version: z.number().int().nonnegative().default(1),
 
   /**
+   * The encode-pipeline BEHAVIOUR version that last encoded this object (#103,
+   * § 04). Stamped by the encoder when it marks the object `encoded`; bumped over
+   * an existing corpus by the versioned re-encode backfill when the deployed
+   * `CURRENT_ENCODER_VERSION` moves ahead of it. Distinct from `version` (the
+   * lossy-rewrite trail): this tracks WHICH encoder produced the current
+   * derivations, so a classifier/summary improvement can be rolled forward across
+   * old rows. Existing pre-#103 rows default to 0 (always stale on first backfill).
+   */
+  encoderVersion: z.number().int().nonnegative().default(0),
+
+  /**
    * Privacy fence (§ 13.7). A private memory is NEVER sent to a third-party
    * model (embedding or LLM). It stays on-device or goes to a first-party
    * endpoint only. Phase 0: private memories are excluded from all LLM contexts.

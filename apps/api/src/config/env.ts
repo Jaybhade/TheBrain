@@ -95,6 +95,16 @@ const envSchema = z.object({
   CONSOLIDATION_SCHEDULE_CRON: z.string().default('0 * * * *'),
   CONSOLIDATION_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(3),
 
+  // Versioned re-encode backfill (#103, §04). When the deployed
+  // CURRENT_ENCODER_VERSION moves ahead of a row's stamp, this job re-runs the
+  // encode pipeline over `encoder_version < current` rows in bounded batches, so a
+  // classifier/summary improvement propagates across the existing corpus. Like the
+  // other scheduled jobs it runs on a pg-boss cron (default hourly) and is
+  // exercised directly in tests via `runEncoderBackfill({ now })`. The batch size
+  // caps rows re-encoded per chunk so one firing never runs unbounded.
+  ENCODER_BACKFILL_SCHEDULE_CRON: z.string().default('0 * * * *'),
+  ENCODER_BACKFILL_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+
   // Push delivery (#9, Expo Push). Optional: with no key set, delivery falls
   // back to a deterministic FakePushSender that records sends in-process so
   // dev/CI/tests assert delivery without network. Set EXPO_ACCESS_TOKEN to
