@@ -16,6 +16,7 @@ import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
 import { NIGHT_COMPLETE } from '../memory/consolidation-queue.js';
 import { adminRepository } from './admin.repository.js';
+import { audit } from './audit.service.js';
 import { buildExitGateStats } from './exit-gate.js';
 
 /** A single service's health as surfaced by `/admin/health`. */
@@ -165,12 +166,7 @@ export const adminService = {
     const updated = await adminRepository.updateRole(targetUserId, role);
     if (!updated) throw ApiError.notFound('User not found');
 
-    await adminRepository.writeAudit({
-      actorUserId,
-      action: 'role_change',
-      targetUserId,
-      metadata: { from: target.role, to: role },
-    });
+    await audit(actorUserId, 'role_change', { user: targetUserId }, { from: target.role, to: role });
     logger.info({ actorUserId, targetUserId, from: target.role, to: role }, 'admin changed user role');
     return { role: updated };
   },
@@ -185,12 +181,7 @@ export const adminService = {
     if (!target) throw ApiError.notFound('User not found');
 
     const revokedCount = await refreshTokenRepository.revokeAllForUser(targetUserId);
-    await adminRepository.writeAudit({
-      actorUserId,
-      action: 'session_revoke',
-      targetUserId,
-      metadata: { revokedCount },
-    });
+    await audit(actorUserId, 'session_revoke', { user: targetUserId }, { revokedCount });
     logger.info({ actorUserId, targetUserId, revokedCount }, 'admin revoked user sessions');
     return { revokedCount };
   },

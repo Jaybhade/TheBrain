@@ -1,9 +1,10 @@
 import type { Request, Response } from 'express';
-import type { AdminMemoryListQuery, AdminUserListQuery, ChangeUserRoleRequest } from '@thebrain/types';
+import type { AdminMemoryListQuery, AdminUserListQuery, AuditLogQuery, ChangeUserRoleRequest } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { adminService } from './admin.service.js';
 import { adminMemoryService } from './admin-memory.service.js';
+import { auditService } from './audit.service.js';
 
 /** The authenticated admin performing the action (route is behind requireRole('admin')). */
 function actorId(req: Request): string {
@@ -58,5 +59,16 @@ export const adminController = {
   async getUserMemory(req: Request, res: Response) {
     const { id, memoryId } = req.params as unknown as { id: string; memoryId: string };
     return ok(res, await adminMemoryService.getUserMemory(actorId(req), id, memoryId));
+  },
+
+  /**
+   * GET /admin/audit — SUPERADMIN unified audit-log viewer (#255). Behind
+   * requireRole('superadmin'); `validate({ query })` has coerced limit and
+   * defaulted it. Reverse-chron, cursor-paginated, filterable by actor/action/
+   * target.
+   */
+  async listAudit(req: Request, res: Response) {
+    const query = req.query as unknown as AuditLogQuery;
+    return ok(res, await auditService.list(query));
   },
 };

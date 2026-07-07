@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
-import type { AdminAuditAction, AdminUserSummary, UserRole } from '@thebrain/types';
+import type { AdminUserSummary, UserRole } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { adminAuditLog, consolidationProgress, memories, notifications, users } from '../../db/schema.js';
+import { consolidationProgress, memories, notifications, users } from '../../db/schema.js';
 
 /**
  * Operator user-management store (#62). All admin-surface reads/writes over the
@@ -127,21 +127,6 @@ class AdminRepository {
       .where(eq(users.id, userId))
       .returning({ role: users.role });
     return updated.length > 0 ? (updated[0]!.role as UserRole) : null;
-  }
-
-  /** Append one immutable admin-audit row (#62) — WHO did WHAT to WHOM, when. */
-  async writeAudit(input: {
-    actorUserId: string;
-    action: AdminAuditAction;
-    targetUserId: string | null;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
-    await db.insert(adminAuditLog).values({
-      actorUserId: input.actorUserId,
-      action: input.action,
-      targetUserId: input.targetUserId,
-      metadata: input.metadata ?? {},
-    });
   }
 }
 

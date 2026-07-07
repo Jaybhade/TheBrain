@@ -167,3 +167,50 @@ export const adminMemoryListResponseSchema = z.object({
   limit: z.number().int().min(1),
 });
 export type AdminMemoryListResponse = z.infer<typeof adminMemoryListResponseSchema>;
+
+/* ── Unified audit log — the viewer (#255, epic #90) ─────────────────────────
+ * ONE append-only trail for every privileged action. All the ad-hoc audit
+ * writers (#62 role_change/session_revoke, #253 memory_list_view/detail_view,
+ * #262 operator_notify) route through the single `audit()` helper, which appends
+ * to the one `admin_audit_log` table. This viewer is the superadmin-only read
+ * side of that trail. The trail is structurally append-only: no repository
+ * method updates or deletes a row, and the purge job does not touch it inside
+ * the retention window.
+ */
+
+/** One row of the unified audit trail as surfaced to the operator viewer. */
+export const auditLogEntrySchema = z.object({
+  id: uuid,
+  actorUserId: uuid,
+  action: adminAuditActionSchema,
+  /** The affected account, if the action targets one (null for broadcasts). */
+  targetUserId: uuid.nullable(),
+  /** Opaque reference to a non-user target (e.g. a memory id), if any. */
+  targetRef: z.string().nullable(),
+  /** Structured, action-specific context (old→new role, memory id, counts, …). */
+  detail: z.record(z.string(), z.unknown()),
+  createdAt: isoDateTime,
+});
+export type AuditLogEntry = z.infer<typeof auditLogEntrySchema>;
+
+/**
+ * Filters + cursor pagination for the audit viewer (#255). Reverse-chron
+ * (newest first). `cursor` is the previous page's `nextCursor`; the optional
+ * `actor`/`action`/`target` axes compose (AND) and are omitted when unset so
+ * they apply no constraint.
+ */
+export const auditLogQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: z.string().optional(),
+  actor: uuid.optional(),
+  action: adminAuditActionSchema.optional(),
+  target: uuid.optional(),
+});
+export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
+
+/** One cursor page of the unified audit trail (newest first). */
+export const auditLogResponseSchema = z.object({
+  entries: z.array(auditLogEntrySchema),
+  nextCursor: z.string().nullable(),
+});
+export type AuditLogResponse = z.infer<typeof auditLogResponseSchema>;

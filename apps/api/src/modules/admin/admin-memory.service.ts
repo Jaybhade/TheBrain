@@ -6,7 +6,7 @@ import type {
 import { ApiError } from '../../shared/http/api-error.js';
 import { logger } from '../../shared/logger.js';
 import { authRepository } from '../auth/auth.repository.js';
-import { adminRepository } from './admin.repository.js';
+import { audit } from './audit.service.js';
 import { adminMemoryRepository, type OperatorMemoryRow } from './admin-memory.repository.js';
 
 /**
@@ -15,10 +15,9 @@ import { adminMemoryRepository, type OperatorMemoryRow } from './admin-memory.re
  * a superadmin reading ANOTHER user's memories. Two guarantees live HERE, not
  * in the repository, so they can never be bypassed by a caller who forgot:
  *
- *   1. AUDIT-EVERY-READ. Every list and every detail read writes an
- *      `admin_audit_log` row (WHO=operator, WHOM=target, WHAT, WHEN) before the
- *      response is returned. Reusing the #62 audit writer + table (no new
- *      migration).
+ *   1. AUDIT-EVERY-READ. Every list and every detail read appends one row to
+ *      the unified audit trail via the shared `audit()` helper (#255) — WHO=
+ *      operator, WHOM=target, WHAT, WHEN — before the response is returned.
  *   2. PRIVACY FENCE (§2.2). A private memory is surfaced to the operator as a
  *      redacted placeholder — its content (`text`/`summary`) is dropped and
  *      `redacted` is set — exactly as the third-party fence treats private
@@ -78,17 +77,12 @@ export const adminMemoryService = {
     );
     const memories = rows.map(toOperatorView);
 
-    await adminRepository.writeAudit({
-      actorUserId: operatorUserId,
-      action: 'memory_list_view',
-      targetUserId,
-      metadata: {
-        page: query.page,
-        limit: query.limit,
-        returned: memories.length,
-        total,
-        filters: { tier: query.tier ?? null, type: query.type ?? null, q: query.q ?? null },
-      },
+    await audit(operatorUserId, 'memory_list_view', { user: targetUserId }, {
+      page: query.page,
+      limit: query.limit,
+      returned: memories.length,
+      total,
+      filters: { tier: query.tier ?? null, type: query.type ?? null, q: query.q ?? null },
     });
     logger.info(
       { operatorUserId, targetUserId, returned: memories.length, total },
@@ -117,12 +111,12 @@ export const adminMemoryService = {
     if (!row) throw ApiError.notFound('Memory not found');
     const view = toOperatorView(row);
 
-    await adminRepository.writeAudit({
-      actorUserId: operatorUserId,
-      action: 'memory_detail_view',
-      targetUserId,
-      metadata: { memoryId, redacted: view.redacted, isPrivate: view.isPrivate },
-    });
+    await audit(
+      operatorUserId,
+      'memory_detail_view',
+      { user: targetUserId, ref: memoryId },
+      { memoryId, redacted: view.redacted, isPrivate: view.isPrivate },
+    );
     logger.info(
       { operatorUserId, targetUserId, memoryId, redacted: view.redacted },
       'superadmin read another user\'s memory',

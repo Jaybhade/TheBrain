@@ -1,4 +1,4 @@
-import type { AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole } from '@thebrain/types';
+import type { AdminAuditAction, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -187,5 +187,22 @@ export const api = {
   /** Revoke all of a user's sessions (#62), audited server-side. */
   revokeUserSessions(token: string, id: string) {
     return request<RevokeSessionsResponse>(`/admin/users/${id}/sessions`, { method: 'DELETE' }, token);
+  },
+  /**
+   * One cursor page of the unified audit trail (#255). Superadmin-only; an
+   * `admin` or plain user call 403s. Reverse-chron. Pass a `cursor` (the previous
+   * page's `nextCursor`) for the next page; the optional actor/action/target
+   * filters compose (AND) and are omitted when unset.
+   */
+  listAudit(
+    token: string,
+    opts: { limit?: number; cursor?: string; actor?: string; action?: AdminAuditAction; target?: string } = {},
+  ) {
+    const params = new URLSearchParams({ limit: String(opts.limit ?? 25) });
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    if (opts.actor) params.set('actor', opts.actor);
+    if (opts.action) params.set('action', opts.action);
+    if (opts.target) params.set('target', opts.target);
+    return request<AuditLogResponse>(`/admin/audit?${params.toString()}`, undefined, token);
   },
 };

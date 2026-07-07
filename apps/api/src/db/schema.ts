@@ -68,11 +68,18 @@ export const users = pgTable('users', {
 });
 
 /**
- * Admin audit log (#62). Every operator action that mutates another account —
- * a role change or a session revoke — writes one immutable row here: WHO did WHAT
- * to WHOM, WHEN, with structured detail. Append-only in the request path; there
- * is no update/delete surface. `target_user_id` is nullable + ON DELETE SET NULL
- * so the trail survives even if the target account is later removed.
+ * Unified audit log (#255, epic #90 — began as #62's `admin_audit_log`). The ONE
+ * append-only trail for EVERY privileged action: role changes (#62), session
+ * revokes (#62), cross-user memory reads (#253), operator notifications (#262),
+ * and future config/purge triggers. Each row records WHO did WHAT to WHOM, WHEN,
+ * with structured `detail`. Append-only in the request path — there is NO
+ * update/delete surface in any repository, and the purge job does not touch it
+ * inside the retention window.
+ *
+ * `target_user_id` is nullable + ON DELETE SET NULL so the trail survives even if
+ * the target account is later removed. `target_ref` is a nullable opaque handle
+ * to a non-user target (e.g. a memory id, a config key) for actions that don't
+ * target an account. `detail` is action-specific structured context.
  */
 export const adminAuditLog = pgTable(
   'admin_audit_log',
@@ -83,12 +90,19 @@ export const adminAuditLog = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     action: text('action').notNull(),
     targetUserId: uuid('target_user_id').references(() => users.id, { onDelete: 'set null' }),
-    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    targetRef: text('target_ref'),
+    // The DB column stays `metadata` (its original #62 name) so the consolidation
+    // is a pure add — no risky column rename on a live trail. The unified
+    // contract exposes it as `detail` (#255); Drizzle maps the property → column.
+    detail: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('admin_audit_actor_idx').on(table.actorUserId),
     index('admin_audit_target_idx').on(table.targetUserId),
+    index('admin_audit_action_idx').on(table.action),
+    // Reverse-chron paging for the viewer (#255): (created_at desc, id desc).
+    index('admin_audit_created_idx').on(table.createdAt, table.id),
   ],
 );
 export type AdminAuditLogRow = typeof adminAuditLog.$inferSelect;
