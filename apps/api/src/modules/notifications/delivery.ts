@@ -5,7 +5,7 @@ import { enqueueDigest, type DigestJob } from './digest-queue.js';
 import { notificationsRepository } from './notifications.repository.js';
 import { getPushSender } from './push/index.js';
 import { isQuietHours, nextWindowEnd } from './quiet-hours.js';
-import { defaultTokenBucket } from './token-bucket.js';
+import { consumeTokenWithLiveConfig } from './token-bucket.js';
 
 /**
  * The unified delivery pipeline (#114, ADR-0004). EVERY notification push flows
@@ -112,11 +112,13 @@ export interface DeliverDeps {
   scheduleHeldRelease?: (input: DeliverNotificationInput, releaseAt: Date) => void;
   /**
    * Consume a token from the user's bucket (#117). Returns true if a token was
-   * available (deliver), false if empty (divert to digest). Defaults to the
-   * process-wide {@link defaultTokenBucket}; tests inject a fake to drive the
-   * bucket with a fixed clock and inspect overflow.
+   * available (deliver), false if empty (divert to digest). Defaults to
+   * {@link consumeTokenWithLiveConfig}, which reads the operator-tuned bucket
+   * capacity/refill from the runtime config service (#254) so a change lands
+   * without a restart. May be sync or async; tests inject a synchronous fake to
+   * drive the bucket with a fixed clock and inspect overflow.
    */
-  tryConsumeToken?: (userId: string, now: Date) => boolean;
+  tryConsumeToken?: (userId: string, now: Date) => boolean | Promise<boolean>;
   /**
    * Record an overflowed push in the durable digest sink (#117). Defaults to the
    * pg-boss `digest` queue (see `digest-queue.ts`); tests inject a fake to
@@ -161,8 +163,11 @@ export async function deliverNotification(
   const tzForUser = deps.tzForUser ?? ((id: string) => notificationsRepository.tzForUser(id));
   const statusForUser =
     deps.statusForUser ?? ((id: string) => notificationsRepository.statusForUser(id));
-  const tryConsumeToken =
-    deps.tryConsumeToken ?? ((id: string, at: Date) => defaultTokenBucket.tryConsume(id, at));
+  // Default honours the LIVE runtime-config bucket (#254): capacity + refill are
+  // read from the config service (short-TTL cached) so an operator change takes
+  // effect without a restart. Tests inject a synchronous fake; the result is
+  // awaited either way so a sync fake still works.
+  const tryConsumeToken = deps.tryConsumeToken ?? consumeTokenWithLiveConfig;
   const enqueueDigestJob = deps.enqueueDigest ?? enqueueDigest;
   const armFlush = deps.armDigestFlush ?? armDigestFlush;
 
@@ -193,8 +198,13 @@ export async function deliverNotification(
     // so the delivery key stays free for the release re-fire (no double-send),
     // and a held item does NOT spend a token — it's re-evaluated at release.
     const tz = await tzForUser(input.userId);
-    if (isQuietHours(now, tz)) {
-      const releaseAt = nextWindowEnd(now, tz);
+    // The default quiet window is operator-tunable at runtime (#254): the DB
+    // override wins over ADR-0004's 22→8, cached with a short TTL so a change
+    // lands without a restart.
+    const { configService } = await import('../../platform/config/config.service.js');
+    const quiet = await configService.get('notifications.quietHours.default', now);
+    if (isQuietHours(now, tz, quiet)) {
+      const releaseAt = nextWindowEnd(now, tz, quiet.endHour);
       const schedule = deps.scheduleHeldRelease ?? defaultScheduleHeldRelease;
       if (schedule) {
         schedule(input, releaseAt);
@@ -224,7 +234,7 @@ export async function deliverNotification(
     // idempotent) but DON'T push; enqueue it to the durable digest sink for #118
     // to drain + coalesce. A duplicate key here is a no-op (a re-fire already
     // diverted this item), so it doesn't double-enqueue.
-    if (!tryConsumeToken(input.userId, now)) {
+    if (!(await tryConsumeToken(input.userId, now))) {
       const claimed = await notificationsRepository.claim({
         userId: input.userId,
         deliveryKey: input.deliveryKey,

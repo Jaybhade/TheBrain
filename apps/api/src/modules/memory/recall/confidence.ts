@@ -74,10 +74,18 @@ export function computeConfidence(signals: ConfidenceSignals): number {
   return clamp01(coverage * lift);
 }
 
-/** Gate a confidence value into its §05.6 band. */
-export function bandFor(confidence: number): ConfidenceBand {
-  if (confidence >= CONFIDENCE_ANSWER) return 'answer';
-  if (confidence >= CONFIDENCE_MISS) return 'hedge_clarify';
+/**
+ * Gate a confidence value into its §05.6 band. `bands` lets a caller apply the
+ * operator-tuned runtime-config floors (#254) instead of the code defaults; both
+ * default to CONFIDENCE_ANSWER / CONFIDENCE_MISS so every existing call (and the
+ * pure eval harness) is unchanged.
+ */
+export function bandFor(
+  confidence: number,
+  bands: { answer: number; miss: number } = { answer: CONFIDENCE_ANSWER, miss: CONFIDENCE_MISS },
+): ConfidenceBand {
+  if (confidence >= bands.answer) return 'answer';
+  if (confidence >= bands.miss) return 'hedge_clarify';
   return 'miss';
 }
 

@@ -1,5 +1,11 @@
 import type { Request, Response } from 'express';
-import type { AdminMemoryListQuery, AdminUserListQuery, AuditLogQuery, ChangeUserRoleRequest } from '@thebrain/types';
+import type {
+  AdminMemoryListQuery,
+  AdminUserListQuery,
+  AuditLogQuery,
+  ChangeUserRoleRequest,
+  ConfigPatchRequest,
+} from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { adminService } from './admin.service.js';
@@ -89,5 +95,25 @@ export const adminController = {
   async reactivateUser(req: Request, res: Response) {
     const { id } = req.params as unknown as { id: string };
     return ok(res, await adminService.reactivateUser(actorId(req), id));
+  },
+
+  /**
+   * GET /admin/config — SUPERADMIN runtime-config list (#254). Behind
+   * requireRole('superadmin'). Returns every allowlisted knob with its current
+   * value, code default, override state, and last-changed provenance.
+   */
+  async listConfig(_req: Request, res: Response) {
+    return ok(res, { entries: await adminService.listConfig() });
+  },
+
+  /**
+   * PATCH /admin/config — SUPERADMIN runtime-config change (#254), audited. The
+   * `{ key, value }` shape is already validated; the service applies the per-key
+   * zod schema to `value` (400 on a bad value) and writes a `config_change`
+   * audit row with the before/after.
+   */
+  async patchConfig(req: Request, res: Response) {
+    const { key, value } = req.body as ConfigPatchRequest;
+    return ok(res, await adminService.setConfig(actorId(req), key, value));
   },
 };

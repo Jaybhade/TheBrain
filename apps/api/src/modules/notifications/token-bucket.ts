@@ -70,22 +70,30 @@ export class TokenBucket {
    *
    * INTERRUPT never reaches here — it's exempt and bypasses the bucket in the
    * delivery gate, so no token is ever spent for an INTERRUPT.
+   *
+   * `override` lets a caller apply the LIVE runtime-config capacity/refill (#254)
+   * on the singleton instance per call, without reconstructing it: the cap is
+   * clamped down immediately (a lowered cap takes effect at once) and the refill
+   * interval is honoured for the accrual since the last touch. When omitted, the
+   * instance's constructor values apply (unchanged for existing callers/tests).
    */
-  tryConsume(userId: string, now: Date): boolean {
+  tryConsume(userId: string, now: Date, override?: TokenBucketOptions): boolean {
+    const capacity = override?.capacity ?? this.capacity;
+    const refillIntervalMs = override?.refillIntervalMs ?? this.refillIntervalMs;
     const nowMs = now.getTime();
     const state = this.buckets.get(userId);
 
     if (!state) {
       // First touch: a fresh user starts with a FULL bucket, then spends one.
-      this.buckets.set(userId, { tokens: this.capacity - 1, lastRefillMs: nowMs });
+      this.buckets.set(userId, { tokens: capacity - 1, lastRefillMs: nowMs });
       return true;
     }
 
     // Continuous refill: add the fractional tokens accrued since the last touch,
     // capped at capacity. Clamp elapsed at 0 so a non-monotonic clock can't
-    // subtract tokens.
+    // subtract tokens. A lowered live cap clamps existing tokens down here too.
     const elapsedMs = Math.max(0, nowMs - state.lastRefillMs);
-    state.tokens = Math.min(this.capacity, state.tokens + elapsedMs / this.refillIntervalMs);
+    state.tokens = Math.min(capacity, state.tokens + elapsedMs / refillIntervalMs);
     state.lastRefillMs = nowMs;
 
     if (state.tokens >= 1) {
@@ -98,12 +106,15 @@ export class TokenBucket {
   /**
    * Read a user's current token count (refilled to `now`) WITHOUT consuming —
    * a test/introspection seam. Never mutates whether a token would be spent.
+   * `override` applies the live runtime-config cap/refill as in {@link tryConsume}.
    */
-  peek(userId: string, now: Date): number {
+  peek(userId: string, now: Date, override?: TokenBucketOptions): number {
+    const capacity = override?.capacity ?? this.capacity;
+    const refillIntervalMs = override?.refillIntervalMs ?? this.refillIntervalMs;
     const state = this.buckets.get(userId);
-    if (!state) return this.capacity; // untouched user is full
+    if (!state) return capacity; // untouched user is full
     const elapsedMs = Math.max(0, now.getTime() - state.lastRefillMs);
-    return Math.min(this.capacity, state.tokens + elapsedMs / this.refillIntervalMs);
+    return Math.min(capacity, state.tokens + elapsedMs / refillIntervalMs);
   }
 
   /** Drop all in-memory buckets (test seam: simulate a fresh process). */
@@ -117,3 +128,20 @@ export class TokenBucket {
  * so the per-user counters are shared across every delivery in this instance.
  */
 export const defaultTokenBucket = new TokenBucket();
+
+/**
+ * Consume one token for `userId` at `now`, applying the LIVE runtime-config
+ * bucket (#254): the operator-tuned `capacity` + `refillPerHour` from the config
+ * service override the ADR-0004 defaults, honoured on THIS call without a
+ * restart. This is the default the delivery pipeline uses so a lowered cap takes
+ * effect within the config cache TTL. `now` is injected (M10). The config read is
+ * cached in-process (short TTL), so this stays cheap on the hot path.
+ */
+export async function consumeTokenWithLiveConfig(userId: string, now: Date): Promise<boolean> {
+  const { configService } = await import('../../platform/config/config.service.js');
+  const bucket = await configService.get('notifications.tokenBucket', now);
+  return defaultTokenBucket.tryConsume(userId, now, {
+    capacity: bucket.capacity,
+    refillIntervalMs: 3_600_000 / bucket.refillPerHour,
+  });
+}

@@ -127,7 +127,7 @@ export type ChangeUserRoleRequest = z.infer<typeof changeUserRoleRequestSchema>;
 export const revokeSessionsResponseSchema = z.object({ revokedCount: z.number().int().nonnegative() });
 export type RevokeSessionsResponse = z.infer<typeof revokeSessionsResponseSchema>;
 
-/** The audited admin actions (#62, #262, #253, #267) — every one writes an admin_audit_log row. */
+/** The audited admin actions (#62, #262, #253, #267, #254) — every one writes an admin_audit_log row. */
 export const ADMIN_AUDIT_ACTIONS = [
   'role_change',
   'session_revoke',
@@ -141,6 +141,9 @@ export const ADMIN_AUDIT_ACTIONS = [
   // side effects, sessions revoked) and reactivate it. Data is untouched (§2.3).
   'user_suspend',
   'user_reactivate',
+  // #254 — a superadmin changed a runtime config knob. `detail` carries the
+  // key and the before/after values; `targetRef` is the config key.
+  'config_change',
 ] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;

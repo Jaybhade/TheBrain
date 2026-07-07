@@ -5,6 +5,7 @@ import {
   adminUserListQuerySchema,
   auditLogQuerySchema,
   changeUserRoleRequestSchema,
+  configPatchRequestSchema,
   uuid,
 } from '@thebrain/types';
 import { requireAuth, requireRole } from '../auth/index.js';
@@ -81,4 +82,24 @@ adminRouter.post(
   requireRole('superadmin'),
   validate({ params: z.object({ id: uuid }) }),
   asyncHandler(adminController.reactivateUser),
+);
+
+// DB-backed runtime config (#254, epic #90). Operator-tunable system knobs — a
+// small allowlist (recall confidence bands, notification token bucket, default
+// quiet-hours). SUPERADMIN-ONLY (the router-level guard admits `admin`; these add
+// their own `requireRole('superadmin')`). GET lists every knob with its current
+// value/default/last-changed-by; PATCH validates the value against the per-key
+// zod schema and audits the before/after via the unified trail (#255). The body
+// validate() checks `{ key, value }` shape; the service applies the per-key
+// schema to `value` and 400s on a bad value.
+adminRouter.get(
+  '/config',
+  requireRole('superadmin'),
+  asyncHandler(adminController.listConfig),
+);
+adminRouter.patch(
+  '/config',
+  requireRole('superadmin'),
+  validate({ body: configPatchRequestSchema }),
+  asyncHandler(adminController.patchConfig),
 );

@@ -593,9 +593,28 @@ export const conversationTurns = pgTable(
   (table) => [index('conversation_turns_conversation_idx').on(table.conversationId, table.createdAt)],
 );
 
+/**
+ * DB-backed runtime config (#254, epic #90). ONE row per allowlisted knob key
+ * (`recall.confidenceBands`, `notifications.tokenBucket`, …). A row's presence is
+ * the OVERRIDE: the config service returns the row's `value` when present and the
+ * code default otherwise, so a key with no row behaves exactly like the hardcoded
+ * constant. SINGLE-ROW-PER-KEY (no history table) — the unified audit log (#255)
+ * carries the before/after trail, so this table only ever holds the CURRENT
+ * value. `updated_by` is the actor of the last change (nullable so a seed/default
+ * insert without an actor is representable). This is the admin plane (superadmin
+ * route-gated), so — like `admin_audit_log` — it is NOT per-user scoped.
+ */
+export const systemConfig = pgTable('system_config', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').$type<unknown>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
 export type UserRow = typeof users.$inferSelect;
 export type ConversationRow = typeof conversations.$inferSelect;
 export type ConversationTurnRow = typeof conversationTurns.$inferSelect;
+export type SystemConfigRow = typeof systemConfig.$inferSelect;
 export type RecallCoactivationRow = typeof recallCoactivation.$inferSelect;
 export type MemoryRow = typeof memories.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
