@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
-import type { Entity, Memory, MemoryType } from '@thebrain/types';
+import type { Entity, Memory, MemoryType, MemoryTypeAttrs } from '@thebrain/types';
+import { memoryTypeAttrsFor } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
@@ -269,6 +270,102 @@ async function classifyType(
   await memoryRepository.setTypeWithProvenance(memoryId, classified);
   logger.info({ memoryId, from: currentType, to: classified }, 'encode: memory type classified (#96)');
   return classified;
+}
+
+/**
+ * Extract the per-type `typeAttrs` payload for encode (#100, §11.7) — UNLESS the
+ * privacy fence (#112, ADR-0003) blocks it. Per-type attribute extraction is an
+ * off-box LLM call (the `fast` class, via the model router), so a private
+ * memory's text must never reach a third-party model: with a third-party
+ * provider we DON'T extract attrs and return `{}` (the row keeps its current
+ * payload — the same conservative default the column held before this stage). A
+ * local LLM (the deterministic fake) may extract in-process. The returned
+ * payload always validates against `memoryTypeAttrsFor(type)` (the provider
+ * guarantees it; the caller re-validates before persist as belt-and-braces).
+ *
+ * `prospective` never reaches here: its `typeAttrs` are owned by the
+ * deterministic reminder-arm override (`maybeArmReminder`), so the caller skips
+ * this stage for a prospective type — the `type` argument excludes it.
+ *
+ * Exported so the regression test can prove a third-party LLM's
+ * `extractTypeAttrs` is NEVER called with a private memory's text (§2.2 / #112 AC).
+ */
+export async function extractTypeAttrsForEncode(
+  provider: LlmProvider,
+  type: Exclude<MemoryType, 'prospective'>,
+  memory: { isPrivate: boolean; text: string },
+): Promise<MemoryTypeAttrs> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.type-attrs-skipped' },
+      'private memory excluded from third-party type-attribute extraction (privacy fence #112)',
+    );
+    return {};
+  }
+  return provider.extractTypeAttrs(type, memory.text);
+}
+
+/**
+ * Whether a parsed `typeAttrs` payload carries any EXTRACTED information, vs. only
+ * the sub-schema's empty-array defaults (e.g. semantic `sourceMemoryIds: []`,
+ * episodic `participants: []`). A field counts as meaningful when it is a
+ * non-empty string, a finite number (valence/arousal include 0/negatives), a
+ * boolean, or a non-empty array. Used by {@link populateTypeAttrs} to avoid a
+ * version/provenance bump for a signal-less capture.
+ */
+function hasMeaningfulAttrs(attrs: MemoryTypeAttrs): boolean {
+  return Object.values(attrs).some((v) => {
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'string') return v.trim().length > 0;
+    return typeof v === 'number' || typeof v === 'boolean';
+  });
+}
+
+/**
+ * Per-type attribute stage (#100, §11.7): AFTER classification (#96), populate the
+ * `typeAttrs` payload that matches the classified `type` — episodic
+ * `participants`/`location`/`eventTime`, semantic `subject`/`predicate`,
+ * emotional `valence`/`arousal`, procedural `steps`. Extracted on the cheap
+ * (`fast`) model class through the router, privacy-fenced (#112) via
+ * {@link extractTypeAttrsForEncode}. The payload is re-validated against
+ * `memoryTypeAttrsFor(type)` before persist (belt-and-braces; `{}` is always
+ * valid — defaults fill over time), then persisted with a bumped `version` +
+ * `provenance.history` entry like the classify stage.
+ *
+ * `prospective` is SKIPPED entirely: its `typeAttrs` are owned by the
+ * deterministic reminder-arm override (`maybeArmReminder`, applied later), which
+ * writes `{ triggerSpec, fireState }`. Populating it here would race that
+ * authoritative payload — so the encoder leaves prospective attrs to the arm step.
+ *
+ * Idempotent on `memoryId`: the extractor is deterministic (fake) / grounded
+ * (real), so a re-encode of an unchanged capture re-derives the same payload; an
+ * EMPTY payload (`{}`) is not persisted, so a signal-less note causes no version churn.
+ */
+async function populateTypeAttrs(
+  memoryId: string,
+  type: MemoryType,
+  text: string,
+  isPrivate: boolean,
+): Promise<void> {
+  // Prospective attrs are the reminder-arm override's job — never the model's.
+  if (type === 'prospective') return;
+
+  const raw = await extractTypeAttrsForEncode(resolveIngest().provider, type, { isPrivate, text });
+
+  // Belt-and-braces: re-validate against the type's sub-schema before persist so
+  // a schema-violating payload can never be written (the invariant the issue asks
+  // for). A validation failure degrades to `{}` — always valid, never persisted.
+  const parsed = memoryTypeAttrsFor(type).safeParse(raw);
+  const typeAttrs: MemoryTypeAttrs = parsed.success ? (parsed.data as MemoryTypeAttrs) : {};
+
+  // Skip the write when NOTHING meaningful was extracted — the sub-schemas fill
+  // empty-array defaults (e.g. semantic `sourceMemoryIds: []`) on parse, so an
+  // "empty" payload is one whose every field is absent or an empty array. Writing
+  // a defaults-only payload would churn `version`/provenance for no information.
+  if (!hasMeaningfulAttrs(typeAttrs)) return;
+
+  await memoryRepository.setTypeAttrsWithProvenance(memoryId, typeAttrs);
+  logger.info({ memoryId, type }, 'encode: per-type typeAttrs populated (#100)');
 }
 
 /**
@@ -554,6 +651,12 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // the #96 classified type so heat buckets under the right per-type half-life.
   await scoreSalienceConfidence(memoryId, classifiedType, memory.text, memory.createdAt, extraction);
 
+  // #100: populate the per-type `typeAttrs` payload that matches the #96
+  // classified type (episodic/semantic/emotional/procedural). Runs AFTER
+  // classification (it needs the settled type) and BEFORE reminder arming — a
+  // `prospective` type is SKIPPED here because the arm step below owns its attrs.
+  await populateTypeAttrs(memoryId, classifiedType, memory.text, memory.isPrivate);
+
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
   // This is the HIGH-PRECISION deterministic override (#96): it wins over the
@@ -631,6 +734,11 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
     // Uses the #96 classified type for the right per-type half-life.
     await scoreSalienceConfidence(memoryId, classifiedType, transcript, memory.createdAt, extraction);
+
+    // #100: populate the per-type `typeAttrs` payload off the fresh transcript
+    // (same stage/contract as the text path; prospective is skipped — the arm
+    // step below owns its attrs).
+    await populateTypeAttrs(memoryId, classifiedType, transcript, memory.isPrivate);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),

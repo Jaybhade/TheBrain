@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { Entity } from '@thebrain/types';
+import type { Entity, MemoryType, MemoryTypeAttrs } from '@thebrain/types';
 import type { EmbeddingProvider } from './embedding/provider.js';
 import type { LlmProvider, TypeClassification } from './llm/provider.js';
-import { classifyForEncode, embedForEncode, extractForEncode, summarizeForEncode } from './encode-queue.js';
+import {
+  classifyForEncode,
+  embedForEncode,
+  extractForEncode,
+  extractTypeAttrsForEncode,
+  summarizeForEncode,
+} from './encode-queue.js';
 
 /**
  * Privacy fence for third-party encode work (#112, §11/§12, ADR-0003).
@@ -31,12 +37,16 @@ function spyEmbedder(isThirdParty: boolean): EmbeddingProvider & { calls: string
 }
 
 /** An LLM provider that records every text it is asked to summarize / extract / classify. */
-function spyLlm(
-  isThirdParty: boolean,
-): LlmProvider & { summarizeCalls: string[]; extractCalls: string[]; classifyCalls: string[] } {
+function spyLlm(isThirdParty: boolean): LlmProvider & {
+  summarizeCalls: string[];
+  extractCalls: string[];
+  classifyCalls: string[];
+  typeAttrsCalls: string[];
+} {
   const summarizeCalls: string[] = [];
   const extractCalls: string[] = [];
   const classifyCalls: string[] = [];
+  const typeAttrsCalls: string[] = [];
   return {
     isThirdParty,
     async answer(): Promise<{ answer: string; usedIds: string[] }> {
@@ -63,9 +73,17 @@ function spyLlm(
         confidence: { episodic: 0, semantic: 1, prospective: 0, emotional: 0, procedural: 0 },
       };
     },
+    async extractTypeAttrs(
+      _type: Exclude<MemoryType, 'prospective'>,
+      text: string,
+    ): Promise<MemoryTypeAttrs> {
+      typeAttrsCalls.push(text);
+      return { subject: text };
+    },
     summarizeCalls,
     extractCalls,
     classifyCalls,
+    typeAttrsCalls,
   };
 }
 
@@ -178,5 +196,42 @@ describe('classifyForEncode — type-classifier privacy fence (#96 × #112)', ()
 
     expect(provider.classifyCalls).toEqual(['private but local']);
     expect(type).toBe('semantic');
+  });
+});
+
+describe('extractTypeAttrsForEncode — per-type attribute privacy fence (#100 × #112)', () => {
+  it('NEVER sends a private memory to a third-party attribute extractor (yields {})', async () => {
+    const provider = spyLlm(true); // e.g. Claude / OpenAI
+    const attrs = await extractTypeAttrsForEncode(provider, 'semantic', {
+      isPrivate: true,
+      text: 'my secret belief',
+    });
+
+    // The third-party LLM saw nothing; the row keeps an empty payload (defaults
+    // fill over time) but stays recallable in-box via the keyword/FTS doorway.
+    expect(provider.typeAttrsCalls).toEqual([]);
+    expect(attrs).toEqual({});
+  });
+
+  it('extracts attrs from a PUBLIC memory with a third-party extractor as normal', async () => {
+    const provider = spyLlm(true);
+    const attrs = await extractTypeAttrsForEncode(provider, 'semantic', {
+      isPrivate: false,
+      text: 'shareable fact',
+    });
+
+    expect(provider.typeAttrsCalls).toEqual(['shareable fact']);
+    expect(attrs).toEqual({ subject: 'shareable fact' });
+  });
+
+  it('a LOCAL extractor (the fake) may extract attrs from a private memory — it never leaves the box', async () => {
+    const provider = spyLlm(false); // in-process fake
+    const attrs = await extractTypeAttrsForEncode(provider, 'semantic', {
+      isPrivate: true,
+      text: 'private but local',
+    });
+
+    expect(provider.typeAttrsCalls).toEqual(['private but local']);
+    expect(attrs).toEqual({ subject: 'private but local' });
   });
 });

@@ -1,14 +1,16 @@
-import type { ConversationTurn, Entity } from '@thebrain/types';
+import type { ConversationTurn, Entity, MemoryType, MemoryTypeAttrs } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
   CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
+  TYPE_ATTRS_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseClassifyResponse,
   parseExtractResponse,
   parseStanceResponse,
+  parseTypeAttrsResponse,
   reconstructSystemPrompt,
   type BeliefStance,
   type LlmProvider,
@@ -342,5 +344,50 @@ export class OpenAiLlmProvider implements LlmProvider {
     };
     const out = (json.choices?.[0]?.message?.content ?? '').trim();
     return parseExtractResponse(out);
+  }
+
+  /**
+   * Encoder per-type attribute extraction (#100, §11.7) via the chat model with
+   * `response_format: json_object`. AFTER the type is decided (#96), fills the
+   * matching `typeAttrs` sub-schema with the per-type system prompt;
+   * {@link parseTypeAttrsResponse} defensively parses AND schema-validates the
+   * reply, so a malformed/out-of-range answer degrades to `{}` rather than
+   * throwing. Returns `{}` on empty input (no network call). `prospective` is not
+   * a valid argument (its attrs are the reminder-arm override's), so the type
+   * excludes it.
+   */
+  async extractTypeAttrs(
+    type: Exclude<MemoryType, 'prospective'>,
+    text: string,
+  ): Promise<MemoryTypeAttrs> {
+    const trimmed = text.trim();
+    if (!trimmed) return {};
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: TYPE_ATTRS_SYSTEM_PROMPT[type] },
+          { role: 'user', content: trimmed },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI extractTypeAttrs failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const out = (json.choices?.[0]?.message?.content ?? '').trim();
+    return parseTypeAttrsResponse(type, out);
   }
 }

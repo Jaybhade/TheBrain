@@ -15,8 +15,10 @@ export type {
 export {
   parseExtractResponse,
   parseClassifyResponse,
+  parseTypeAttrsResponse,
   EXTRACT_SYSTEM_PROMPT,
   CLASSIFY_SYSTEM_PROMPT,
+  TYPE_ATTRS_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   reconstructSystemPrompt,

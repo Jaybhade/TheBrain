@@ -330,6 +330,42 @@ class MemoryRepository {
   }
 
   /**
+   * Persist the encoder's per-type `typeAttrs` payload (#100, §11.7) and record
+   * it on the version trail. Bumps `version` to `version + 1` and appends a
+   * `provenance.history` entry `{ v, summary: 'typeAttrs', cause: 'type-attrs', at }`.
+   * The payload is expected to already validate against `memoryTypeAttrsFor(type)`
+   * (the caller re-validates before calling) — this method just persists + records
+   * it. Idempotent-friendly: the caller only invokes it when it has a NON-EMPTY
+   * payload to write, so a note that yields `{}` causes no version churn. Owner-
+   * scoping is NOT needed here — the encoder already fetched the row via
+   * `findById(userId, id)` (#110) and passes the trusted id; mirrors
+   * {@link setTypeWithProvenance} / {@link setSummaryWithProvenance}, both id-only.
+   */
+  async setTypeAttrsWithProvenance(id: string, typeAttrs: MemoryTypeAttrs): Promise<void> {
+    const [row] = await db
+      .select({ version: memories.version, provenance: memories.provenance })
+      .from(memories)
+      .where(eq(memories.id, id))
+      .limit(1);
+    if (!row) return; // gone before encode finished — nothing to record.
+
+    const provenance = row.provenance as Provenance;
+    const newVersion = row.version + 1;
+    const nextProvenance: Provenance = {
+      ...provenance,
+      history: [
+        ...(provenance.history ?? []),
+        { v: newVersion, summary: 'typeAttrs', cause: 'type-attrs', at: new Date().toISOString() },
+      ],
+    };
+
+    await db
+      .update(memories)
+      .set({ typeAttrs, version: newVersion, provenance: nextProvenance, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /**
    * Persist the encoder's extracted `entities[]` + `tags[]` (#98). Entities are
    * structured graph-node candidates `{ key, text, role, resolved }` for the
    * associative-graph doorway (#79); tags are lowercased salient keywords. A
