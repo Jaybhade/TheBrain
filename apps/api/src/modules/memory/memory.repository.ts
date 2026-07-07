@@ -11,7 +11,7 @@ import type {
   Tier,
 } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { entities, importBatches, memories, memoryEntities, type MemoryRow } from '../../db/schema.js';
+import { entities, importBatches, memories, memoryEntities, recallCoactivation, type MemoryRow } from '../../db/schema.js';
 
 /**
  * Postgres-backed memory store (Drizzle + pgvector). Scoped by user on every
@@ -774,6 +774,25 @@ class MemoryRepository {
       )
       .returning();
     return row ? toMemory(row) : null;
+  }
+
+  /**
+   * Record a recall co-activation (§08.8, #259): one owner-scoped row logging the
+   * memory ids that grounded an answered ask. Write-only training signal for J4
+   * (#260) — nothing reads it yet. Owner-scoped via `userId` (invariant §2.1). No
+   * FK on `memoryIds` (the ids reference tombstonable memories; dangling is fine).
+   * `askedAt` is injected so time-dependent logic stays testable (invariant §2.6).
+   */
+  async recordCoactivation(
+    userId: string,
+    { traceId, memoryIds, askedAt }: { traceId?: string; memoryIds: string[]; askedAt: Date },
+  ): Promise<void> {
+    await db.insert(recallCoactivation).values({
+      userId,
+      traceId: traceId ?? null,
+      memoryIds,
+      askedAt,
+    });
   }
 
   /**

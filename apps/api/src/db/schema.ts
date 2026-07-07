@@ -468,7 +468,35 @@ export const refreshTokens = pgTable('refresh_tokens', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Recall co-activation log (§08.8, #259). One row per ANSWERED ask, recording the
+ * memory ids that actually GROUNDED the answer (the post-citation-verifier ids, not
+ * the raw shortlist — strengthening the shortlist would strengthen noise). This is
+ * the write-only training signal for J4 (Hebbian link strengthening, #260): "these
+ * memories surfaced together". Deliberately no FK on `memory_ids` — the ids
+ * reference tombstonable memories, so we tolerate dangling ids rather than cascade.
+ * Rows are TTL'd by the audited purge job after the retention window (keyed on
+ * `asked_at`); nothing reads this table yet.
+ */
+export const recallCoactivation = pgTable(
+  'recall_coactivation',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Optional recall trace id (no request-scoped tracing plumbing yet; nullable
+    // so the column is ready when that lands).
+    traceId: text('trace_id'),
+    // The cited/used memory ids that grounded the answer. No FK: see table doc.
+    memoryIds: uuid('memory_ids').array().notNull(),
+    askedAt: timestamp('asked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('recall_coactivation_user_idx').on(table.userId)],
+);
+
 export type UserRow = typeof users.$inferSelect;
+export type RecallCoactivationRow = typeof recallCoactivation.$inferSelect;
 export type MemoryRow = typeof memories.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;
