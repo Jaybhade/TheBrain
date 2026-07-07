@@ -33,6 +33,10 @@ export class ApiError extends Error {
     return new ApiError(409, 'CONFLICT', message);
   }
 
+  static tooManyRequests(message = 'Too many requests', details?: unknown) {
+    return new ApiError(429, 'TOO_MANY_REQUESTS', message, details);
+  }
+
   static internal(message = 'Internal server error') {
     return new ApiError(500, 'INTERNAL', message);
   }

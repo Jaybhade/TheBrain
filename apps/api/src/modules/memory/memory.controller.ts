@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { MemoryListQuery } from '@thebrain/types';
+import type { ImportRequest, MemoryListQuery } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
@@ -74,6 +74,22 @@ export const memoryController = {
     if (!deleted) throw ApiError.notFound('Memory not found');
     res.status(204).end();
     return;
+  },
+
+  /**
+   * POST /memory/import — bulk-ingest notes (#63). Partial success: returns the
+   * batch id, accepted/rejected counts, the accepted ids, and per-item errors.
+   * Rate-limited (3/min/user) by route middleware.
+   */
+  async importMemories(req: Request, res: Response) {
+    const items = req.body as ImportRequest;
+    return ok(res, await memoryService.importMemories(userId(req), items));
+  },
+
+  /** GET /memory/import/status/:batchId — encode progress for a batch (#63). */
+  async importStatus(req: Request, res: Response) {
+    const { batchId } = req.params as unknown as { batchId: string };
+    return ok(res, await memoryService.getImportStatus(userId(req), batchId));
   },
 
   /**

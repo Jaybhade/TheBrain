@@ -4,6 +4,10 @@ import type {
   AskResponse,
   CaptureRequest,
   CaptureResponse,
+  ImportItemError,
+  ImportRequest,
+  ImportResponse,
+  ImportStatusResponse,
   Memory,
   MemoryType,
   MemoryTypeAttrs,
@@ -11,10 +15,12 @@ import type {
   Tier,
 } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
+import { ApiError } from '../../shared/http/api-error.js';
 import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
-import { embedForEncode } from './encode-queue.js';
+import { embedForEncode, enqueueEncode } from './encode-queue.js';
+import { contentIdempotencyKey, isValidImportItem } from './import.js';
 import { router } from '../../platform/model-router/index.js';
 import { logger } from '../../shared/logger.js';
 import { trimConversationHistory } from './conversation.js';
@@ -98,6 +104,51 @@ function defaultTypeAttrs(type: MemoryType): MemoryTypeAttrs {
     case 'procedural':
       return { steps: [] };
   }
+}
+
+/**
+ * Build the durable `source: 'import'` memory for one import item (#63). Mirrors
+ * capture's construction (encode fills the structured fields later) but honours
+ * the item's optional type/tags/createdAt. Visibility starts active; encode is
+ * pending until the async worker runs.
+ */
+function buildImportMemory(userId: string, item: ImportRequest[number], now: string): Memory {
+  const type: MemoryType = item.type ?? 'episodic';
+  const createdAt = item.createdAt ?? now;
+  const salience = 0.5;
+  const confidence = 0.7;
+  const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 0, salience });
+  return {
+    id: randomUUID(),
+    userId,
+    type,
+    status: 'active',
+    encodeState: 'pending',
+    source: 'import',
+    rawText: item.text,
+    text: item.text,
+    summary: null,
+    heat,
+    tier: tierForHeat(heat),
+    salience,
+    confidence,
+    accessCount: 0,
+    entities: [],
+    tags: item.tags ?? [],
+    links: [],
+    rawRef: null,
+    ttlAt: null,
+    deletedAt: null,
+    provenance: { origin: { source: 'import', at: createdAt }, history: [] },
+    typeAttrs: defaultTypeAttrs(type),
+    version: 1,
+    isPrivate: false,
+    createdAt,
+    updatedAt: now,
+    lastAccessedAt: null,
+    heatAt: null,
+    tierChangedAt: null,
+  };
 }
 
 /**
@@ -202,6 +253,70 @@ export const memoryService = {
       throw error;
     }
     return { memoryId: memory.id, accepted: true, enqueue: true };
+  },
+
+  /**
+   * IMPORT (#63) — bulk-ingest existing notes as `source: 'import'` memories.
+   * Partial success: empty-text items are rejected per-item (reported in
+   * `errors`) while valid ones import. Idempotent per item — the content-hash
+   * idempotency key means re-importing the same text+createdAt resolves to the
+   * existing row instead of duplicating (reusing capture's unique-index dedup).
+   * Each newly-created memory is queued for async encoding; a batch record tracks
+   * progress. The whole request is rate-limited upstream (route middleware).
+   */
+  async importMemories(userId: string, items: ImportRequest): Promise<ImportResponse> {
+    const errors: ImportItemError[] = [];
+    const valid: { item: ImportRequest[number]; index: number }[] = [];
+    items.forEach((item, index) => {
+      if (isValidImportItem(item)) valid.push({ item, index });
+      else errors.push({ index, error: 'text is empty' });
+    });
+
+    const batchId = await memoryRepository.createImportBatch(userId, valid.length, errors.length);
+    const now = new Date().toISOString();
+    const ids: string[] = [];
+
+    for (const { item } of valid) {
+      const idempotencyKey = contentIdempotencyKey(item.text, item.createdAt);
+      const existing = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
+      if (existing) {
+        // Idempotent hit — the same text+createdAt already imported. No duplicate.
+        ids.push(existing.id);
+        continue;
+      }
+      const memory = buildImportMemory(userId, item, now);
+      try {
+        await memoryRepository.insert(memory, idempotencyKey, batchId);
+        ids.push(memory.id);
+        enqueueEncode(memory.id, userId);
+      } catch (error) {
+        // Concurrent duplicate within/across requests: the unique index rejected
+        // the loser; resolve to the winner rather than surfacing the conflict.
+        if (isUniqueViolation(error)) {
+          const winner = await memoryRepository.findByIdempotencyKey(userId, idempotencyKey);
+          if (winner) {
+            ids.push(winner.id);
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
+
+    logger.info({ userId, batchId, accepted: valid.length, rejected: errors.length }, 'bulk import');
+    return { batchId, accepted: valid.length, rejected: errors.length, ids, errors };
+  },
+
+  /**
+   * IMPORT STATUS (#63) — encode progress for one batch, owner-scoped. 404 when
+   * the batch id isn't the caller's. Reports the batch's accepted/rejected totals
+   * plus a live count of its memories by encode state.
+   */
+  async getImportStatus(userId: string, batchId: string): Promise<ImportStatusResponse> {
+    const batch = await memoryRepository.getImportBatch(userId, batchId);
+    if (!batch) throw ApiError.notFound('Import batch not found');
+    const progress = await memoryRepository.importBatchProgress(userId, batchId);
+    return { batchId, accepted: batch.accepted, rejected: batch.rejected, ...progress };
   },
 
   /**

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isoDateTime, uuid } from './common.js';
-import { captureSourceSchema, memorySchema, memorySummarySchema } from './memory.js';
+import { captureSourceSchema, memorySchema, memorySummarySchema, memoryTypeSchema } from './memory.js';
 
 /**
  * The four product verbs — the entire UX contract (deep-dive § 01):
@@ -26,6 +26,57 @@ export const captureResponseSchema = z.object({
   accepted: z.literal(true),
 });
 export type CaptureResponse = z.infer<typeof captureResponseSchema>;
+
+/* ── IMPORT — bulk-ingest existing notes (#63) ───────────────────────────── */
+
+/** The largest number of items one import request may carry. */
+export const IMPORT_MAX_ITEMS = 500;
+
+/** One item in a bulk import. `text` must be non-empty; the rest are optional. */
+export const importItemSchema = z.object({
+  text: z.string(),
+  createdAt: isoDateTime.optional(),
+  tags: z.array(z.string()).optional(),
+  type: memoryTypeSchema.optional(),
+});
+export type ImportItem = z.infer<typeof importItemSchema>;
+
+/** The import request: a JSON array of items, capped at IMPORT_MAX_ITEMS. */
+export const importRequestSchema = z.array(importItemSchema).min(1).max(IMPORT_MAX_ITEMS);
+export type ImportRequest = z.infer<typeof importRequestSchema>;
+
+/** A per-item rejection (partial success is allowed — valid items still import). */
+export const importItemErrorSchema = z.object({
+  /** The item's index in the submitted array. */
+  index: z.number().int().nonnegative(),
+  error: z.string(),
+});
+export type ImportItemError = z.infer<typeof importItemErrorSchema>;
+
+/** The import response — partial success, with the batch id for status polling. */
+export const importResponseSchema = z.object({
+  /** Poll `GET /memory/import/status/:batchId` for encode progress. */
+  batchId: uuid,
+  accepted: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+  /** The ids of the accepted (newly-created or already-existing) memories. */
+  ids: z.array(uuid),
+  /** One entry per rejected item (e.g. empty text). */
+  errors: z.array(importItemErrorSchema),
+});
+export type ImportResponse = z.infer<typeof importResponseSchema>;
+
+/** Encode progress for one import batch. */
+export const importStatusResponseSchema = z.object({
+  batchId: uuid,
+  accepted: z.number().int().nonnegative(),
+  rejected: z.number().int().nonnegative(),
+  /** Counts of the batch's persisted memories by encode state. */
+  pending: z.number().int().nonnegative(),
+  encoding: z.number().int().nonnegative(),
+  encoded: z.number().int().nonnegative(),
+});
+export type ImportStatusResponse = z.infer<typeof importStatusResponseSchema>;
 
 /* ── REMEMBER — file it by heat (the encode pipeline result) ─────────────── */
 export const rememberResultSchema = z.object({
