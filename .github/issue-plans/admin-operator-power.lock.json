@@ -1,0 +1,32 @@
+{
+  "admin-send-notification": {
+    "number": 262,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/262",
+    "title": "feat(admin): operator-composed notifications \u2014 send to one user or broadcast (epic #90)"
+  },
+  "app-version-gate": {
+    "number": 263,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/263",
+    "title": "feat(mobile): app version gate \u2014 operator-set minimum version + force-update screen (epic #90)"
+  },
+  "feature-flags": {
+    "number": 264,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/264",
+    "title": "feat(platform): feature flags + A/B experiments \u2014 targeting, stable bucketing, exposure logging (epic #90)"
+  },
+  "persist-conversations": {
+    "number": 265,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/265",
+    "title": "feat(recall): persist ask conversations server-side \u2014 durable threads + turns (\u00a705.9 follow-on)"
+  },
+  "admin-view-conversations": {
+    "number": 266,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/266",
+    "title": "feat(admin): audited operator view of a user's ask conversations (epic #90)"
+  },
+  "admin-user-lifecycle": {
+    "number": 267,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/267",
+    "title": "feat(auth): user lifecycle controls \u2014 suspend / reactivate with full session revoke (epic #90)"
+  }
+}

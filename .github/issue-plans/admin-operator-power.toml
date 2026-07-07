@@ -1,0 +1,260 @@
+# TheBrain (MNEMO) — operator-power batch: the admin as a real control surface.
+#
+# Second tranche under epic #90 (operator superadmin control plane), extending
+# the 2026-07-07 phase1-gaps-phase2-seed batch (#252–#255). User ask (founder):
+# the admin should be able to SEND notifications, force app updates, run
+# feature flags / A/B tests, inspect a user's conversations, and manage user
+# accounts. "User-wise memory" is already #253 — not duplicated here.
+#
+# Code facts this plan is built on (verified 2026-07-07):
+#   - Conversations are CLIENT-side only: `conversationHistory` is sent per ask
+#     (packages/types/src/verbs.ts, #55) and trimmed in
+#     apps/api/src/modules/memory/conversation.ts — nothing is persisted, so an
+#     operator conversation view needs server persistence first.
+#   - Users have no status/suspend field (packages/types/src/auth.ts).
+#   - Push infra exists (notifications delivery pipeline + Expo sender) but has
+#     no operator-initiated send path.
+#
+# Sequencing DAG (within this plan):
+#   persist-conversations → admin-view-conversations
+#   (external: all admin-facing tickets sit behind #252 superadmin-role; the
+#    version gate consumes the #254 runtime-config service; audited actions
+#    write the #255 trail — cited per body, cross-batch so not in blocked_by.)
+#
+# Dry-run / create:
+#   python3.13 .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/admin-operator-power.toml --dry-run
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: mobile"
+color = "5319e7"
+description = "Expo mobile app."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / delivery."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Read path / ask."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin/operator surface."
+[[labels]]
+name = "module: auth"
+color = "fef2c0"
+description = "Identity, sessions, roles."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+
+[[milestones]]
+title = "Phase 2 · Make it a company"
+description = "Scale-out, vault, eval gates, operator console, non-founder users. (§13.2)"
+
+# ─────────────────────────────── Issues ────────────────────────────────────
+
+[[issues]]
+key = "admin-send-notification"
+title = "feat(admin): operator-composed notifications — send to one user or broadcast (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** the operator can compose and send a push notification from the admin UI — to a single user or broadcast to all — **through the existing policy-governed delivery pipeline**, never around it.
+
+**Why now:** epic #90 — the admin can observe notifications but cannot originate one. Operational reality needs this (service announcements, "your data was migrated", incident notices), and building it through the pipe keeps ADR-0004's guarantees intact.
+
+## How to do it
+1. **Service:** `apps/api/src/modules/admin/` gains an operator-send service that constructs a notification and hands it to the unified delivery pipeline (`apps/api/src/modules/notifications/delivery.ts`) with an idempotent delivery key (`operator:{uuid}` / `operator:{uuid}:{userId}` per recipient for broadcast). It goes through the SAME gates as everything else: quiet hours hold, token bucket, digest divert — an operator TIMELY message queues like any other. The operator may select class `TIMELY` (default) or `INTERRUPT`; INTERRUPT bypasses quiet hours by design (§07.1d) but is metered and logged like any INTERRUPT.
+2. **Broadcast:** enqueue one pg-boss job per recipient (reuse the existing queue instances — no new broker, invariant: pg-boss only) so a 10k-user broadcast doesn't block the request; the API returns a `batchId` and a progress endpoint mirrors the import-status pattern (`import.ts`).
+3. **Routes:** `POST /admin/notifications/send` (zod: `{ target: userId | 'all', title, body, class }`), `GET /admin/notifications/send/:batchId` — `requireRole('superadmin')`.
+4. **Audit:** every send writes the #255 audit trail (actor, target, class, content hash); broadcast writes one record with recipient count.
+5. **Admin UI:** a compose panel (user picker from #62's user list, or broadcast with an explicit confirmation step naming the recipient count), plus delivery-state feedback.
+6. Recipients see it in their notification list (`GET /notifications`) and, once #258 lands, the mobile inform feed.
+
+## Acceptance criteria
+- [ ] Single-user send lands via the delivery pipeline: quiet-hours hold and token-bucket divert both observed in integration tests (frozen `now`, fake push provider — invariant §2.5/§2.6).
+- [ ] Broadcast to N seeded users delivers N idempotent notifications; re-running the same batch id delivers zero duplicates (test).
+- [ ] Plain admin gets 403; superadmin succeeds (tests both ways).
+- [ ] Every send is audit-logged (test asserts the row).
+- [ ] UI confirmation required before broadcast (run-evidence per M11).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by: #252 (superadmin role). Writes the #255 audit trail. Cites ADR-0004 (policy pipe), §07.
+"""
+
+[[issues]]
+key = "app-version-gate"
+title = "feat(mobile): app version gate — operator-set minimum version + force-update screen (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: mobile", "module: platform", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** the operator can declare a minimum supported mobile app version; clients below it see a blocking "update required" screen (hard gate), clients below a softer "recommended" version see a dismissible nudge.
+
+**Why now:** epic #90. Phase 2 means non-founder users on old builds. Without a version gate there is no way to retire an API-breaking client, force through a security fix (e.g. a privacy-fence bug on-device, #207 territory), or sunset an endpoint.
+
+## How to do it
+1. **Config:** two knobs in the #254 runtime-config service (`app.minSupportedVersion`, `app.recommendedVersion`, semver strings, zod-validated) — editable from the config panel, audit-logged like every config change. If #254 hasn't landed when this starts, coordinate — do NOT build a second config store.
+2. **Endpoint:** `GET /meta/client-config` — **unauthenticated** (a blocked client may not be able to log in), rate-limited, returning `{ minSupportedVersion, recommendedVersion }`. Keep the payload minimal; this endpoint will later carry the #feature-flags client snapshot.
+3. **Mobile:** on boot in `apps/mobile/app/_layout.tsx`, compare the running version (`expo-application` / `Constants.expoConfig.version`) against the gate: below min → a full-screen blocking update screen (store link, no dismiss, monochrome per ui-spec Part 1A); below recommended → a one-time dismissible banner. **Fail open**: if the endpoint is unreachable, the app works normally — a config outage must never brick capture (capture is "the reason the app exists", ui-spec M2).
+4. Semver compare as a small pure helper (unit-tested; no dependency needed).
+5. Document the operator runbook line: bumping min version force-locks every older client on next launch — deliberately, with the audit record naming who did it.
+
+## Acceptance criteria
+- [ ] Version below min → blocking screen with store link; at/above min → normal boot (component tests + run-evidence per M11).
+- [ ] Endpoint unreachable → app boots normally (test the fail-open path).
+- [ ] Knobs editable via runtime config, changes audit-logged (integration test).
+- [ ] `/meta/client-config` requires no auth and leaks nothing user-specific (test).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Consumes #254 (runtime config); audit via #255. Sibling of the feature-flags ticket (shares the client-config endpoint).
+"""
+
+[[issues]]
+key = "feature-flags"
+title = "feat(platform): feature flags + A/B experiments — targeting, stable bucketing, exposure logging (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: L", "scope: backend", "module: platform", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** a DB-backed feature-flag service the operator manages from the admin UI: boolean/variant flags, targeting (user allowlist or percentage rollout with **stable per-user bucketing**), server- and client-side evaluation, and **exposure logging** so an A/B test can actually be read out.
+
+**Why now:** epic #90. Phase 2 ships risky surfaces (vault, inform feed, doorway changes) to non-founder users — flags are how they roll out gradually and how a recall-quality A/B (e.g. rerank weights) gets measured instead of vibed. Distinct from #254 runtime config: config is *one value for the system*, flags are *per-user variance by design*.
+
+## How to do it
+1. **Schema (one migration, numbered last — M6):** `feature_flags(key pk, description, enabled, variants jsonb, rollout_pct, allowlist uuid[], updated_at, updated_by)` and `flag_exposures(id, user_id, flag_key, variant, first_exposed_at, unique(user_id, flag_key))`.
+2. **Evaluation service** `apps/api/src/platform/flags/`: `evaluate(userId, flagKey, now)` — allowlist first, else stable bucket = hash(userId + flagKey) mod 100 < rollout_pct (deterministic: same user always gets the same variant; unit-test the distribution and stability). Pure function of (flag row, userId); **no LLM, no network**. Short-TTL in-process cache like #254's.
+3. **Exposure logging:** first evaluation per (user, flag) upserts a `flag_exposures` row (`ON CONFLICT DO NOTHING`) — off the latency path, same bookkeeping rule as the co-activation log (#259). Exposures are what make the A/B readable: variant populations are known, not inferred.
+4. **API seams:** server-side callers use the service directly. Clients get a snapshot of their evaluated flags at login and via `GET /meta/client-config` (shared with the version-gate ticket) — evaluated server-side so bucketing logic never ships to the client.
+5. **Admin UI:** flags page — list, create/edit (key, rollout %, allowlist, variants), kill switch (`enabled=false` wins over everything); every change audit-logged (#255). `requireRole('superadmin')`.
+6. **Readout:** a first consumer proves the loop — flag a small real choice (e.g. the #258 inform-feed rating copy, or a rerank weight set behind `evaluate`), and expose per-variant counts in `/admin/stats` joined against exposures.
+7. **Out of scope, stated:** no third-party flag SaaS (fake-by-default/no-network invariants), no automatic statistical significance — counts and rates only.
+
+## Acceptance criteria
+- [ ] Same user + flag always evaluates to the same variant across restarts (stability test); rollout 50 over 1k seeded users buckets ~500±tolerance (distribution test).
+- [ ] Allowlist overrides percentage; kill switch overrides everything (unit tests).
+- [ ] First exposure logs exactly one row per (user, flag) under concurrent asks (integration test).
+- [ ] Flag CRUD is superadmin-only and audit-logged (tests).
+- [ ] One real consumer wired + per-variant counts visible in `/admin/stats` (integration test + run-evidence).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by: #252 (superadmin role). Audit via #255; shares the client-config endpoint with the version-gate ticket. Complements #257 (eval CI gate measures offline; flags measure live).
+"""
+
+[[issues]]
+key = "persist-conversations"
+title = "feat(recall): persist ask conversations server-side — durable threads + turns (§05.9 follow-on)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** ask conversations survive the client session. Today `conversationHistory` is a client-supplied array per request (`packages/types/src/verbs.ts`, #55) trimmed by `apps/api/src/modules/memory/conversation.ts`, and history persistence is client-side per session (#54) — close the tab, the thread is gone. Persist threads and turns server-side, owned by the user.
+
+**Why now:** three consumers converge on this: (a) cross-device continuity — a thread started on mobile resumes in admin; (b) the operator conversation view (next ticket in this plan) is impossible without it; (c) future consolidation signal — what the user asks about is salience data §08 currently never sees. It also hardens multi-turn: the server replays canonical history instead of trusting a client-editable array.
+
+## How to do it
+1. **Schema (one migration):** `conversations(id, user_id, session_id, title, created_at, last_turn_at)` and `conversation_turns(id, conversation_id, role user|assistant, content, cited_memory_ids uuid[], confidence_band, created_at)`. The existing `sessionId` on the ask request (#206, §05.9 working-set cache) is the natural thread correlator — reuse it, don't invent a second id.
+2. **Write path:** at the end of a successful `ask()` (`memory.service.ts`), append the question + answer turns (with cited ids and confidence band) — off the answer's latency path, same rule as the co-activation log (#259). A new `sessionId` opens a conversation row; reuse appends.
+3. **Read path:** when a request carries a known `sessionId` with no/short client history, hydrate history from the store (server copy wins) before the `conversation.ts` trim. Client-supplied history remains accepted for anonymous/legacy clients.
+4. **Routes:** `GET /memory/conversations` (paginated, newest first) and `GET /memory/conversations/:id` — `requireAuth`, repository methods `userId`-first (M8).
+5. **Lifecycle:** conversations are user data — deletion follows invariant §2.3 (tombstone; audited purge hard-deletes after retention). Cited ids may point at tombstoned memories — tolerate dangling references like #259 does.
+6. **Privacy note:** turns quote answer text that may derive from private memories; the rows stay on-box (Postgres) so the third-party fence is not implicated — state this reasoning in the PR.
+
+## Acceptance criteria
+- [ ] Two asks sharing a `sessionId` produce one conversation with four turns, citations and confidence recorded (integration test).
+- [ ] A follow-up ask with an empty client history but a known `sessionId` still answers with context (server-side hydration test).
+- [ ] Answer latency unaffected — persistence is off the response path (review + ordering assertion).
+- [ ] List/detail endpoints are `userId`-scoped; another user's conversation id returns null-equivalent 404 (M8 test).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Cites §05.9 (session working set), #54/#55 (the client-side predecessors). Blocks the operator conversation view (next in this plan).
+"""
+
+[[issues]]
+key = "admin-view-conversations"
+title = "feat(admin): audited operator view of a user's ask conversations (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: S", "scope: backend", "module: admin", "type: feature"]
+blocked_by = ["persist-conversations"]
+body = """
+**Goal:** the operator can read a user's ask conversations — threads, turns, what was cited, at what confidence — from the admin UI, read-only and audit-logged. The recall-quality debugging view: when a user says "it gave me a wrong answer", this is where you look.
+
+**Why now:** epic #90's observability leg. #253 shows what a user *stored*; this shows what they *asked* and what the system *answered* — the other half of debugging recall.
+
+## How to do it
+1. **Admin repository:** extend `admin-memory.repository.ts` (from #253 — same file or sibling, same pattern) with read-only conversation methods taking an explicit `targetUserId`. The user-scoped conversation repository from the persist ticket stays untouched (M8: never weaken user-scoped methods).
+2. **Routes:** `GET /admin/users/:id/conversations` (+ `/:conversationId`) — `requireRole('superadmin')`, cursor-paginated.
+3. **Audit:** every access writes the #255 trail (actor, target user, conversation id) — conversations are more sensitive than memory rows; no unaudited path.
+4. **Privacy handling:** turns whose citations include `isPrivate` memories are labelled in the UI, following whatever redaction policy #253 lands for the memory browser — same policy, one decision, cited in the PR.
+5. **Admin UI:** drill-in from the #253 user view — thread list → transcript with per-turn confidence band and cited-memory links (linking into the #253 browser).
+
+## Acceptance criteria
+- [ ] Superadmin reads another user's conversations; plain admin gets 403 (tests both).
+- [ ] Every access emits an audit record (integration test).
+- [ ] Private-citation turns visibly labelled per the #253 policy (run-evidence per M11).
+- [ ] User-scoped conversation repository untouched by the diff.
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by: #252 (superadmin role) and the persist-conversations ticket in this plan; follows #253's repository/UI pattern; audit via #255.
+"""
+
+[[issues]]
+key = "admin-user-lifecycle"
+title = "feat(auth): user lifecycle controls — suspend / reactivate with full session revoke (epic #90)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: S", "scope: backend", "module: auth", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** the operator can suspend a user account (and reactivate it): all sessions and refresh tokens revoked immediately, logins rejected, capture/ask/API access blocked with a clear error — data fully retained.
+
+**Why now:** epic #90. Phase 2 onboards strangers; today there is no way to stop an abusive or compromised account short of raw SQL. #62 revokes sessions, but nothing prevents the next login. Suspension is also the incident-response primitive the §12.2 story assumes (compromised account → freeze first, investigate second).
+
+## How to do it
+1. **Schema:** `status` column on users (`active | suspended`, default active) + `suspended_at`, `suspended_by` — one migration, numbered last (M6). Extend the user shape in `packages/types/src/auth.ts` (shared-types change: run the full gate suite, all apps).
+2. **Enforcement at both gates:** login/refresh reject suspended users (`401` with a distinct machine-readable code, no detail leak beyond "account suspended"); `requireAuth` rejects existing access tokens of suspended users — suspension must bite before token expiry, so the middleware checks status (piggyback the existing session lookup; avoid an extra query per request if the session row can carry it).
+3. **Action semantics:** suspend = set status + revoke ALL sessions and refresh tokens (reuse #62's revocation) in one transaction. Reactivate = set active; the user logs in fresh. **No data change whatsoever** — memories, conversations, notifications all retained (deletion is a different verb with a different owner, invariant §2.3).
+4. **Side effects:** suspended users stop receiving notifications (delivery pipeline checks status before send — one guard in `delivery.ts`); their nightly consolidation is skipped (a status check where the scheduler enqueues due users) — both resume on reactivation.
+5. **Routes + UI:** `POST /admin/users/:id/suspend` / `POST /admin/users/:id/reactivate` — `requireRole('superadmin')`, self-suspension rejected (don't lock yourself out), both audit-logged (#255). Admin user list (#62) gains status badge + the two actions behind a confirm.
+
+## Acceptance criteria
+- [ ] Suspended user: login rejected, in-flight access token rejected on next request, refresh rejected (integration tests all three).
+- [ ] Suspension revokes every session/refresh token atomically (test with two live sessions).
+- [ ] No notification delivery and no consolidation night for suspended users; both resume after reactivation (integration tests, frozen `now`).
+- [ ] Self-suspension rejected; plain admin 403; both actions audit-logged (tests).
+- [ ] Zero data mutation on suspend/reactivate beyond status/session rows (assert memory counts unchanged).
+- [ ] `type-check` / `lint` / `build` / `test` green.
+
+Parent epic: #90. Blocked by: #252 (superadmin role). Audit via #255. Cites §12.2 (incident response).
+"""
