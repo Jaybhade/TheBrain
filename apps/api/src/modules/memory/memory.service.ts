@@ -291,7 +291,10 @@ export const memoryService = {
     const capturedAt = input.capturedAt ?? now;
     const salience = 0.6; // a real encoder infers this; fixed for the stub.
     const confidence = 0.7; // trustworthiness; the encoder refines this later.
-    const type: Memory['type'] = 'episodic'; // a real encoder classifies this.
+    // Provisional capture-time default; the async encoder's #96 classifier stage
+    // replaces this with the real 5-type classification (episodic/semantic/
+    // prospective/emotional/procedural) before the row lands `encoded`.
+    const type: Memory['type'] = 'episodic';
     const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
     const memory: Memory = {
@@ -443,7 +446,10 @@ export const memoryService = {
     const now = new Date().toISOString();
     const salience = 0.6;
     const confidence = 0.7;
-    const type: Memory['type'] = 'episodic'; // a real encoder classifies this.
+    // Provisional capture-time default; the async voice encoder's #96 classifier
+    // stage replaces this with the real 5-type classification once the transcript
+    // is in hand, before the row lands `encoded`.
+    const type: Memory['type'] = 'episodic';
     const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
     const memory: Memory = {

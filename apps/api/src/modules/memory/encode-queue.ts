@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { PgBoss, type Job } from 'pg-boss';
-import type { Entity, Memory } from '@thebrain/types';
+import type { Entity, Memory, MemoryType } from '@thebrain/types';
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
@@ -212,6 +212,63 @@ export async function extractForEncode(
     return { entities: [], tags: [] };
   }
   return provider.extract(memory.text);
+}
+
+/**
+ * Classify the memory type for encode (#96, §11.7) — UNLESS the privacy fence
+ * (#112, ADR-0003) blocks it. The classifier is an off-box LLM call (the `fast`
+ * class, via the model router), so a private memory's text must never reach a
+ * third-party model: with a third-party provider we DON'T classify and keep the
+ * capture's current type (episodic at capture time) — the same conservative
+ * default the field held before this stage. A local LLM (the deterministic fake)
+ * may classify a private memory in-process. Returns the chosen {@link MemoryType},
+ * or `null` when classification was fenced (private + third-party) so the caller
+ * leaves the row's type untouched.
+ *
+ * Exported so the regression test can prove a third-party LLM's `classifyType`
+ * is NEVER called with a private memory's text (§2.2 / #112 AC).
+ */
+export async function classifyForEncode(
+  provider: LlmProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<MemoryType | null> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.classify-skipped' },
+      'private memory excluded from third-party type classification (privacy fence #112)',
+    );
+    return null;
+  }
+  const { type } = await provider.classifyType(memory.text);
+  return type;
+}
+
+/**
+ * Type-classifier stage (#96, §11.7): classify the capture into one of the 5
+ * modeled types on the cheap (`fast`) model class — REPLACING the capture-time
+ * hardcoded `episodic`. `type` drives §06 half-life and §05 ranking, so this
+ * runs BEFORE scoring (heat is f(type)) and BEFORE reminder arming (the
+ * deterministic future-time rule in `maybeArmReminder` is the authoritative
+ * `prospective` override, applied AFTER — the model fills the rest). Privacy-
+ * fenced (#112) via {@link classifyForEncode}: a private memory's text is never
+ * sent to a third-party classifier (it keeps its current type). Idempotent on
+ * `memoryId`: we only stamp + bump the version trail when the classified type
+ * actually differs from the row's current type, so a re-encode that lands on the
+ * same type causes no version churn. Returns the type in effect after this stage
+ * (the classified type, or the unchanged current type when fenced/equal) so the
+ * downstream scoring stage derives heat from the right half-life without a re-read.
+ */
+async function classifyType(
+  memoryId: string,
+  currentType: MemoryType,
+  text: string,
+  isPrivate: boolean,
+): Promise<MemoryType> {
+  const classified = await classifyForEncode(resolveIngest().provider, { isPrivate, text });
+  if (classified === null || classified === currentType) return currentType;
+  await memoryRepository.setTypeWithProvenance(memoryId, classified);
+  logger.info({ memoryId, from: currentType, to: classified }, 'encode: memory type classified (#96)');
+  return classified;
 }
 
 /**
@@ -474,6 +531,13 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   }
   const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
 
+  // #96: classify the memory type on the FAST model class (privacy-fenced),
+  // replacing the capture-time hardcoded `episodic`. Runs BEFORE scoring (heat is
+  // f(type)) and BEFORE reminder arming (the deterministic future-time rule is
+  // the authoritative `prospective` override, applied below). Returns the type in
+  // effect so scoring uses the right half-life without re-reading the row.
+  const classifiedType = await classifyType(memoryId, memory.type, memory.text, memory.isPrivate);
+
   // #98: extract structured entities[]/tags[] off the cleaned text — graph
   // nodes for the associative-graph doorway (#79). Runs after summarize/embed
   // and before reminder arming.
@@ -486,11 +550,14 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   );
 
   // #99: derive real salience + confidence (+ suggested TTL) from the text and
-  // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs.
-  await scoreSalienceConfidence(memoryId, memory.type, memory.text, memory.createdAt, extraction);
+  // the #98 extraction signals, replacing the capture-time 0.6/0.7 stubs. Uses
+  // the #96 classified type so heat buckets under the right per-type half-life.
+  await scoreSalienceConfidence(memoryId, classifiedType, memory.text, memory.createdAt, extraction);
 
   // #9 "one dumb rule": if this reads like an intention with a future time,
   // classify it prospective, arm the trigger, and schedule a durable reminder.
+  // This is the HIGH-PRECISION deterministic override (#96): it wins over the
+  // model's guess whenever a concrete future time is parsed.
   await maybeArmReminder(memory);
 
   // encoding → encoded (done).
@@ -545,6 +612,11 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     }
     const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
 
+    // #96: classify the memory type off the FRESH transcript on the FAST model
+    // class (privacy-fenced), replacing the capture-time hardcoded `episodic`.
+    // Same slot/contract as the text path: before scoring + reminder arming.
+    const classifiedType = await classifyType(memoryId, memory.type, transcript, memory.isPrivate);
+
     // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
     // text path).
     const extraction = await extractEntitiesAndTags(
@@ -557,7 +629,8 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
 
     // #99: derive real salience + confidence (+ suggested TTL) off the fresh
     // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
-    await scoreSalienceConfidence(memoryId, memory.type, transcript, memory.createdAt, extraction);
+    // Uses the #96 classified type for the right per-type half-life.
+    await scoreSalienceConfidence(memoryId, classifiedType, transcript, memory.createdAt, extraction);
 
     // #9 "one dumb rule": arm a reminder if the transcript reads like an
     // intention with a future time. `memory.text` is stale here (placeholder),

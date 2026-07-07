@@ -65,4 +65,18 @@ describe('ingest fast-only guard (§12 cardinal sin, #108)', () => {
   it('is exposed on the router public surface', () => {
     expect(router.resolveIngest).toBe(resolveIngest);
   });
+
+  it('the #96 type-classifier stage runs on the fast class — never strong', () => {
+    // AC3 (#96): the encoder's classify stage uses `resolveIngest().provider`
+    // (see classifyForEncode / classifyType in encode-queue.ts). Prove that the
+    // provider the classifier calls is resolved from the FAST class even when a
+    // strong-capable key is present, so classification never reaches a strong
+    // model — the same §12 cardinal-sin guarantee as summarize/extract.
+    const resolved = resolveIngest(BOTH_KEYS);
+    expect(resolved.class).toBe('fast');
+    expect(resolved.class).not.toBe('strong');
+    expect(resolved.model).not.toBe(MODEL_CLASS_CONFIG.strong.model.model);
+    // The resolved provider is the real thing the classify stage will call.
+    expect(typeof resolved.provider.classifyType).toBe('function');
+  });
 });

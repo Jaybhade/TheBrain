@@ -1,10 +1,11 @@
-import type { ConversationTurn, Entity, EntityRole } from '@thebrain/types';
+import type { ConversationTurn, Entity, EntityRole, MemoryType } from '@thebrain/types';
 import type {
   BeliefStance,
   LlmProvider,
   ReconstructEvidence,
   ReconstructMode,
   ReconstructResult,
+  TypeClassification,
 } from './provider.js';
 
 /** Positive / negative sentiment markers for the deterministic fake stance rule. */
@@ -125,6 +126,135 @@ const TAG_STOPWORDS = new Set([
   'are',
   'be',
 ]);
+
+/* ── Deterministic type-classifier signals (#96) ─────────────────────────────
+ * NOT a real classifier — a small, STABLE rule set good enough to exercise the
+ * five-type branches hermetically (AC1) and stay reproducible across runs. Real
+ * classification quality is the Claude/OpenAI provider's job. The rules are
+ * checked in PRECEDENCE order (prospective → procedural → emotional → semantic →
+ * episodic default) so a note matching several signals gets the most specific. */
+
+/** First-person affect markers ⇒ `emotional` ("felt anxious", "I'm scared"). */
+const EMOTION_WORDS = new Set([
+  'felt',
+  'feel',
+  'feeling',
+  'anxious',
+  'anxiety',
+  'nervous',
+  'scared',
+  'afraid',
+  'angry',
+  'sad',
+  'happy',
+  'excited',
+  'proud',
+  'ashamed',
+  'guilty',
+  'lonely',
+  'overwhelmed',
+  'stressed',
+  'relieved',
+  'frustrated',
+]);
+
+/** Intention markers that, combined with a future-time word, ⇒ `prospective`. */
+const INTENT_WORDS = new Set([
+  'will',
+  'gonna',
+  'need',
+  'must',
+  'should',
+  'remember',
+  'remind',
+  'plan',
+  'schedule',
+  'todo',
+  "don't",
+  'dont',
+]);
+
+/** Future-time markers (weekday/relative) that push an intention to `prospective`. */
+const FUTURE_TIME_WORDS = new Set([
+  'tomorrow',
+  'tonight',
+  'later',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'next',
+  'soon',
+  'upcoming',
+]);
+
+/**
+ * Procedural markers ⇒ `procedural`: a how-to / runbook / step sequence. Kept
+ * tight so a normal event ("first I met her") does not read as a procedure.
+ */
+const PROCEDURAL_WORDS = new Set([
+  'runbook',
+  'how-to',
+  'howto',
+  'recipe',
+  'steps',
+  'procedure',
+  'process',
+  'instructions',
+  'checklist',
+  'workflow',
+]);
+
+/**
+ * Present-tense stative / relational verbs that mark a durable FACT/belief ⇒
+ * `semantic` ("Priya IS allergic", "the office HAS parking", "she LIVES in Berlin").
+ * `is/are/was` are handled separately so a past-tense narration stays episodic.
+ */
+const SEMANTIC_VERBS = new Set([
+  'is',
+  'are',
+  'am',
+  'has',
+  'have',
+  'likes',
+  'loves',
+  'hates',
+  'prefers',
+  'lives',
+  'works',
+  'knows',
+  'owns',
+  'means',
+]);
+
+/**
+ * Past-tense episodic verbs — a narrated event ⇒ `episodic` ("met Priya",
+ * "went to the cafe", "saw the demo"). Precedence puts this last (the default),
+ * but the explicit list lets the confidence signal reflect a real match.
+ */
+const EPISODIC_VERBS = new Set([
+  'met',
+  'saw',
+  'went',
+  'had',
+  'called',
+  'talked',
+  'visited',
+  'attended',
+  'ate',
+  'drank',
+  'played',
+  'watched',
+  'finished',
+]);
+
+/** Lowercase a token, stripping surrounding punctuation but keeping apostrophes. */
+function normToken(raw: string): string {
+  return raw.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+}
 
 /** Normalize a surface form to a stable graph-node slug (lowercase, spaces→'-'). */
 function slug(text: string): string {
@@ -256,6 +386,76 @@ export class FakeLlmProvider implements LlmProvider {
     if (incomingIsSuperset) return 'refine';
 
     return 'agree';
+  }
+
+  /**
+   * Deterministic, network-free type classification (#96, §11.7). NOT a real
+   * classifier — a small precedence rule set good enough to exercise all five
+   * type branches hermetically (AC1) and stay STABLE across re-encodes. Scores
+   * each type from token signals, then picks the highest; ties and a signal-less
+   * note fall through to `episodic` (the safe neutral default capture used to
+   * hardcode). The per-type confidence map is the normalized signal strength.
+   * Precedence (by design):
+   *  - `prospective` — an intention word AND a future-time word ("need to call
+   *     the dentist tomorrow"). The DETERMINISTIC future-time rule in the encoder
+   *     (`maybeArmReminder`) is the authoritative override; this only mirrors it.
+   *  - `procedural`  — a how-to / runbook / steps marker ("the deploy runbook").
+   *  - `emotional`   — a first-person affect marker ("felt anxious before the demo").
+   *  - `semantic`    — a present-tense stative/relational fact ("Priya is allergic
+   *     to peanuts"), UNLESS the sentence narrates a past event.
+   *  - `episodic`    — a narrated past event ("met Priya at the cafe"), and the
+   *     default when nothing else fits.
+   * Real classification quality is the Claude/OpenAI provider's job.
+   */
+  async classifyType(text: string): Promise<TypeClassification> {
+    const confidence: Record<MemoryType, number> = {
+      episodic: 0,
+      semantic: 0,
+      prospective: 0,
+      emotional: 0,
+      procedural: 0,
+    };
+
+    const tokens = text.split(/\s+/).map(normToken).filter(Boolean);
+
+    const hasIntent = tokens.some((t) => INTENT_WORDS.has(t));
+    const hasFutureTime = tokens.some((t) => FUTURE_TIME_WORDS.has(t));
+    const hasEmotion = tokens.some((t) => EMOTION_WORDS.has(t));
+    const hasProcedural = tokens.some((t) => PROCEDURAL_WORDS.has(t));
+    const hasEpisodicVerb = tokens.some((t) => EPISODIC_VERBS.has(t));
+    const hasSemanticVerb = tokens.some((t) => SEMANTIC_VERBS.has(t));
+
+    // Score every type so the confidence map reflects what fired, then pick by
+    // precedence. Higher constants = higher precedence on a tie.
+    if (hasIntent && hasFutureTime) confidence.prospective = 0.9;
+    else if (hasFutureTime) confidence.prospective = 0.4;
+
+    if (hasProcedural) confidence.procedural = 0.85;
+
+    // Emotional only when NOT primarily narrating a past event ("felt anxious"
+    // is emotional; "met Priya, had a great time" stays episodic).
+    if (hasEmotion) confidence.emotional = hasEpisodicVerb ? 0.5 : 0.8;
+
+    // Semantic (durable fact) when a stative verb is present and the note does
+    // not narrate a past event — "Priya is allergic" vs "met Priya".
+    if (hasSemanticVerb && !hasEpisodicVerb) confidence.semantic = 0.75;
+
+    // Episodic: a past-tense event verb, or the neutral default (never 0 so a
+    // fully signal-less note still resolves to episodic).
+    confidence.episodic = hasEpisodicVerb ? 0.7 : 0.3;
+
+    // Pick the highest-scoring type; on an exact tie, precedence order wins.
+    const order: MemoryType[] = ['prospective', 'procedural', 'emotional', 'semantic', 'episodic'];
+    let best: MemoryType = 'episodic';
+    let bestScore = -1;
+    for (const t of order) {
+      if (confidence[t] > bestScore) {
+        best = t;
+        bestScore = confidence[t];
+      }
+    }
+
+    return { type: best, confidence };
   }
 
   /**

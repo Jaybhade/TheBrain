@@ -496,11 +496,14 @@ describe.skipIf(!dbReachable)('API integration — the memory loop', () => {
 
     const memoryId = await captureEncoded(auth, 'The deploy runbook lives in the wiki');
 
-    // It stays episodic — no prospective classification, no notification.
+    // A capture with no intention + future time is NOT armed prospective and
+    // creates no notification (#9). The #96 classifier now assigns the real type
+    // (here `procedural` — a how-to/runbook), so the invariant this test protects
+    // is "not prospective, no reminder", not "always episodic".
     const [mem] = await sql<{ type: string }[]>`
       SELECT type FROM memories WHERE id = ${memoryId}
     `;
-    expect(mem?.type).toBe('episodic');
+    expect(mem?.type).not.toBe('prospective');
 
     const [count] = await sql<{ n: number }[]>`
       SELECT COUNT(*)::int AS n FROM notifications WHERE memory_id = ${memoryId}

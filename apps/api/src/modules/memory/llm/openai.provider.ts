@@ -1,10 +1,12 @@
 import type { ConversationTurn, Entity } from '@thebrain/types';
 import { formatHistoryBlock } from '../conversation.js';
 import {
+  CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
+  parseClassifyResponse,
   parseExtractResponse,
   parseStanceResponse,
   reconstructSystemPrompt,
@@ -13,6 +15,7 @@ import {
   type ReconstructEvidence,
   type ReconstructMode,
   type ReconstructResult,
+  type TypeClassification,
 } from './provider.js';
 
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
@@ -262,6 +265,43 @@ export class OpenAiLlmProvider implements LlmProvider {
 
     const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     return parseStanceResponse(json.choices?.[0]?.message?.content ?? '');
+  }
+
+  /**
+   * Encoder type classification (#96, §11.7) via the chat model with
+   * `response_format: json_object`. Forces the closed 5-type set + JSON shape via
+   * {@link CLASSIFY_SYSTEM_PROMPT}; {@link parseClassifyResponse} defensively
+   * parses the reply so a malformed answer degrades to `episodic` (the safe
+   * neutral default) rather than throwing. Returns `episodic` with a zeroed
+   * confidence map on empty input (no network call).
+   */
+  async classifyType(text: string): Promise<TypeClassification> {
+    const trimmed = text.trim();
+    if (!trimmed) return parseClassifyResponse('');
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: CLASSIFY_SYSTEM_PROMPT },
+          { role: 'user', content: trimmed },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI classifyType failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    return parseClassifyResponse(json.choices?.[0]?.message?.content ?? '');
   }
 
   /**

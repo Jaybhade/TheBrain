@@ -294,6 +294,42 @@ class MemoryRepository {
   }
 
   /**
+   * Stamp the encoder's classified {@link MemoryType} (#96, §11.7) and record it
+   * on the version trail. Bumps `version` to `version + 1` and appends a
+   * `provenance.history` entry `{ v, summary, cause: 'classify', at }` (the
+   * `summary` field carries the chosen type as the trail's human-readable note,
+   * since the entry schema has no dedicated slot). Idempotent-friendly: a caller
+   * only invokes this when the type actually CHANGES from the row's current type,
+   * so a re-encode that lands on the same type appends nothing (no version churn).
+   * Owner-scoping is NOT needed here — the encoder already fetched the row via
+   * `findById(userId, id)` (#110) and passes the trusted id; this mirrors
+   * {@link setSummaryWithProvenance}, which is also id-only.
+   */
+  async setTypeWithProvenance(id: string, type: MemoryType): Promise<void> {
+    const [row] = await db
+      .select({ version: memories.version, provenance: memories.provenance })
+      .from(memories)
+      .where(eq(memories.id, id))
+      .limit(1);
+    if (!row) return; // gone before encode finished — nothing to record.
+
+    const provenance = row.provenance as Provenance;
+    const newVersion = row.version + 1;
+    const nextProvenance: Provenance = {
+      ...provenance,
+      history: [
+        ...(provenance.history ?? []),
+        { v: newVersion, summary: `type=${type}`, cause: 'classify', at: new Date().toISOString() },
+      ],
+    };
+
+    await db
+      .update(memories)
+      .set({ type, version: newVersion, provenance: nextProvenance, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /**
    * Persist the encoder's extracted `entities[]` + `tags[]` (#98). Entities are
    * structured graph-node candidates `{ key, text, role, resolved }` for the
    * associative-graph doorway (#79); tags are lowercased salient keywords. A

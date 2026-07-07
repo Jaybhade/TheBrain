@@ -9,8 +9,8 @@
  * reports which of the PROVIDED context ids it used; the caller maps those back
  * to real retrieved memories. A provider can never invent a memory id.
  */
-import type { ConversationTurn, Entity, EntityRole } from '@thebrain/types';
-import { ENTITY_ROLES } from '@thebrain/types';
+import type { ConversationTurn, Entity, EntityRole, MemoryType } from '@thebrain/types';
+import { ENTITY_ROLES, MEMORY_TYPES } from '@thebrain/types';
 
 /** The closed role set, as a Set for O(1) validation of model output. */
 const ROLE_SET = new Set<string>(ENTITY_ROLES);
@@ -204,6 +204,91 @@ export function parseStanceResponse(text: string): BeliefStance {
   return 'agree';
 }
 
+/** The closed memory-type set, as a Set for O(1) validation of model output. */
+const TYPE_SET = new Set<string>(MEMORY_TYPES);
+
+/**
+ * The encoder type-classifier result (#96): the single chosen {@link MemoryType}
+ * plus a per-type confidence map (a value in [0,1] for each of the 5 modeled
+ * types). `type` drives §06 half-life and §05 ranking; the per-type map is the
+ * calibrated signal a downstream stage (or a future prospective/emotional
+ * override) can consult without re-classifying.
+ */
+export interface TypeClassification {
+  readonly type: MemoryType;
+  readonly confidence: Readonly<Record<MemoryType, number>>;
+}
+
+/**
+ * The §11.7 type-classifier system prompt (#96), shared by the real providers.
+ * Forces a choice from the CLOSED 5-type set and a strict JSON reply carrying the
+ * chosen type plus a per-type confidence. Classify ONLY from the note; never
+ * invent a sixth type.
+ */
+export const CLASSIFY_SYSTEM_PROMPT =
+  'You are a memory encoder classifying a personal note into EXACTLY ONE of these ' +
+  'five cognitive memory types: ' +
+  'episodic (a specific event that happened, e.g. "met Priya at the cafe"), ' +
+  'semantic (a durable fact or belief, e.g. "Priya is allergic to peanuts"), ' +
+  'prospective (an intention or future action, e.g. "call the dentist Friday"), ' +
+  'emotional (an affective trace, e.g. "felt anxious before the demo"), ' +
+  'procedural (a how-to or process, e.g. "the deploy runbook"). ' +
+  'Judge ONLY from the note — never invent a sixth type. Respond with STRICT JSON only, ' +
+  'no prose outside it, of the form {"type": string, "confidence": {"episodic": number, ' +
+  '"semantic": number, "prospective": number, "emotional": number, "procedural": number}}. ' +
+  '"type" MUST be one of the five labels; each confidence is a number in [0,1].';
+
+/**
+ * A flat, all-zero per-type confidence map — the neutral base a parser/heuristic
+ * fills in. Pure so the classifier result always carries every modeled type.
+ */
+function zeroConfidence(): Record<MemoryType, number> {
+  return { episodic: 0, semantic: 0, prospective: 0, emotional: 0, procedural: 0 };
+}
+
+/**
+ * Defensively parse a real model's classify reply into a {@link TypeClassification}
+ * (#96) — a pure, network-free function so the "never invent / never crash"
+ * contract is one unit-testable place, shared by the Claude + OpenAI providers.
+ * Tolerates surrounding prose/fences by extracting the first JSON object. The
+ * chosen `type` is accepted only if it is in the CLOSED {@link MEMORY_TYPES} set;
+ * a missing/unknown type (or a parse failure) degrades to `episodic` — the safe
+ * neutral default (the same behaviour capture used to hardcode). Per-type
+ * confidences are coerced to finite numbers clamped to [0,1]; anything else is 0.
+ * The chosen type is floored to ≥ its own confidence... no — we do not fabricate:
+ * a missing confidence for the chosen type simply stays whatever the map holds.
+ */
+export function parseClassifyResponse(text: string): TypeClassification {
+  const fallback: TypeClassification = { type: 'episodic', confidence: zeroConfidence() };
+
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return fallback;
+
+  let obj: { type?: unknown; confidence?: unknown };
+  try {
+    obj = JSON.parse(text.slice(start, end + 1)) as { type?: unknown; confidence?: unknown };
+  } catch {
+    return fallback;
+  }
+
+  const type: MemoryType =
+    typeof obj.type === 'string' && TYPE_SET.has(obj.type) ? (obj.type as MemoryType) : 'episodic';
+
+  const confidence = zeroConfidence();
+  if (typeof obj.confidence === 'object' && obj.confidence !== null) {
+    const raw = obj.confidence as Record<string, unknown>;
+    for (const t of MEMORY_TYPES) {
+      const v = raw[t];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        confidence[t] = Math.max(0, Math.min(1, v));
+      }
+    }
+  }
+
+  return { type, confidence };
+}
+
 export interface LlmProvider {
   /**
    * Whether this provider sends text off-box to a third-party API. The privacy
@@ -283,6 +368,19 @@ export interface LlmProvider {
    * texts; never invent a third position.
    */
   classifyStance(existing: string, incoming: string): Promise<BeliefStance>;
+
+  /**
+   * Encoder type-classifier stage (#96, §11.7): classify `text` into EXACTLY ONE
+   * of the 5 modeled {@link MemoryType}s on the cheap (fast) model class, and
+   * return the chosen type plus a per-type confidence map. This REPLACES the
+   * capture-time hardcoded `episodic` — `type` drives §06 half-life and §05
+   * ranking, so every downstream stage depends on it. The deterministic future-
+   * time rule (`maybeArmReminder`) remains a high-precision `prospective`
+   * override applied AFTER this stage; the model fills the rest. Fake-by-default
+   * so CI is deterministic and offline. Must classify only from `text`; never
+   * invent a sixth type (a malformed reply degrades to `episodic`).
+   */
+  classifyType(text: string): Promise<TypeClassification>;
 }
 
 /** How an incoming belief relates to a stored one on the same subject (§08.7). */
