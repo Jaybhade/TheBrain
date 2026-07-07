@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { OperatorSendRequest, OperatorSendResponse } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
-import { adminRepository } from '../admin/admin.repository.js';
+import { audit } from '../admin/audit.service.js';
 import { deliverNotification, type DeliverDeps } from './delivery.js';
 import { notificationsRepository } from './notifications.repository.js';
 
@@ -25,9 +25,9 @@ import { notificationsRepository } from './notifications.repository.js';
  * CLASS: `TIMELY` (non-INTERRUPT), so quiet hours and the token bucket both
  * govern it like any ordinary surfacing. Escalating to INTERRUPT is a follow-up.
  *
- * AUDIT: every send appends one `admin_audit_log` row (#62's `writeAudit`)
- * recording the actor, the target user (null for a broadcast), and the batch +
- * recipient count in metadata. No new audit table (#255 is separate).
+ * AUDIT: every send appends one row to the unified audit trail via the shared
+ * `audit()` helper (#255) — actor, the target user (null for a broadcast), and
+ * the batch + recipient count in `detail`. One trail, one choke point.
  */
 
 /** The idempotent delivery key stem for an operator send. */
@@ -81,17 +81,17 @@ export async function sendOperatorNotification(
     );
   }
 
-  await adminRepository.writeAudit({
+  await audit(
     actorUserId,
-    action: 'operator_notify',
-    targetUserId: input.target.kind === 'user' ? input.target.userId : null,
-    metadata: {
+    'operator_notify',
+    { user: input.target.kind === 'user' ? input.target.userId : null },
+    {
       target: input.target.kind,
       batchId,
       recipients: recipients.length,
       title: input.title,
     },
-  });
+  );
 
   logger.info(
     { actorUserId, target: input.target.kind, batchId, recipients: recipients.length },

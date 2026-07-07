@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   adminMemoryListQuerySchema,
   adminUserListQuerySchema,
+  auditLogQuerySchema,
   changeUserRoleRequestSchema,
   uuid,
 } from '@thebrain/types';
@@ -50,4 +51,15 @@ adminRouter.get(
   requireRole('superadmin'),
   validate({ params: z.object({ id: uuid, memoryId: uuid }) }),
   asyncHandler(adminController.getUserMemory),
+);
+
+// Unified audit log viewer (#255, epic #90). The ONE append-only trail of every
+// privileged action, read-side. SUPERADMIN-ONLY (the router-level guard admits
+// `admin`; this adds its own `requireRole('superadmin')`), cursor-paginated,
+// reverse-chron, filterable by actor / action / target.
+adminRouter.get(
+  '/audit',
+  requireRole('superadmin'),
+  validate({ query: auditLogQuerySchema }),
+  asyncHandler(adminController.listAudit),
 );

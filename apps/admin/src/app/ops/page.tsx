@@ -139,21 +139,36 @@ export default function OpsPage() {
       <p style={{ color: 'var(--muted)', marginBottom: 16 }}>
         Service health and live system statistics.
       </p>
-      <Link
-        href="/ops/users"
-        style={{
-          display: 'inline-block',
-          marginBottom: 40,
-          color: 'var(--accent)',
-          fontSize: 14,
-          textDecoration: 'none',
-          border: '1px solid rgba(255,255,255,0.15)',
-          borderRadius: 4,
-          padding: '6px 14px',
-        }}
-      >
-        Manage users →
-      </Link>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 40 }}>
+        <Link
+          href="/ops/users"
+          style={{
+            display: 'inline-block',
+            color: 'var(--accent)',
+            fontSize: 14,
+            textDecoration: 'none',
+            border: '1px solid rgba(255,255,255,0.15)',
+            borderRadius: 4,
+            padding: '6px 14px',
+          }}
+        >
+          Manage users →
+        </Link>
+        <Link
+          href="/ops/audit"
+          style={{
+            display: 'inline-block',
+            color: 'var(--accent)',
+            fontSize: 14,
+            textDecoration: 'none',
+            border: '1px solid rgba(255,255,255,0.15)',
+            borderRadius: 4,
+            padding: '6px 14px',
+          }}
+        >
+          Audit trail →
+        </Link>
+      </div>
 
       {error && (
         <div style={{ marginBottom: 32 }}>
