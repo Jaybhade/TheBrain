@@ -113,11 +113,28 @@ function UserRow({
             cursor: busy ? 'not-allowed' : 'pointer',
             fontSize: 12,
             padding: '4px 10px',
+            marginRight: 8,
             opacity: busy ? 0.5 : 1,
           }}
         >
           {suspended ? 'Reactivate' : 'Suspend'}
         </button>
+        {/* Drill into the operator's read-only, audited view of this user's ask
+            conversations (#266) — the recall-quality debugging surface. */}
+        <Link
+          href={`/ops/users/${user.id}/conversations`}
+          style={{
+            display: 'inline-block',
+            border: '1px solid rgba(255,255,255,0.15)',
+            borderRadius: 4,
+            color: 'var(--ink)',
+            fontSize: 12,
+            padding: '4px 10px',
+            textDecoration: 'none',
+          }}
+        >
+          Conversations
+        </Link>
       </td>
     </tr>
   );

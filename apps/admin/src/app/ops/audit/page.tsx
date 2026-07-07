@@ -28,6 +28,8 @@ const ACTION_LABEL: Record<AdminAuditAction, string> = {
   user_suspend: 'User suspend',
   user_reactivate: 'User reactivate',
   config_change: 'Config change',
+  conversation_list_view: 'Conversation list view',
+  conversation_detail_view: 'Conversation detail view',
 };
 
 const cell: React.CSSProperties = { padding: '10px 12px', fontSize: 13, borderBottom: '1px solid rgba(255,255,255,0.06)', verticalAlign: 'top' };
