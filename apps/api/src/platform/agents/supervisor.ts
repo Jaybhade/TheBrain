@@ -49,10 +49,12 @@ export interface MnemoState {
   payload: unknown;
   budget: Budget;
   traceId: string;
-  /** Agent name → its output. An agent present here has run. */
+  /** Agent name → its output. An agent present here has run (null = failed-degraded). */
   slots: Record<string, unknown>;
   /** True once the budget was exhausted before the plan finished. */
   partial: boolean;
+  /** Agents that FAILED under a non-fatal onFailure policy (§Q4) — degraded, not fatal. */
+  degraded: string[];
 }
 
 /** A routing decision — the NEXT agent to run, or a terminal state. Pure. */
@@ -95,6 +97,7 @@ export async function runSupervised(
     traceId: randomUUID(),
     slots: {},
     partial: false,
+    degraded: [],
   };
 
   for (;;) {
@@ -140,7 +143,24 @@ export async function runSupervised(
       },
       'supervisor hop',
     );
-    state.slots[hop.agent] = await agent.run(deps.inputFor(hop.agent, state));
+    // Apply the agent's declared failure policy (#240, §Q4). `resume` RE-THROWS so
+    // the durable layer (pg-boss) retries from its checkpoint — retries live there,
+    // never in agent code. Every other policy is caught → record the degradation
+    // and CONTINUE, so one non-critical agent never tears down the whole job.
+    try {
+      state.slots[hop.agent] = await agent.run(deps.inputFor(hop.agent, state));
+    } catch (err) {
+      if (agent.contract.onFailure === 'resume') {
+        logger.warn({ agent: hop.agent, traceId: state.traceId }, 'supervisor: agent failed → resume (rethrow to durable layer)');
+        throw err;
+      }
+      state.slots[hop.agent] = null;
+      state.degraded.push(hop.agent);
+      logger.warn(
+        { agent: hop.agent, policy: agent.contract.onFailure, traceId: state.traceId, err },
+        'supervisor: agent failed → degraded per onFailure policy (job continues)',
+      );
+    }
   }
 }
 
@@ -171,5 +191,11 @@ export const productionSupervisorDeps: SupervisorDeps = {
  */
 export async function supervisedAsk(input: { userId: string; payload: unknown }): Promise<AskResponse> {
   const state = await runSupervised(productionSupervisorDeps, { intent: 'ask', ...input });
-  return state.slots.recall as AskResponse;
+  const answer = state.slots.recall as AskResponse | null;
+  // Recall degraded (its onFailure is 'degrade') or was never reached under budget:
+  // return an HONEST empty answer rather than null — never a confident bluff.
+  if (!answer) {
+    return { answer: 'I could not complete that recall right now.', confidence: 0, citations: [] };
+  }
+  return answer;
 }
