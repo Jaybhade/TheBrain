@@ -12,6 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "seed": "tsx scripts/seed.ts",
+    "seed:persona": "tsx src/dev/seed-synthetic.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "clean": "rm -rf dist .turbo *.tsbuildinfo"
