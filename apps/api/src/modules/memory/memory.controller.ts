@@ -7,6 +7,7 @@ import { logger } from '../../shared/logger.js';
 import { recordAckLatency } from './ack-latency.js';
 import { enqueueEncode, enqueueVoiceEncode } from './encode-queue.js';
 import { memoryService } from './memory.service.js';
+import { supervisedAsk } from '../../platform/agents/supervisor.js';
 
 function userId(req: Request): string {
   if (!req.user) throw ApiError.unauthorized();
@@ -57,7 +58,10 @@ export const memoryController = {
   },
 
   async ask(req: Request, res: Response) {
-    const result = await memoryService.ask(userId(req), req.body);
+    // Routed through the multi-agent supervisor (#238, ADR-0009): intent=ask →
+    // recall agent → memoryService.ask. Behaviour-preserving (the recall agent
+    // delegates to the same service method); the supervisor adds budget + trace.
+    const result = await supervisedAsk({ userId: userId(req), payload: req.body });
     return ok(res, result);
   },
 
