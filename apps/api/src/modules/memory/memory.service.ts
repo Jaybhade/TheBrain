@@ -28,7 +28,18 @@ import { selectCitations } from './recall.js';
 import { bandFor, computeConfidence } from './recall/confidence.js';
 import { type RecallRewriteDeps, applyRecallRewrite } from './recall/recall-rewrite.js';
 import { type RetrievalDeps, retrieveCandidates } from './recall/retrieve.js';
+import { WorkingSetCache } from './recall/working-set-cache.js';
 import { getRerankProvider } from './rerank/index.js';
+
+/**
+ * The §05.9 working-set session cache (#206, ADR-0007 OQ2). Small + short-TTL:
+ * a follow-up ask within the window reuses the session's fused set and skips the
+ * keyword doorway. Latency only — a miss re-fans-out correctly. Process-local
+ * (see the class's Redis revisit note).
+ */
+const WORKING_SET_MAX_ENTRIES = 500;
+const WORKING_SET_TTL_MS = 2 * 60 * 1000; // ~2 min (ADR-0007 OQ2)
+const workingSetCache = new WorkingSetCache(WORKING_SET_MAX_ENTRIES, WORKING_SET_TTL_MS);
 
 /**
  * How relevant an evidence hit must be RELATIVE to the top hit to enter the LLM
@@ -275,6 +286,9 @@ export const memoryService = {
       }
       throw error;
     }
+    // §05.9: a new memory may belong in an active working set → drop this user's
+    // cached sessions so the next ask re-fans-out and can surface it (#206).
+    workingSetCache.invalidateUser(userId);
     return { memoryId: memory.id, accepted: true, enqueue: true };
   },
 
@@ -326,6 +340,8 @@ export const memoryService = {
       }
     }
 
+    // New memories may belong in an active working set → invalidate (§05.9, #206).
+    if (ids.length > 0) workingSetCache.invalidateUser(userId);
     logger.info({ userId, batchId, accepted: valid.length, rejected: errors.length }, 'bulk import');
     return { batchId, accepted: valid.length, rejected: errors.length, ids, errors };
   },
@@ -537,11 +553,21 @@ export const memoryService = {
     // only the vector doorway); the multi-doorway fusion is the graph/keyword win
     // (#148). `topCosine`/`secondCosine` are the vector-cosine confidence signals,
     // kept separate from the rerank ordering so the §05.6 miss band stays calibrated.
-    const { hits: retrieved, topCosine, secondCosine } = await retrieveCandidates(retrievalDeps(userId), {
+    // §05.9 working-set cache (#206): on a follow-up within the same session +
+    // TTL, reuse the cached fused set (skips the keyword doorway). A miss re-fans
+    // out identically. `now` injected implicitly via Date — this is not
+    // time-dependent logic under test (the cache class is tested with a fixed clock).
+    const cached = input.sessionId ? (workingSetCache.get(input.sessionId, Date.now()) ?? undefined) : undefined;
+
+    const { hits: retrieved, topCosine, secondCosine, workingSet } = await retrieveCandidates(retrievalDeps(userId), {
       query: input.query,
       queryVec: queryVec ?? null,
       limit: input.limit,
+      cached,
     });
+
+    // Refresh the session's working set for the next follow-up.
+    if (input.sessionId) workingSetCache.set(input.sessionId, userId, workingSet, Date.now());
 
     const topScore = topCosine;
     const secondScore = secondCosine;

@@ -73,6 +73,32 @@ describe('retrieveCandidates', () => {
     expect(result.topCosine).toBe(0); // no vector doorway → no cosine coverage signal
   });
 
+  // #206 AC1: a cache hit (cached working set supplied) skips the keyword doorway
+  // — fewer retriever calls on a follow-up — while the vector doorway still runs
+  // (fresh confidence signal). AC2: a miss (no cached) runs the full fan-out.
+  it('skips the keyword doorway on a cache hit, and folds the cached set into fusion', async () => {
+    const cached: ScoredMemory[] = [sm('CACHED', 0.42)];
+    const d = deps();
+    const result = await retrieveCandidates(d, { query: LOOKUP_QUERY, queryVec: [1, 0, 0], limit: 10, cached });
+
+    expect(d.vector).toHaveBeenCalledTimes(1); // still runs → fresh cosine
+    expect(d.keyword).not.toHaveBeenCalled(); // skipped on a hit (fewer calls)
+    expect(result.doorwaysUsed).toEqual(['vector']);
+    // The cached candidate is present in the fused output.
+    expect(result.hits.some((h) => h.memory.id === 'CACHED')).toBe(true);
+    // A miss (no cached) DOES call keyword — the full fan-out fallback.
+    const d2 = deps();
+    await retrieveCandidates(d2, { query: LOOKUP_QUERY, queryVec: [1, 0, 0], limit: 10 });
+    expect(d2.keyword).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a workingSet (the fused shortlist) for the caller to cache', async () => {
+    const result = await retrieveCandidates(deps(), { query: LOOKUP_QUERY, queryVec: [1, 0, 0], limit: 1 });
+    // hits is capped at limit (1) but the workingSet retains the full fused shortlist.
+    expect(result.hits).toHaveLength(1);
+    expect(result.workingSet.length).toBeGreaterThan(1);
+  });
+
   it('caps the result at `limit`', async () => {
     const many = Array.from({ length: 12 }, (_, i) => sm(`m${i}`, 1 - i * 0.05));
     const d = deps({ vector: vi.fn(async () => many) as never, keyword: vi.fn(async () => []) as never });

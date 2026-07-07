@@ -145,6 +145,13 @@ export const askRequestSchema = z.object({
    * so existing callers that omit it are unaffected.
    */
   conversationHistory: z.array(conversationTurnSchema).max(50).optional(),
+  /**
+   * Optional client-generated conversation/session id (#206, §05.9). When present,
+   * the server may reuse a short-lived working set across follow-up asks in the
+   * same session (a latency optimization — recall is correct without it). Omitting
+   * it simply disables the cache for that call.
+   */
+  sessionId: uuid.optional(),
 });
 export type AskRequest = z.infer<typeof askRequestSchema>;
 

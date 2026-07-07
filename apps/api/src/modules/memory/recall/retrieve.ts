@@ -58,6 +58,11 @@ export interface RetrieveResult {
   topCosine: number;
   /** Second-best vector cosine — with `topCosine`, the confidence MARGIN signal. */
   secondCosine: number;
+  /**
+   * The fused, hydrated shortlist (pre-`limit`) — the "working set" to cache for a
+   * session (#206). A follow-up passes it back as `cached` to skip part of the fan-out.
+   */
+  workingSet: ScoredMemory[];
 }
 
 /**
@@ -67,7 +72,25 @@ export interface RetrieveResult {
  */
 export async function retrieveCandidates(
   deps: RetrievalDeps,
-  { query, queryVec, limit, sessionCtx }: { query: string; queryVec: number[] | null; limit: number; sessionCtx?: SessionCtx },
+  {
+    query,
+    queryVec,
+    limit,
+    sessionCtx,
+    cached,
+  }: {
+    query: string;
+    queryVec: number[] | null;
+    limit: number;
+    sessionCtx?: SessionCtx;
+    /**
+     * A prior session's working set (#206, §05.9). When present (a cache hit), it
+     * is folded into fusion as an extra ranked list AND the keyword doorway is
+     * skipped — fewer retriever calls on a follow-up. The vector doorway still runs
+     * so the confidence signal is fresh for THIS query (never reuse stale cosine).
+     */
+    cached?: ScoredMemory[];
+  },
 ): Promise<RetrieveResult> {
   const plan = planFor(query, sessionCtx);
 
@@ -80,15 +103,18 @@ export async function retrieveCandidates(
     return rows.map((r) => ({ objectId: r.memory.id, score: r.score }));
   };
 
-  const runners: DoorwayRunners = {
-    keyword: async () => capture(await deps.keyword(query, RETRIEVE_SHORTLIST)),
-  };
+  const runners: DoorwayRunners = {};
   if (queryVec) {
     runners.vector = async () => {
       const rows = await deps.vector(queryVec, RETRIEVE_SHORTLIST);
       for (const r of rows) vectorCosine.set(r.memory.id, r.score);
       return capture(rows);
     };
+  }
+  // On a cache hit the working set stands in for the keyword doorway — skip it
+  // (the "fewer retriever calls" win). On a miss, run it as usual (full fan-out).
+  if (!cached) {
+    runners.keyword = async () => capture(await deps.keyword(query, RETRIEVE_SHORTLIST));
   }
 
   const { results } = await runPlan(plan, runners);
@@ -98,6 +124,12 @@ export async function retrieveCandidates(
   for (const name of Object.keys(results) as DoorwayName[]) {
     doorwaysUsed.push(name);
     lists.push(results[name]!);
+  }
+  // Fold the cached working set in as one more ranked list (its memories seed the
+  // hydration map too, so fused ids that came only from the cache still resolve).
+  if (cached && cached.length > 0) {
+    for (const r of cached) memoryById.set(r.memory.id, r.memory);
+    lists.push(cached.map((r) => ({ objectId: r.memory.id, score: r.score })));
   }
 
   const fused = reciprocalRankFusion(lists);
@@ -129,5 +161,11 @@ export async function retrieveCandidates(
   // Confidence signals stay on vector cosine (see CALIBRATION NOTE above).
   const cosines = [...vectorCosine.values()].sort((a, b) => b - a);
 
-  return { hits, doorwaysUsed, topCosine: cosines[0] ?? 0, secondCosine: cosines[1] ?? 0 };
+  // The working set to cache: the fused shortlist, hydrated, in fused order.
+  const workingSet: ScoredMemory[] = shortlist.map((f) => ({
+    memory: memoryById.get(f.objectId)!,
+    score: f.rrf,
+  }));
+
+  return { hits, doorwaysUsed, topCosine: cosines[0] ?? 0, secondCosine: cosines[1] ?? 0, workingSet };
 }
