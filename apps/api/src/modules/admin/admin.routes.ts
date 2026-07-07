@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { adminUserListQuerySchema, changeUserRoleRequestSchema, uuid } from '@thebrain/types';
+import {
+  adminMemoryListQuerySchema,
+  adminUserListQuerySchema,
+  changeUserRoleRequestSchema,
+  uuid,
+} from '@thebrain/types';
 import { requireAuth, requireRole } from '../auth/index.js';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
@@ -27,4 +32,22 @@ adminRouter.delete(
   '/users/:id/sessions',
   validate({ params: z.object({ id: uuid }) }),
   asyncHandler(adminController.revokeUserSessions),
+);
+
+// Cross-user memory browser (#253, epic #90) — the ONE sanctioned exception to
+// user isolation (§2.1). SUPERADMIN-ONLY: the router-level guard above admits
+// `admin`, so these routes carry their OWN `requireRole('superadmin')` — an
+// `admin` (or plain `user`) gets 403 before the handler runs. Every read is
+// audited in the service; private memories come back redacted (§2.2).
+adminRouter.get(
+  '/users/:id/memories',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid }), query: adminMemoryListQuerySchema }),
+  asyncHandler(adminController.listUserMemories),
+);
+adminRouter.get(
+  '/users/:id/memories/:memoryId',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid, memoryId: uuid }) }),
+  asyncHandler(adminController.getUserMemory),
 );

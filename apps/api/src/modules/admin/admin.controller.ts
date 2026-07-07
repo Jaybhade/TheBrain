@@ -1,8 +1,9 @@
 import type { Request, Response } from 'express';
-import type { AdminUserListQuery, ChangeUserRoleRequest } from '@thebrain/types';
+import type { AdminMemoryListQuery, AdminUserListQuery, ChangeUserRoleRequest } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { adminService } from './admin.service.js';
+import { adminMemoryService } from './admin-memory.service.js';
 
 /** The authenticated admin performing the action (route is behind requireRole('admin')). */
 function actorId(req: Request): string {
@@ -36,5 +37,26 @@ export const adminController = {
   async revokeUserSessions(req: Request, res: Response) {
     const { id } = req.params as unknown as { id: string };
     return ok(res, await adminService.revokeUserSessions(actorId(req), id));
+  },
+
+  /**
+   * GET /admin/users/:id/memories — SUPERADMIN cross-user memory browser (#253),
+   * audited. The route is behind requireRole('superadmin'); `actorId` is the
+   * operator, `:id` the target whose memories are read. Private memories come
+   * back redacted (fence, §2.2).
+   */
+  async listUserMemories(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const query = req.query as unknown as AdminMemoryListQuery;
+    return ok(res, await adminMemoryService.listUserMemories(actorId(req), id, query));
+  },
+
+  /**
+   * GET /admin/users/:id/memories/:memoryId — SUPERADMIN cross-user memory
+   * detail (#253), audited. 404 when the memory does not belong to `:id`.
+   */
+  async getUserMemory(req: Request, res: Response) {
+    const { id, memoryId } = req.params as unknown as { id: string; memoryId: string };
+    return ok(res, await adminMemoryService.getUserMemory(actorId(req), id, memoryId));
   },
 };
