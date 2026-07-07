@@ -139,6 +139,38 @@ export const registerTokenRequestSchema = z.object({
 });
 export type RegisterTokenRequest = z.infer<typeof registerTokenRequestSchema>;
 
+/**
+ * Operator-composed notification (#262, epic #90, ADR-0004 §07). A superadmin
+ * composes a notification and either sends it to ONE user (`kind: 'user'`) or
+ * BROADCASTS it to every user (`kind: 'broadcast'`). It flows through the SAME
+ * policy-governed delivery pipeline as everything else (quiet hours + token
+ * bucket), never around it. `target` is a discriminated union so a `user` send
+ * carries a `userId` and a broadcast carries none.
+ */
+export const operatorSendTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('user'), userId: uuid }),
+  z.object({ kind: z.literal('broadcast') }),
+]);
+export type OperatorSendTarget = z.infer<typeof operatorSendTargetSchema>;
+
+export const operatorSendRequestSchema = z.object({
+  target: operatorSendTargetSchema,
+  title: z.string().min(1).max(200),
+  body: z.string().min(1).max(2000),
+});
+export type OperatorSendRequest = z.infer<typeof operatorSendRequestSchema>;
+
+/** The result of an operator send: how many recipients it reached. */
+export const operatorSendResponseSchema = z.object({
+  /** `'user'` for a single-recipient send, `'broadcast'` for a fan-out. */
+  target: z.enum(['user', 'broadcast']),
+  /** The operator-send batch id (also the delivery-key stem). */
+  batchId: uuid,
+  /** Number of recipients the notification was routed to. */
+  recipients: z.number().int().nonnegative(),
+});
+export type OperatorSendResponse = z.infer<typeof operatorSendResponseSchema>;
+
 /* ── ASK — query the past, with citations to your own memories ───────────── */
 
 /**
