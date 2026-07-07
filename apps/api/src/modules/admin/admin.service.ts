@@ -4,6 +4,7 @@ import type {
   AdminUserListResponse,
   RevokeSessionsResponse,
   UserRole,
+  UserStatusChangeResponse,
 } from '@thebrain/types';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
@@ -184,5 +185,56 @@ export const adminService = {
     await audit(actorUserId, 'session_revoke', { user: targetUserId }, { revokedCount });
     logger.info({ actorUserId, targetUserId, revokedCount }, 'admin revoked user sessions');
     return { revokedCount };
+  },
+
+  /**
+   * Suspend a user (#267), audited. Superadmin-gated at the route. Rejects
+   * SELF-suspension (an operator locking themselves out) with 400. Atomically
+   * flips status → 'suspended' and revokes every live session (see
+   * `adminRepository.suspendUser`) — NO user-data change (§2.3). Throws 404 if
+   * the target doesn't exist. Records a `user_suspend` row with the revoked
+   * count. `now` is injected (§2.6).
+   */
+  async suspendUser(
+    actorUserId: string,
+    targetUserId: string,
+    now: Date = new Date(),
+  ): Promise<UserStatusChangeResponse> {
+    if (actorUserId === targetUserId) {
+      throw ApiError.badRequest('Cannot suspend your own account');
+    }
+    const result = await adminRepository.suspendUser(targetUserId, actorUserId, now);
+    if (!result) throw ApiError.notFound('User not found');
+
+    await audit(
+      actorUserId,
+      'user_suspend',
+      { user: targetUserId },
+      { revokedCount: result.revokedCount },
+    );
+    logger.info(
+      { actorUserId, targetUserId, revokedCount: result.revokedCount },
+      'admin suspended user',
+    );
+    return { status: 'suspended', revokedCount: result.revokedCount };
+  },
+
+  /**
+   * Reactivate a user (#267), audited. Superadmin-gated at the route. Flips
+   * status → 'active' and clears the suspension stamps; the user logs in fresh.
+   * NO user-data change (§2.3). Throws 404 if the target doesn't exist. Records a
+   * `user_reactivate` row. `now` is injected (§2.6).
+   */
+  async reactivateUser(
+    actorUserId: string,
+    targetUserId: string,
+    now: Date = new Date(),
+  ): Promise<UserStatusChangeResponse> {
+    const reactivated = await adminRepository.reactivateUser(targetUserId, now);
+    if (!reactivated) throw ApiError.notFound('User not found');
+
+    await audit(actorUserId, 'user_reactivate', { user: targetUserId }, {});
+    logger.info({ actorUserId, targetUserId }, 'admin reactivated user');
+    return { status: 'active', revokedCount: 0 };
   },
 };

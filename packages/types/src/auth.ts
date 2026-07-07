@@ -9,12 +9,25 @@ export const USER_ROLES = ['user', 'admin', 'superadmin'] as const;
 export const userRoleSchema = z.enum(USER_ROLES);
 export type UserRole = z.infer<typeof userRoleSchema>;
 
+/**
+ * Account lifecycle status (#267, epic #90). An `active` account behaves
+ * normally; a `suspended` account is locked out at both auth gates (login/refresh
+ * rejected, in-flight access tokens rejected by `requireAuth`) and stops
+ * receiving side effects (notifications, nightly consolidation) — with NO data
+ * change (invariant §2.3). Suspension is fully reversible via reactivation.
+ */
+export const USER_STATUSES = ['active', 'suspended'] as const;
+export const userStatusSchema = z.enum(USER_STATUSES);
+export type UserStatus = z.infer<typeof userStatusSchema>;
+
 /** Public user shape — never includes secrets. */
 export const userSchema = z.object({
   id: uuid,
   email: z.string().email(),
   displayName: z.string().min(1).max(80),
   role: userRoleSchema,
+  /** Account lifecycle status (#267). Defaults to `active` on registration. */
+  status: userStatusSchema,
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
 });
@@ -69,6 +82,8 @@ export const adminUserSummarySchema = z.object({
   email: z.string().email(),
   displayName: z.string(),
   role: userRoleSchema,
+  /** Account lifecycle status (#267) — drives the operator list's status badge + suspend/reactivate action. */
+  status: userStatusSchema,
   /** Count of the user's memories (all statuses) — a usage signal for operators. */
   memoryCount: z.number().int().nonnegative(),
   createdAt: isoDateTime,
@@ -76,6 +91,17 @@ export const adminUserSummarySchema = z.object({
   lastActiveAt: isoDateTime.nullable(),
 });
 export type AdminUserSummary = z.infer<typeof adminUserSummarySchema>;
+
+/**
+ * The result of suspending / reactivating a user (#267). Echoes the new status
+ * so the operator UI can flip the badge without a re-fetch; `revokedCount` is the
+ * number of live sessions killed by a suspend (0 for a reactivate).
+ */
+export const userStatusChangeResponseSchema = z.object({
+  status: userStatusSchema,
+  revokedCount: z.number().int().nonnegative(),
+});
+export type UserStatusChangeResponse = z.infer<typeof userStatusChangeResponseSchema>;
 
 /** Query for the paginated admin user list. Page-based, 25 per page by default. */
 export const adminUserListQuerySchema = z.object({
@@ -101,7 +127,7 @@ export type ChangeUserRoleRequest = z.infer<typeof changeUserRoleRequestSchema>;
 export const revokeSessionsResponseSchema = z.object({ revokedCount: z.number().int().nonnegative() });
 export type RevokeSessionsResponse = z.infer<typeof revokeSessionsResponseSchema>;
 
-/** The audited admin actions (#62, #262, #253) — every one writes an admin_audit_log row. */
+/** The audited admin actions (#62, #262, #253, #267) — every one writes an admin_audit_log row. */
 export const ADMIN_AUDIT_ACTIONS = [
   'role_change',
   'session_revoke',
@@ -111,6 +137,10 @@ export const ADMIN_AUDIT_ACTIONS = [
   // access to ANOTHER user's memories emits one of these rows.
   'memory_list_view',
   'memory_detail_view',
+  // #267 — user lifecycle: suspend an account (locks both auth gates + halts
+  // side effects, sessions revoked) and reactivate it. Data is untouched (§2.3).
+  'user_suspend',
+  'user_reactivate',
 ] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;

@@ -1,4 +1,4 @@
-import type { AdminAuditAction, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole } from '@thebrain/types';
+import type { AdminAuditAction, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole, UserStatusChangeResponse } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -187,6 +187,18 @@ export const api = {
   /** Revoke all of a user's sessions (#62), audited server-side. */
   revokeUserSessions(token: string, id: string) {
     return request<RevokeSessionsResponse>(`/admin/users/${id}/sessions`, { method: 'DELETE' }, token);
+  },
+  /**
+   * Suspend a user account (#267), audited server-side. Superadmin-only; a
+   * non-superadmin call 403s. Revokes all sessions + locks both auth gates; data
+   * is retained. Returns the new status + count of sessions revoked.
+   */
+  suspendUser(token: string, id: string) {
+    return request<UserStatusChangeResponse>(`/admin/users/${id}/suspend`, { method: 'POST' }, token);
+  },
+  /** Reactivate a suspended user account (#267), audited server-side. Superadmin-only. */
+  reactivateUser(token: string, id: string) {
+    return request<UserStatusChangeResponse>(`/admin/users/${id}/reactivate`, { method: 'POST' }, token);
   },
   /**
    * One cursor page of the unified audit trail (#255). Superadmin-only; an

@@ -185,6 +185,22 @@ class NotificationsRepository {
   }
 
   /**
+   * A user's account lifecycle status for the delivery gate (#267). A
+   * 'suspended' user receives no pushes (delivery.ts short-circuits on this).
+   * Single-column, PK-indexed read. Falls back to 'active' if the user is
+   * somehow missing (owner-scoped by id) so a missing row never silently
+   * suppresses delivery for the normal path.
+   */
+  async statusForUser(userId: string): Promise<string> {
+    const [row] = await db
+      .select({ status: users.status })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return row?.status ?? 'active';
+  }
+
+  /**
    * The feedback state for one `(user, topic)`, or the neutral
    * {@link INITIAL_TOPIC_FEEDBACK} when the topic has no history yet (#120).
    */

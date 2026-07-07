@@ -20,18 +20,42 @@ function fmtDate(iso: string | null): string {
 const cell: React.CSSProperties = { padding: '10px 12px', fontSize: 13, borderBottom: '1px solid rgba(255,255,255,0.06)' };
 const th: React.CSSProperties = { ...cell, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', fontSize: 11, letterSpacing: '.08em' };
 
+function StatusBadge({ status }: { status: AdminUserSummary['status'] }) {
+  const suspended = status === 'suspended';
+  return (
+    <span
+      style={{
+        display: 'inline-block',
+        fontSize: 11,
+        fontWeight: 600,
+        textTransform: 'uppercase',
+        letterSpacing: '.06em',
+        padding: '2px 8px',
+        borderRadius: 999,
+        color: suspended ? '#e5808f' : '#3fb950',
+        border: `1px solid ${suspended ? 'rgba(220, 80, 80, 0.4)' : 'rgba(63, 185, 80, 0.4)'}`,
+      }}
+    >
+      {status}
+    </span>
+  );
+}
+
 function UserRow({
   user,
   busy,
   onToggleRole,
   onRevoke,
+  onToggleSuspend,
 }: {
   user: AdminUserSummary;
   busy: boolean;
   onToggleRole: (u: AdminUserSummary) => void;
   onRevoke: (u: AdminUserSummary) => void;
+  onToggleSuspend: (u: AdminUserSummary) => void;
 }) {
   const nextRole: UserRole = user.role === 'admin' ? 'user' : 'admin';
+  const suspended = user.status === 'suspended';
   return (
     <tr>
       <td style={cell}>{user.email}</td>
@@ -39,6 +63,7 @@ function UserRow({
       <td style={cell}>
         <span style={{ color: user.role === 'admin' ? 'var(--accent)' : 'var(--ink)' }}>{user.role}</span>
       </td>
+      <td style={cell}><StatusBadge status={user.status} /></td>
       <td style={{ ...cell, textAlign: 'right' }}>{user.memoryCount.toLocaleString()}</td>
       <td style={cell}>{fmtDate(user.createdAt)}</td>
       <td style={cell}>{fmtDate(user.lastActiveAt)}</td>
@@ -71,10 +96,27 @@ function UserRow({
             cursor: busy ? 'not-allowed' : 'pointer',
             fontSize: 12,
             padding: '4px 10px',
+            marginRight: 8,
             opacity: busy ? 0.5 : 1,
           }}
         >
           Revoke sessions
+        </button>
+        <button
+          onClick={() => onToggleSuspend(user)}
+          disabled={busy}
+          style={{
+            background: 'none',
+            border: `1px solid ${suspended ? 'rgba(63, 185, 80, 0.4)' : 'rgba(220, 80, 80, 0.4)'}`,
+            borderRadius: 4,
+            color: suspended ? '#3fb950' : '#e5808f',
+            cursor: busy ? 'not-allowed' : 'pointer',
+            fontSize: 12,
+            padding: '4px 10px',
+            opacity: busy ? 0.5 : 1,
+          }}
+        >
+          {suspended ? 'Reactivate' : 'Suspend'}
         </button>
       </td>
     </tr>
@@ -179,6 +221,35 @@ export default function UsersPage() {
     [token],
   );
 
+  // Suspend / reactivate (#267) behind a confirm — suspend locks the account out
+  // of both auth gates and revokes all sessions; data is retained. Optimistically
+  // flips the row's status so the badge + action label update without a re-fetch.
+  const toggleSuspend = useCallback(
+    async (u: AdminUserSummary) => {
+      if (!token) return;
+      const suspending = u.status === 'active';
+      const verb = suspending ? 'Suspend' : 'Reactivate';
+      const confirmMsg = suspending
+        ? `Suspend ${u.email}? All their sessions are revoked immediately and they cannot log in until reactivated. Their data is retained.`
+        : `Reactivate ${u.email}? They will be able to log in again.`;
+      if (!window.confirm(confirmMsg)) return;
+      setBusyId(u.id);
+      setNotice('');
+      try {
+        const { status } = suspending
+          ? await api.suspendUser(token, u.id)
+          : await api.reactivateUser(token, u.id);
+        setUsers(prev => prev.map(x => (x.id === u.id ? { ...x, status } : x)));
+        setNotice(`${verb}d ${u.email}`);
+      } catch (err) {
+        setError(toUserMessage(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [token],
+  );
+
   if (initializing || !token) return null;
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -207,12 +278,13 @@ export default function UsersPage() {
       ) : (
         <>
           <div style={{ overflowX: 'auto', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 900 }}>
               <thead>
                 <tr>
                   <th style={th}>Email</th>
                   <th style={th}>Name</th>
                   <th style={th}>Role</th>
+                  <th style={th}>Status</th>
                   <th style={{ ...th, textAlign: 'right' }}>Memories</th>
                   <th style={th}>Joined</th>
                   <th style={th}>Last active</th>
@@ -221,7 +293,7 @@ export default function UsersPage() {
               </thead>
               <tbody>
                 {users.map(u => (
-                  <UserRow key={u.id} user={u} busy={busyId === u.id} onToggleRole={toggleRole} onRevoke={revoke} />
+                  <UserRow key={u.id} user={u} busy={busyId === u.id} onToggleRole={toggleRole} onRevoke={revoke} onToggleSuspend={toggleSuspend} />
                 ))}
               </tbody>
             </table>

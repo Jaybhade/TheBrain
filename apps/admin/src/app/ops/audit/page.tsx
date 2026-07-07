@@ -25,6 +25,8 @@ const ACTION_LABEL: Record<AdminAuditAction, string> = {
   operator_notify: 'Operator notify',
   memory_list_view: 'Memory list view',
   memory_detail_view: 'Memory detail view',
+  user_suspend: 'User suspend',
+  user_reactivate: 'User reactivate',
 };
 
 const cell: React.CSSProperties = { padding: '10px 12px', fontSize: 13, borderBottom: '1px solid rgba(255,255,255,0.06)', verticalAlign: 'top' };

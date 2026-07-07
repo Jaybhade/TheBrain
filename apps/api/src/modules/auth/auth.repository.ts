@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { users, type UserRow } from '../../db/schema.js';
-import type { UserRole } from '@thebrain/types';
+import type { UserRole, UserStatus } from '@thebrain/types';
 import type { UserRecord } from './auth.types.js';
 
 /**
@@ -16,6 +16,7 @@ function toRecord(row: UserRow): UserRecord {
     email: row.email,
     displayName: row.displayName,
     role: row.role as UserRole,
+    status: row.status as UserStatus,
     passwordHash: row.passwordHash,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -56,6 +57,22 @@ class AuthRepository {
    */
   async touchLastActive(userId: string, now: Date = new Date()): Promise<void> {
     await db.update(users).set({ lastActiveAt: now }).where(eq(users.id, userId));
+  }
+
+  /**
+   * The account's lifecycle status (#267) by id, or null if no such user. A
+   * single-column, PK-indexed read — the per-request enforcement `requireAuth`
+   * does on the access-token path so a suspension BITES before the short-lived
+   * access token expires (the JWT itself carries no status, and there is no
+   * per-request session row on the stateless access path to piggyback on).
+   */
+  async findStatusById(userId: string): Promise<UserStatus | null> {
+    const [row] = await db
+      .select({ status: users.status })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return row ? (row.status as UserStatus) : null;
   }
 }
 
