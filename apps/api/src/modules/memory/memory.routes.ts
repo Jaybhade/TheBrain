@@ -2,7 +2,14 @@ import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { askRequestSchema, captureRequestSchema, importRequestSchema, memoryListQuerySchema, uuid } from '@thebrain/types';
+import {
+  askRequestSchema,
+  captureRequestSchema,
+  importRequestSchema,
+  memoryListQuerySchema,
+  paginationQuerySchema,
+  uuid,
+} from '@thebrain/types';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
 import { FixedWindowRateLimiter, rateLimit } from '../../shared/middleware/rate-limit.js';
@@ -78,9 +85,28 @@ memoryRouter.post(
   asyncHandler(memoryController.reverseSupersession),
 );
 
+// Persisted ask conversations (#265, §05.9). Owner-scoped list + detail + soft
+// delete. Registered BEFORE the `/:id` memory routes so the literal
+// `/conversations` prefix never gets swallowed by the `:id` param route.
+memoryRouter.get(
+  '/conversations',
+  validate({ query: paginationQuerySchema }),
+  asyncHandler(memoryController.listConversations),
+);
+memoryRouter.get(
+  '/conversations/:id',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.getConversation),
+);
+memoryRouter.delete(
+  '/conversations/:id',
+  validate({ params: z.object({ id: uuid }) }),
+  asyncHandler(memoryController.removeConversation),
+);
+
 // Owner-scoped detail (#53). Registered LAST so the param route never shadows
-// the literal `/capture`, `/capture-voice`, `/ask` or `/` routes above. `:id`
-// is validated as a uuid (a non-uuid → 400, not a stray 404).
+// the literal `/capture`, `/capture-voice`, `/ask`, `/conversations` or `/`
+// routes above. `:id` is validated as a uuid (a non-uuid → 400, not a stray 404).
 memoryRouter.get(
   '/:id',
   validate({ params: z.object({ id: uuid }) }),

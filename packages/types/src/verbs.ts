@@ -205,6 +205,53 @@ export const askRequestSchema = z.object({
 });
 export type AskRequest = z.infer<typeof askRequestSchema>;
 
+/* ── PERSISTED CONVERSATIONS (#265, §05.9 follow-on) ─────────────────────── */
+
+/**
+ * A confidence band recorded on a persisted assistant turn (§05.6). Mirrors the
+ * three recall outcomes; `null` on a turn predating the field or a non-answer.
+ */
+export const confidenceBandSchema = z.enum(['answer', 'hedge_clarify', 'miss']);
+export type ConfidenceBand = z.infer<typeof confidenceBandSchema>;
+
+/**
+ * A durable conversation thread (#265). Owned by the user and correlated by the
+ * ask-request `sessionId` (#206) — not a second id. `title` is optional (unset
+ * until a titling pass runs); `lastTurnAt` orders threads newest-first.
+ */
+export const conversationSchema = z.object({
+  id: uuid,
+  userId: uuid,
+  sessionId: uuid,
+  title: z.string().nullable(),
+  createdAt: isoDateTime,
+  lastTurnAt: isoDateTime,
+});
+export type Conversation = z.infer<typeof conversationSchema>;
+
+/**
+ * A persisted turn in a conversation (#265). `role` is the speaker; assistant
+ * turns carry the `citedMemoryIds` that grounded the answer and the §05.6
+ * `confidenceBand`. Cited ids may dangle (point at tombstoned memories) — the
+ * store tolerates this rather than cascading (like #259).
+ */
+export const persistedConversationTurnSchema = z.object({
+  id: uuid,
+  conversationId: uuid,
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  citedMemoryIds: z.array(uuid),
+  confidenceBand: confidenceBandSchema.nullable(),
+  createdAt: isoDateTime,
+});
+export type PersistedConversationTurn = z.infer<typeof persistedConversationTurnSchema>;
+
+/** A conversation plus its turns, oldest-first (the detail endpoint payload). */
+export const conversationDetailSchema = conversationSchema.extend({
+  turns: z.array(persistedConversationTurnSchema),
+});
+export type ConversationDetail = z.infer<typeof conversationDetailSchema>;
+
 /** A retrieved memory plus why it surfaced. */
 export const citationSchema = z.object({
   memory: memorySummarySchema,

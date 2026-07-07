@@ -509,7 +509,72 @@ export const recallCoactivation = pgTable(
   (table) => [index('recall_coactivation_user_idx').on(table.userId)],
 );
 
+/**
+ * Persisted ask conversations (§05.9 follow-on, #265). One row per durable ask
+ * thread, owned by the user. The `session_id` is the SAME correlator the ask
+ * request already carries (#206, §05.9) — we do NOT invent a second id; a new
+ * `sessionId` opens a conversation, a reused one appends turns to it. A unique
+ * `(user_id, session_id)` index makes "open-or-reuse" a single owner-scoped
+ * lookup and prevents two threads sharing a session under a user. `last_turn_at`
+ * tracks the most recent turn so the list can order newest-first cheaply.
+ *
+ * Tombstoned on delete (§2.3) — `status='tombstoned'` + `deleted_at`; the request
+ * path NEVER hard-deletes (the audited purge job owns hard removal). Rows stay
+ * on-box (Postgres): turn text may derive from private memories, but it never
+ * leaves for a third-party provider, so the privacy fence (§2.2) is not implicated.
+ */
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // The ask-request session id (#206) — the thread correlator, not a new id.
+    sessionId: uuid('session_id').notNull(),
+    title: text('title'),
+    // Lifecycle (§2.3): 'active' | 'tombstoned'. Soft-delete only in the request path.
+    status: text('status').notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    // Bumped on every appended turn so newest-first ordering is a plain column sort.
+    lastTurnAt: timestamp('last_turn_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (table) => [
+    // Owner-scoped "open-or-reuse this session" lookup + one thread per session/user.
+    uniqueIndex('conversations_user_session_idx').on(table.userId, table.sessionId),
+    index('conversations_user_last_turn_idx').on(table.userId, table.lastTurnAt),
+  ],
+);
+
+/**
+ * A single turn in a persisted ask conversation (#265). `role` is 'user' (the
+ * question) or 'assistant' (the grounded answer). Assistant turns record the
+ * `cited_memory_ids` that grounded the answer and the §05.6 `confidence_band`.
+ * Deliberately NO FK on `cited_memory_ids` — the ids reference tombstonable
+ * memories, so we tolerate dangling ids rather than cascade (mirrors #259's
+ * recall_coactivation). Ordered within a thread by `created_at`.
+ */
+export const conversationTurns = pgTable(
+  'conversation_turns',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(),
+    content: text('content').notNull(),
+    // The cited memory ids that grounded an assistant turn. No FK: see table doc.
+    citedMemoryIds: uuid('cited_memory_ids').array().notNull().default(sql`'{}'::uuid[]`),
+    confidenceBand: text('confidence_band'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('conversation_turns_conversation_idx').on(table.conversationId, table.createdAt)],
+);
+
 export type UserRow = typeof users.$inferSelect;
+export type ConversationRow = typeof conversations.$inferSelect;
+export type ConversationTurnRow = typeof conversationTurns.$inferSelect;
 export type RecallCoactivationRow = typeof recallCoactivation.$inferSelect;
 export type MemoryRow = typeof memories.$inferSelect;
 export type RefreshTokenRow = typeof refreshTokens.$inferSelect;

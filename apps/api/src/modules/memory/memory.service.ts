@@ -4,6 +4,9 @@ import type {
   AskResponse,
   CaptureRequest,
   CaptureResponse,
+  ConfidenceBand,
+  Conversation,
+  ConversationDetail,
   ImportItemError,
   ImportRequest,
   ImportResponse,
@@ -151,6 +154,28 @@ function fireCoactivationLog(userId: string, memoryIds: string[], askedAt: Date)
   if (memoryIds.length < 2) return;
   void memoryRepository.recordCoactivation(userId, { memoryIds, askedAt }).catch((err) => {
     logger.error({ err, userId, event: 'recall.coactivation-failed' }, 'co-activation log failed');
+  });
+}
+
+/**
+ * Persist this ask exchange to the durable conversation thread (#265, §05.9)
+ * fire-and-forget, AFTER the answer is composed — so appending the question +
+ * answer turns NEVER counts against response latency, mirroring
+ * {@link fireCoactivationLog}. A logging/DB error is swallowed: a failed persist
+ * must not fail a recall that already produced a good answer. Only fires when the
+ * request carried a `sessionId` (the thread correlator, #206) — anonymous/legacy
+ * asks without one keep their client-supplied history and persist nothing.
+ * `now` is injected so the write is off the response path and testable (§2.6).
+ * Rows stay on-box (Postgres): turn text may derive from private memories but is
+ * never sent to a third-party provider, so the privacy fence (§2.2) is not
+ * implicated.
+ */
+function fireConversationPersist(
+  userId: string,
+  input: { sessionId: string; question: string; answer: string; citedMemoryIds: string[]; confidenceBand: ConfidenceBand; now: Date },
+): void {
+  void memoryRepository.appendTurns(userId, input).catch((err) => {
+    logger.error({ err, userId, event: 'recall.conversation-persist-failed' }, 'conversation persist failed');
   });
 }
 
@@ -552,6 +577,43 @@ export const memoryService = {
   },
 
   /**
+   * LIST CONVERSATIONS (#265, §05.9) — the user's persisted ask threads, newest
+   * (most-recently-active) first, paginated. Offset-as-cursor exactly like
+   * {@link list}: fetch `limit + 1` to compute `nextCursor` without a count.
+   * Owner-scoped via the repository; tombstoned threads are excluded.
+   */
+  async listConversations(userId: string, limit: number, cursor?: string): Promise<Paginated<Conversation>> {
+    const offset = decodeCursor(cursor);
+    const rows = await memoryRepository.listConversations(userId, limit + 1, offset);
+    if (rows.length > limit) {
+      return { items: rows.slice(0, limit), nextCursor: String(offset + limit) };
+    }
+    return { items: rows, nextCursor: null };
+  },
+
+  /**
+   * GET CONVERSATION (#265) — one thread + its turns (oldest-first), owner-scoped.
+   * A missing id, one owned by another user, or a tombstoned thread all resolve
+   * to `null` (controller → 404; we never leak another user's thread — the M8
+   * isolation check). Turns may carry dangling cited ids (tombstoned memories);
+   * tolerated like #259.
+   */
+  async getConversation(userId: string, id: string): Promise<ConversationDetail | null> {
+    return memoryRepository.getConversation(userId, id);
+  },
+
+  /**
+   * DELETE CONVERSATION (#265, §2.3) — soft-delete a thread the user owns. Sets
+   * status='tombstoned' + deleted_at; the request path NEVER hard-deletes.
+   * Owner-scoped: a missing/foreign/already-tombstoned thread resolves to
+   * `false` (→ 404, and a repeat delete is idempotent). Returns `true` when a
+   * live thread was tombstoned.
+   */
+  async deleteConversation(userId: string, id: string): Promise<boolean> {
+    return memoryRepository.tombstoneConversation(userId, id);
+  },
+
+  /**
    * Reverse a J1 compaction merge (#203, §08.5) — the inverse of consolidation.
    * Restores the merged fragments to active + recallable and tombstones the merged
    * object. Owner-scoped (the repository bakes in `WHERE user_id`), so a user can
@@ -652,12 +714,25 @@ export const memoryService = {
     // memories), but the model never sees their text.
     const publicHits = hits.filter((h) => !h.memory.isPrivate);
 
-    // Multi-turn context (#55): trim prior turns to the last N within a token
-    // budget. This is the user's OWN prior Q&A text — it never contains other
-    // memories' text and never bypasses the privacy fence above (private
-    // memories are already excluded from `publicHits`). History is context
-    // only; citations still come ONLY from `publicHits`.
-    const history = trimConversationHistory(input.conversationHistory);
+    // Multi-turn context (#55, #265): trim prior turns to the last N within a
+    // token budget. This is the user's OWN prior Q&A text — it never contains
+    // other memories' text and never bypasses the privacy fence above (private
+    // memories are already excluded from `publicHits`). History is context only;
+    // citations still come ONLY from `publicHits`.
+    //
+    // §05.9 server-side hydration (#265): when the request carries a known
+    // `sessionId` but no/short client history, the SERVER copy of the thread
+    // wins — hydrate the persisted turns so a follow-up ask with empty client
+    // history still answers in context. A client that DOES supply history keeps
+    // it (anonymous/legacy callers, and clients that hold their own transcript).
+    // Owner-scoped (the repository bakes in `WHERE user_id`), so another user's
+    // session id hydrates nothing.
+    const clientHistory = input.conversationHistory ?? [];
+    const rawHistory =
+      input.sessionId && clientHistory.length === 0
+        ? await memoryRepository.getTurnsForSession(userId, input.sessionId)
+        : clientHistory;
+    const history = trimConversationHistory(rawHistory);
 
     // Ground the answer in the public (non-private) retrieved memories only.
     // Recall routes through the STRONG class (ADR-0002 §12): it runs per query,
@@ -698,6 +773,22 @@ export const memoryService = {
     // response path. Uses `now` (the request instant) as `askedAt`. Skips solo
     // citations (a single id co-activates with nothing).
     fireCoactivationLog(userId, citationHits.map((h) => h.memory.id), now);
+
+    // §05.9 durable conversation (#265): persist the question + answer turns to
+    // the session's thread — fire-and-forget, AFTER the answer, off the latency
+    // path (like the co-activation log). Only when the request carried a
+    // `sessionId` (the thread correlator, #206). Records the cited ids + the
+    // §05.6 confidence band on the assistant turn.
+    if (input.sessionId) {
+      fireConversationPersist(userId, {
+        sessionId: input.sessionId,
+        question: input.query,
+        answer,
+        citedMemoryIds: citationHits.map((h) => h.memory.id),
+        confidenceBand: bandFor(confidence),
+        now,
+      });
+    }
 
     return {
       answer,
