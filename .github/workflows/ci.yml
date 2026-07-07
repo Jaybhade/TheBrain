@@ -58,3 +58,27 @@ jobs:
           DATABASE_URL: postgres://thebrain:thebrain@localhost:5432/thebrain
           JWT_ACCESS_SECRET: ci-access-secret
           JWT_REFRESH_SECRET: ci-refresh-secret
+
+      # Recall-quality regression gate (#257, epic #22, §12.4). The gate ITSELF is
+      # regression-gate.test.ts, already enforced by `pnpm test` above (fails the
+      # job on a >2pt recall drop). This step is ADVISORY visibility only: it
+      # re-runs the hermetic eval and echoes the metric table into the PR job
+      # summary so the number is visible without opening logs. `verify` is not a
+      # required check (M4), so making the gate *block* merge is an operator call
+      # (add `verify` to branch protection). continue-on-error keeps this echo
+      # step from ever masking the authoritative pass/fail in `pnpm test`.
+      - name: Recall eval — metric line (advisory)
+        if: always()
+        continue-on-error: true
+        run: |
+          echo "### Recall-quality eval (#257)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          pnpm --filter @thebrain/api exec vitest run \
+            src/modules/memory/recall/eval/regression-gate.test.ts \
+            --disable-console-intercept 2>&1 \
+            | grep -E '^\| ' >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        env:
+          DATABASE_URL: postgres://thebrain:thebrain@localhost:5432/thebrain
+          JWT_ACCESS_SECRET: ci-access-secret
+          JWT_REFRESH_SECRET: ci-refresh-secret

@@ -1,0 +1,12 @@
+{
+  "$comment": "Committed recall-quality baseline for the CI regression gate (#257, epic #22, §12.4). Numbers are the FULL read-path machine's scores over the hermetic seed corpus + held-out question set (see graph-vs-vector.ts / .test.ts). The gate in regression-gate.test.ts fails if a metric drops below baseline - epsilon. To update after an intended change: re-run the eval, paste the new full-machine numbers here in the SAME PR (reviewed diff, not an auto-ratchet), and update RESULTS.md. Do NOT lower these to make a red gate pass.",
+  "k": 5,
+  "questionCount": 15,
+  "associativeCount": 5,
+  "epsilon": 0.02,
+  "metrics": {
+    "recallAtK": 0.92,
+    "associativeRecallAtK": 0.76,
+    "answerCorrect": 0.7333333333333333
+  }
+}

@@ -61,3 +61,49 @@ spreading-activation walk reach them.
 **Verdict:** the Phase-1 "graph-walk beats vector" exit criterion is met on this
 held-out set — decisively against the offline vector doorway, and materially even
 against a generous lexical baseline, driven entirely by associative recall.
+
+---
+
+## CI regression gate (#257, epic #22, §12.4)
+
+Recall quality is now a number CI recomputes on every PR and refuses to let
+regress. The committed floor is **`recall-baseline.json`**; the gate is an
+ordinary Vitest test — **`regression-gate.test.ts`** — so it runs inside the
+existing `verify` job (`pnpm test`), needing no separate CI infrastructure.
+
+The gate fails if any tracked full-machine metric drops below
+`baseline − epsilon` (currently `epsilon = 0.02`, i.e. a >2-point recall drop):
+
+| metric | committed floor |
+| --- | --- |
+| overall recall@5 | 0.92 |
+| associative recall@5 | 0.76 |
+| answer-correct (top-1) | 0.7333 |
+
+It is deterministic and offline (fixtures + fake providers, no DB/network), so
+it is a stable gate, not a flake. It does **not** auto-ratchet: an improving PR
+updates the baseline in the same reviewed diff.
+
+> **Advisory until branch protection changes (M4).** The `verify` check is not a
+> required status on this repo, so a red gate does not *block* merge today — it is
+> visible-but-advisory. Making it blocking is an operator call (add `verify` to
+> branch protection). A dedicated advisory step in `.github/workflows/ci.yml`
+> also echoes the metric line into the GitHub job summary so the number is visible
+> on every PR without opening logs.
+
+### Updating the baseline (intentional changes only)
+
+When a PR *intentionally* changes retrieval behaviour (doorways, fusion, rerank,
+confidence, the corpus, or the question set), update the floor in the same PR so
+the reviewed diff shows the recall delta:
+
+1. Re-run the eval and read the new full-machine numbers:
+   ```
+   pnpm --filter @thebrain/api exec vitest run src/modules/memory/recall/eval
+   ```
+   (the gate test logs a `[recall regression gate]` metric table).
+2. Paste the new `recallAtK` / `associativeRecallAtK` / `answerCorrect` into
+   `recall-baseline.json` under `metrics`, and update the table above.
+3. If you changed the question set, also update `questionCount` /
+   `associativeCount` (the gate asserts these match `EVAL_QUESTIONS`).
+4. Never lower a number just to turn a red gate green — that defeats the gate.
