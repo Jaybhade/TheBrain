@@ -113,9 +113,23 @@ export async function runSupervised(
       continue;
     }
 
+    // Token pre-guard (#239, §Q3): a hop whose contract cost EXCEEDS the remaining
+    // token budget is NOT started — return partial rather than over-run the pool.
+    // (hopsLeft is guarded in nextHop.) This is the precise gate the post-hoc
+    // tokensLeft check can't give: we never begin a call we can't afford.
+    const cost = agent.contract.tokenBudget.in + agent.contract.tokenBudget.out;
+    if (cost > state.budget.tokensLeft) {
+      state.partial = true;
+      logger.warn(
+        { agent: hop.agent, intent: state.intent, cost, tokensLeft: state.budget.tokensLeft, traceId: state.traceId },
+        'supervisor: next hop exceeds token budget → partial',
+      );
+      return state;
+    }
+
     // Debit budget BEFORE the call so an over-budget plan can never over-run.
     state.budget.hopsLeft -= 1;
-    state.budget.tokensLeft -= agent.contract.tokenBudget.in + agent.contract.tokenBudget.out;
+    state.budget.tokensLeft -= cost;
     logger.info(
       {
         agent: hop.agent,
