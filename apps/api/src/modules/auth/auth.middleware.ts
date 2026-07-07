@@ -14,11 +14,36 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 
-/** Requires `req.user` to hold one of the given roles. Use after requireAuth. */
+/**
+ * Role rank — higher outranks lower. A user's role satisfies any required role
+ * at or below its own rank, so `superadmin` implies `admin` implies `user`.
+ * Unknown roles rank -1 and satisfy nothing.
+ */
+const ROLE_RANK: Record<UserRole, number> = { user: 0, admin: 1, superadmin: 2 };
+
+function rankOf(role: string): number {
+  return role in ROLE_RANK ? ROLE_RANK[role as UserRole] : -1;
+}
+
+/**
+ * Pure predicate: does `held` satisfy a route requiring any of `required`?
+ * True when the held role outranks or equals at least one required role
+ * (role hierarchy — superadmin satisfies an `admin`-gated route).
+ */
+export function roleSatisfies(held: string, required: readonly UserRole[]): boolean {
+  const heldRank = rankOf(held);
+  return required.some((r) => heldRank >= ROLE_RANK[r]);
+}
+
+/**
+ * Requires `req.user`'s role to satisfy one of the given roles by hierarchy.
+ * `requireRole('admin')` accepts `admin` and `superadmin`;
+ * `requireRole('superadmin')` accepts only `superadmin`. Use after requireAuth.
+ */
 export function requireRole(...roles: UserRole[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) throw ApiError.unauthorized();
-    if (!roles.includes(req.user.role)) throw ApiError.forbidden('Insufficient role');
+    if (!roleSatisfies(req.user.role, roles)) throw ApiError.forbidden('Insufficient role');
     next();
   };
 }
