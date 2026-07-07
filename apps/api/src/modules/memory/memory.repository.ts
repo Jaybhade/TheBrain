@@ -1,17 +1,32 @@
-import { and, count, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type {
   CaptureSource,
+  ConfidenceBand,
+  Conversation,
+  ConversationDetail,
   EncodeState,
   Entity,
   Memory,
   MemoryStatus,
   MemoryType,
   MemoryTypeAttrs,
+  PersistedConversationTurn,
   Provenance,
   Tier,
 } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { entities, importBatches, memories, memoryEntities, recallCoactivation, type MemoryRow } from '../../db/schema.js';
+import {
+  conversations,
+  conversationTurns,
+  entities,
+  importBatches,
+  memories,
+  memoryEntities,
+  recallCoactivation,
+  type ConversationRow,
+  type ConversationTurnRow,
+  type MemoryRow,
+} from '../../db/schema.js';
 
 /**
  * Postgres-backed memory store (Drizzle + pgvector). Scoped by user on every
@@ -51,6 +66,31 @@ function toMemory(row: MemoryRow): Memory {
     lastAccessedAt: row.lastAccessedAt ? row.lastAccessedAt.toISOString() : null,
     heatAt: row.heatAt ? row.heatAt.toISOString() : null,
     tierChangedAt: row.tierChangedAt ? row.tierChangedAt.toISOString() : null,
+  };
+}
+
+/** Map a conversation row → the camelCase `Conversation` contract (#265). */
+function toConversation(row: ConversationRow): Conversation {
+  return {
+    id: row.id,
+    userId: row.userId,
+    sessionId: row.sessionId,
+    title: row.title,
+    createdAt: row.createdAt.toISOString(),
+    lastTurnAt: row.lastTurnAt.toISOString(),
+  };
+}
+
+/** Map a turn row → the `PersistedConversationTurn` contract (#265). */
+function toConversationTurn(row: ConversationTurnRow): PersistedConversationTurn {
+  return {
+    id: row.id,
+    conversationId: row.conversationId,
+    role: row.role as PersistedConversationTurn['role'],
+    content: row.content,
+    citedMemoryIds: row.citedMemoryIds,
+    confidenceBand: (row.confidenceBand as ConfidenceBand | null) ?? null,
+    createdAt: row.createdAt.toISOString(),
   };
 }
 
@@ -793,6 +833,136 @@ class MemoryRepository {
       memoryIds,
       askedAt,
     });
+  }
+
+  /**
+   * Append one ask exchange to a persisted conversation (#265, §05.9). Opens the
+   * conversation on the first turn of a `sessionId` and appends on reuse — a
+   * single owner-scoped upsert on the unique `(user_id, session_id)` index makes
+   * "open-or-reuse" atomic (no read-then-insert race under parallel asks). Both
+   * the user (question) and assistant (answer) turns are written, and
+   * `last_turn_at` is bumped to `now` so the thread sorts newest-first. Owner-scoped
+   * via `userId` (invariant §2.1); `now` is injected so the write is testable and
+   * off the response path (invariant §2.6). A conversation tombstoned by the owner
+   * is revived to `active` on a new turn (the session is being used again).
+   */
+  async appendTurns(
+    userId: string,
+    input: {
+      sessionId: string;
+      question: string;
+      answer: string;
+      citedMemoryIds: string[];
+      confidenceBand: ConfidenceBand;
+      now: Date;
+    },
+  ): Promise<void> {
+    const { sessionId, question, answer, citedMemoryIds, confidenceBand, now } = input;
+    await db.transaction(async (tx) => {
+      const [conversation] = await tx
+        .insert(conversations)
+        .values({ userId, sessionId, status: 'active', createdAt: now, lastTurnAt: now })
+        .onConflictDoUpdate({
+          target: [conversations.userId, conversations.sessionId],
+          set: { lastTurnAt: now, status: 'active', deletedAt: null },
+        })
+        .returning({ id: conversations.id });
+      const conversationId = conversation!.id;
+      await tx.insert(conversationTurns).values([
+        { conversationId, role: 'user', content: question, citedMemoryIds: [], confidenceBand: null, createdAt: now },
+        {
+          conversationId,
+          role: 'assistant',
+          content: answer,
+          citedMemoryIds,
+          confidenceBand,
+          createdAt: now,
+        },
+      ]);
+    });
+  }
+
+  /**
+   * Hydrate a session's persisted turns as recall context (#265, §05.9), oldest
+   * first — the server copy of the thread, so a follow-up ask with empty client
+   * history still answers in context. Owner-scoped: joins turns to the caller's
+   * ACTIVE conversation for `sessionId`, so another user's (or a tombstoned)
+   * thread returns `[]`. Returns the `{ role, content }` shape the trimmer/prompt
+   * consume; citations/bands are not part of LLM context.
+   */
+  async getTurnsForSession(
+    userId: string,
+    sessionId: string,
+  ): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
+    const rows = await db
+      .select({ role: conversationTurns.role, content: conversationTurns.content })
+      .from(conversationTurns)
+      .innerJoin(conversations, eq(conversationTurns.conversationId, conversations.id))
+      .where(
+        and(
+          eq(conversations.userId, userId),
+          eq(conversations.sessionId, sessionId),
+          eq(conversations.status, 'active'),
+        ),
+      )
+      .orderBy(asc(conversationTurns.createdAt));
+    return rows.map((r) => ({ role: r.role as 'user' | 'assistant', content: r.content }));
+  }
+
+  /**
+   * List a user's active conversations, newest-first (#265), paginated by an
+   * offset-as-cursor `offset`/`limit` — the same contract as {@link listByUser}.
+   * Owner-scoped via `userId`; tombstoned threads are excluded. Ordered by
+   * `last_turn_at DESC` (the most recently active thread first).
+   */
+  async listConversations(userId: string, limit: number, offset = 0): Promise<Conversation[]> {
+    const rows = await db
+      .select()
+      .from(conversations)
+      .where(and(eq(conversations.userId, userId), eq(conversations.status, 'active')))
+      .orderBy(desc(conversations.lastTurnAt), desc(conversations.id))
+      .limit(limit)
+      .offset(offset);
+    return rows.map(toConversation);
+  }
+
+  /**
+   * Fetch one conversation + its turns (oldest-first), owner-scoped (#265). A
+   * missing id, one owned by another user, or a tombstoned thread all resolve to
+   * `null` (the controller maps that to 404 — we never leak another user's thread,
+   * the M8 isolation check). Turns may carry dangling `citedMemoryIds` pointing at
+   * tombstoned memories; that is tolerated (like #259) — we return the ids as-is.
+   */
+  async getConversation(userId: string, id: string): Promise<ConversationDetail | null> {
+    const [conversation] = await db
+      .select()
+      .from(conversations)
+      .where(and(eq(conversations.id, id), eq(conversations.userId, userId), eq(conversations.status, 'active')))
+      .limit(1);
+    if (!conversation) return null;
+    const turnRows = await db
+      .select()
+      .from(conversationTurns)
+      .where(eq(conversationTurns.conversationId, id))
+      .orderBy(asc(conversationTurns.createdAt));
+    return { ...toConversation(conversation), turns: turnRows.map(toConversationTurn) };
+  }
+
+  /**
+   * Soft-delete a conversation the user owns (#265, §2.3): flip `status` to
+   * 'tombstoned' + stamp `deleted_at`. The request path NEVER hard-deletes (the
+   * audited purge job owns that). Owner-scoped: a missing thread, one owned by
+   * someone else, or one already tombstoned all resolve to `false` (→ 404, and a
+   * repeat delete is a no-op). Turns are retained with the tombstoned parent.
+   */
+  async tombstoneConversation(userId: string, id: string): Promise<boolean> {
+    const now = new Date();
+    const updated = await db
+      .update(conversations)
+      .set({ status: 'tombstoned', deletedAt: now })
+      .where(and(eq(conversations.id, id), eq(conversations.userId, userId), eq(conversations.status, 'active')))
+      .returning({ id: conversations.id });
+    return updated.length > 0;
   }
 
   /**

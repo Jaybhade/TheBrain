@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { ImportRequest, MemoryListQuery } from '@thebrain/types';
+import type { ImportRequest, MemoryListQuery, PaginationQuery } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { logger } from '../../shared/logger.js';
@@ -63,6 +63,42 @@ export const memoryController = {
     // delegates to the same service method); the supervisor adds budget + trace.
     const result = await supervisedAsk({ userId: userId(req), payload: req.body });
     return ok(res, result);
+  },
+
+  /**
+   * GET /memory/conversations — the user's persisted ask threads (#265, §05.9),
+   * newest-first, paginated. Owner-scoped; tombstoned threads excluded.
+   */
+  async listConversations(req: Request, res: Response) {
+    const { limit, cursor } = req.query as unknown as PaginationQuery;
+    const page = await memoryService.listConversations(userId(req), limit, cursor);
+    return ok(res, page);
+  },
+
+  /**
+   * GET /memory/conversations/:id — one thread + its turns (#265). The route
+   * validates `:id` is a uuid. A missing thread OR one owned by another user
+   * returns 404 (never 403 — we don't leak the existence of someone else's
+   * thread; the M8 isolation check).
+   */
+  async getConversation(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const conversation = await memoryService.getConversation(userId(req), id);
+    if (!conversation) throw ApiError.notFound('Conversation not found');
+    return ok(res, conversation);
+  },
+
+  /**
+   * DELETE /memory/conversations/:id — soft-delete a thread (#265, §2.3). Sets
+   * status='tombstoned' (never a hard DELETE); owner-scoped, so a missing thread,
+   * another user's, or an already-tombstoned one all return 404. 204 on success.
+   */
+  async removeConversation(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const deleted = await memoryService.deleteConversation(userId(req), id);
+    if (!deleted) throw ApiError.notFound('Conversation not found');
+    res.status(204).end();
+    return;
   },
 
   /**

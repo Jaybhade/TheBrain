@@ -1,7 +1,7 @@
 import { PgBoss, type Job } from 'pg-boss';
 import { and, eq, lt } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { memories, recallCoactivation } from '../../db/schema.js';
+import { conversations, memories, recallCoactivation } from '../../db/schema.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 
@@ -39,6 +39,8 @@ export interface PurgeSummary {
   purgedIds: string[];
   /** How many recall co-activation rows were TTL'd out (§08.8, #259). */
   purgedCoactivationCount: number;
+  /** How many tombstoned conversations were hard-deleted past-retention (#265). */
+  purgedConversationCount: number;
 }
 
 /**
@@ -84,12 +86,21 @@ export async function runPurge(
     .where(lt(recallCoactivation.askedAt, cutoff))
     .returning({ id: recallCoactivation.id });
 
+  // Persisted conversations (#265, §05.9) follow the same soft-delete → audited
+  // hard-delete lifecycle as memories: a tombstoned thread past-retention is
+  // hard-deleted here (its turns cascade via the FK). Same strict `< cutoff`.
+  const removedConversations = await db
+    .delete(conversations)
+    .where(and(eq(conversations.status, 'tombstoned'), lt(conversations.deletedAt, cutoff)))
+    .returning({ id: conversations.id });
+
   const summary: PurgeSummary = {
     cutoff: cutoff.toISOString(),
     retentionDays,
     purgedCount: purgedIds.length,
     purgedIds,
     purgedCoactivationCount: removedCoactivation.length,
+    purgedConversationCount: removedConversations.length,
   };
 
   // Audit log: count + ids of every permanently removed memory.
@@ -98,6 +109,7 @@ export async function runPurge(
       purgedCount: summary.purgedCount,
       purgedIds,
       purgedCoactivationCount: summary.purgedCoactivationCount,
+      purgedConversationCount: summary.purgedConversationCount,
       cutoff: summary.cutoff,
       retentionDays,
     },

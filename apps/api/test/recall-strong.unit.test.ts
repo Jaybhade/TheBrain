@@ -26,6 +26,9 @@ vi.mock('../src/modules/memory/memory.repository.js', () => ({
     findSeedEntities: async () => [],
     // #259: ask() fire-and-forgets the co-activation log; stub so it's a no-op.
     recordCoactivation: async () => {},
+    // #265: ask() may hydrate + persist conversation turns; stubs so it's a no-op.
+    getTurnsForSession: async () => [],
+    appendTurns: async () => {},
   },
 }));
 
