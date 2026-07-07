@@ -4,6 +4,7 @@ import type { LlmProvider } from './provider.js';
 import { FakeLlmProvider } from './fake.provider.js';
 import { ClaudeProvider } from './claude.provider.js';
 import { OpenAiLlmProvider } from './openai.provider.js';
+import { DEFAULT_OLLAMA_MODEL, OllamaLlmProvider } from './ollama.provider.js';
 
 export type {
   LlmProvider,
@@ -21,6 +22,7 @@ export {
 export { FakeLlmProvider } from './fake.provider.js';
 export { ClaudeProvider } from './claude.provider.js';
 export { OpenAiLlmProvider, parseRecallResponse } from './openai.provider.js';
+export { OllamaLlmProvider } from './ollama.provider.js';
 
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
@@ -42,6 +44,16 @@ function buildProvider(): LlmProvider {
   if (explicit === 'fake') {
     logger.info({ provider: 'fake' }, 'recall LLM provider selected');
     return new FakeLlmProvider();
+  }
+
+  // Local Ollama for offline dev (explicit-only, never inferred). On-box, so the
+  // provider reports isThirdParty=false and the privacy fence may route private
+  // memories through it — see OllamaLlmProvider. Never hit in tests (the suite
+  // pins LLM_PROVIDER=fake).
+  if (explicit === 'ollama') {
+    const model = env.OLLAMA_LLM_MODEL ?? DEFAULT_OLLAMA_MODEL;
+    logger.info({ provider: 'ollama', model, baseUrl: env.OLLAMA_BASE_URL }, 'recall LLM provider selected');
+    return new OllamaLlmProvider(env.OLLAMA_BASE_URL, model);
   }
 
   // Claude: explicit, or inferred when no provider is forced and its key is set.

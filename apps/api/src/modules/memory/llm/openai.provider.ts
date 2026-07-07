@@ -15,7 +15,10 @@ import {
   type ReconstructResult,
 } from './provider.js';
 
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+/** Default OpenAI cloud base. Overridable so an OpenAI-compatible endpoint
+ * (e.g. a local Ollama daemon, see {@link OllamaLlmProvider}) can reuse this
+ * provider's exact wire format by only repointing the base URL. */
+const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
 /**
  * Grounding system prompt shared with the Claude provider: answer ONLY from the
@@ -87,15 +90,35 @@ function tryParse(text: string): { answer: string; usedIds: string[] } | null {
  * request JSON output via `response_format`. usedIds is intersected with the
  * provided ids so a hallucinated id can never become a citation (§ 13.5).
  */
+/**
+ * Construction options for {@link OpenAiLlmProvider}. Defaults reproduce the
+ * OpenAI cloud provider exactly; subclasses/callers override them to target an
+ * OpenAI-compatible endpoint (see {@link OllamaLlmProvider}).
+ */
+export interface OpenAiLlmProviderOptions {
+  /** Base URL up to `/v1` (no trailing `/chat/completions`). Default: OpenAI cloud. */
+  readonly baseUrl?: string;
+  /**
+   * Whether calls leave the box to a third party (privacy fence, §2.2). Default
+   * `true` (OpenAI cloud). A local, on-box endpoint (Ollama) passes `false` so
+   * private memories may be summarized/extracted locally, exactly like the fake.
+   */
+  readonly isThirdParty?: boolean;
+}
+
 export class OpenAiLlmProvider implements LlmProvider {
-  /** Sends text to OpenAI's API — off-box, so private memories are excluded (#112). */
-  readonly isThirdParty = true;
+  /** Whether text is sent off-box to a third party (privacy fence, #112, §2.2). */
+  readonly isThirdParty: boolean;
   private readonly apiKey: string;
   private readonly model: string;
+  /** Fully-qualified chat-completions endpoint, derived from the base URL. */
+  private readonly url: string;
 
-  constructor(apiKey: string, model = 'gpt-4o-mini') {
+  constructor(apiKey: string, model = 'gpt-4o-mini', options: OpenAiLlmProviderOptions = {}) {
     this.apiKey = apiKey;
     this.model = model;
+    this.url = `${options.baseUrl ?? OPENAI_BASE_URL}/chat/completions`;
+    this.isThirdParty = options.isThirdParty ?? true;
   }
 
   async answer(
@@ -112,7 +135,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     // from the memory ids below.
     const userContent = `${formatHistoryBlock(history)}Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -165,7 +188,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const userContent =
       `${formatHistoryBlock(history)}Evidence:\n\n${formatReconstructEvidence(evidence)}\n\nQuestion: ${query}`;
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -207,7 +230,7 @@ export class OpenAiLlmProvider implements LlmProvider {
       'sentence that captures its essential meaning. Use ONLY information present in the ' +
       'note — never add facts. Output the summary text only, with no preamble or quotes.';
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -240,7 +263,7 @@ export class OpenAiLlmProvider implements LlmProvider {
    * a malformed answer degrades to `agree` (the safe non-destructive default).
    */
   async classifyStance(existing: string, incoming: string): Promise<BeliefStance> {
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -276,7 +299,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const trimmed = text.trim();
     if (!trimmed) return { entities: [], tags: [] };
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

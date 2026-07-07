@@ -39,8 +39,14 @@ const envSchema = z.object({
   // OpenAI chat/SLM model for recall (#48). Used when the OpenAI LLM provider is
   // active; defaults to gpt-4o-mini in the factory when unset.
   OPENAI_LLM_MODEL: z.string().optional(),
-  // Force a specific provider; otherwise the factory infers from the key.
-  LLM_PROVIDER: z.enum(['claude', 'openai', 'fake']).optional(),
+  // Local Ollama (offline dev). Ollama's OpenAI-compatible endpoint; only used
+  // when LLM_PROVIDER=ollama. On-box, so NOT third-party — keep it local.
+  OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434/v1'),
+  // Local model id for the Ollama provider; defaults to a tiny SLM in the factory.
+  OLLAMA_LLM_MODEL: z.string().optional(),
+  // Force a specific provider; otherwise the factory infers from the key. `ollama`
+  // is explicit-only (never inferred) so the fake stays the default offline path.
+  LLM_PROVIDER: z.enum(['claude', 'openai', 'fake', 'ollama']).optional(),
 
   // Voice capture / STT (#6). All optional: with no key set, the encoder falls
   // back to a deterministic FakeTranscriptionProvider so dev/CI/tests run offline.

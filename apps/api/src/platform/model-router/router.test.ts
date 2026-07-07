@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ClaudeProvider,
   FakeLlmProvider,
+  OllamaLlmProvider,
   OpenAiLlmProvider,
 } from '../../modules/memory/llm/index.js';
 import { MODEL_CLASS_CONFIG, complete, resolve, router } from './index.js';
@@ -61,6 +62,32 @@ describe('model router core', () => {
       const resolved = resolve('strong', NO_KEYS);
       expect(resolved.vendor).toBe('fake');
       expect(resolved.provider).toBeInstanceOf(FakeLlmProvider);
+    });
+  });
+
+  describe('local-dev override: LLM_PROVIDER=ollama routes EVERY class on-box', () => {
+    // Real vendor keys are present, yet the ollama override must win for BOTH
+    // classes — offline dev never reaches a cloud vendor (mirrors the fake path).
+    const OLLAMA_KEYS = { ...BOTH_KEYS, LLM_PROVIDER: 'ollama' as const, OLLAMA_LLM_MODEL: 'gemma3:1b' };
+
+    it("routes 'fast' (ingest) to a local Ollama model despite real keys", () => {
+      const resolved = resolve('fast', OLLAMA_KEYS);
+      expect(resolved.vendor).toBe('ollama');
+      expect(resolved.model).toBe('gemma3:1b');
+      expect(resolved.provider).toBeInstanceOf(OllamaLlmProvider);
+    });
+
+    it("routes 'strong' (recall) to a local Ollama model despite real keys", () => {
+      const resolved = resolve('strong', OLLAMA_KEYS);
+      expect(resolved.vendor).toBe('ollama');
+      expect(resolved.provider).toBeInstanceOf(OllamaLlmProvider);
+    });
+
+    it('the local Ollama provider is on-box (isThirdParty=false) — fence may use it', () => {
+      // §2.2: private memories may only reach a NON-third-party provider. Ollama
+      // is local, so the fence must see isThirdParty=false.
+      const resolved = resolve('fast', OLLAMA_KEYS);
+      expect(resolved.provider.isThirdParty).toBe(false);
     });
   });
 

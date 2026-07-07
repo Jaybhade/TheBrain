@@ -22,8 +22,10 @@ import type { LlmProvider } from '../../modules/memory/llm/index.js';
 import {
   ClaudeProvider,
   FakeLlmProvider,
+  OllamaLlmProvider,
   OpenAiLlmProvider,
 } from '../../modules/memory/llm/index.js';
+import { DEFAULT_OLLAMA_MODEL } from '../../modules/memory/llm/ollama.provider.js';
 import {
   BudgetTracker,
   type BudgetRoute,
@@ -99,14 +101,17 @@ export interface ProviderKeys {
    * the ambient env. ADR-0002 commits the router to "preserve the seam's current
    * behaviour"; honouring this flag is that guarantee.
    */
-  readonly LLM_PROVIDER?: 'claude' | 'openai' | 'fake';
+  readonly LLM_PROVIDER?: 'claude' | 'openai' | 'fake' | 'ollama';
+  /** Local Ollama endpoint + model, used only when `LLM_PROVIDER='ollama'`. */
+  readonly OLLAMA_BASE_URL?: string;
+  readonly OLLAMA_LLM_MODEL?: string;
 }
 
 /** The outcome of resolving a class: the live provider plus what it resolved TO. */
 export interface ResolvedModel {
   readonly class: ModelClass;
-  /** The resolved vendor, or `'fake'` when no rung's key was present (offline). */
-  readonly vendor: ModelVendor | 'fake';
+  /** The resolved vendor, `'fake'` (offline) or `'ollama'` (local dev override). */
+  readonly vendor: ModelVendor | 'fake' | 'ollama';
   /** The model id the provider was built with (empty for the fake). */
   readonly model: string;
   /** The live provider instance to call (built from the existing seam). */
@@ -140,6 +145,16 @@ export function resolve(modelClass: ModelClass, keys: ProviderKeys = env): Resol
   if (keys.LLM_PROVIDER === 'fake') {
     logger.info({ class: modelClass, vendor: 'fake' }, 'model router forced to fake (LLM_PROVIDER=fake)');
     return { class: modelClass, vendor: 'fake', model: '', provider: new FakeLlmProvider() };
+  }
+
+  // Local dev override (mirrors the fake short-circuit): `LLM_PROVIDER=ollama`
+  // routes EVERY class — including ingest (`fast`) and recall (`strong`) — to a
+  // local Ollama model, so offline dev never reaches a cloud vendor even with a
+  // real API key in ambient env. On-box, so it honours the privacy fence.
+  if (keys.LLM_PROVIDER === 'ollama') {
+    const model = keys.OLLAMA_LLM_MODEL ?? DEFAULT_OLLAMA_MODEL;
+    logger.info({ class: modelClass, vendor: 'ollama', model }, 'model router forced to ollama (LLM_PROVIDER=ollama)');
+    return { class: modelClass, vendor: 'ollama', model, provider: new OllamaLlmProvider(keys.OLLAMA_BASE_URL, model) };
   }
 
   for (const rung of [config.model, ...config.fallback]) {
