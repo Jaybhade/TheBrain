@@ -59,3 +59,29 @@ export async function registerForPushNotifications(): Promise<string | null> {
     return null;
   }
 }
+
+/**
+ * Deep-link a tapped push to the inform feed (#258). Registers an
+ * `expo-notifications` response listener that routes to `/feed` when the user
+ * taps a delivered notification. Same best-effort/lazy-import guard as
+ * {@link registerForPushNotifications}: a no-op in Expo Go / web / on any error,
+ * so it never crashes the app at launch. Returns a cleanup function (or a no-op
+ * one) so the caller can unsubscribe.
+ *
+ * Device-verified later — Expo Go (SDK 53+) cannot exercise the tap path, so the
+ * end-to-end deep link is proven in a dev/production build, not here.
+ */
+export async function registerNotificationTapHandler(onOpenFeed: () => void): Promise<() => void> {
+  try {
+    if (Platform.OS === 'web') return () => {};
+    if (Constants.executionEnvironment === 'storeClient') return () => {};
+
+    const Notifications = await import('expo-notifications');
+    const sub = Notifications.addNotificationResponseReceivedListener(() => {
+      onOpenFeed();
+    });
+    return () => sub.remove();
+  } catch {
+    return () => {};
+  }
+}

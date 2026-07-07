@@ -1,8 +1,19 @@
 import { computeHeat, tierForHeat } from '@thebrain/core';
+import type { Notification, NotificationFeedbackOutcome } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
 import { memoryRepository } from '../memory/memory.repository.js';
 import { notificationsRepository } from './notifications.repository.js';
 import { type FeedbackOutcome, applySalienceDelta, reduceTopicFeedback } from './feedback.js';
+
+/**
+ * Map an in-app feed rating (#258) onto the #120 loop's binary signal: both
+ * `glad` and `engaged` are positive (ENGAGED), `not-useful` is negative
+ * (DISMISSED). `glad` additionally persists as the #204 exit-gate rating event
+ * on the notification row itself (see {@link recordNotificationFeedback}).
+ */
+export function loopOutcomeFor(outcome: NotificationFeedbackOutcome): FeedbackOutcome {
+  return outcome === 'not-useful' ? 'dismissed' : 'engaged';
+}
 
 /**
  * Notification feedback SERVICE (#120, ADR-0004 §07) — applies a delivery outcome
@@ -60,4 +71,41 @@ export async function recordNotificationOutcome(
     'notification outcome recorded (feedback loop #120)',
   );
   return { salience, muteProposals };
+}
+
+/** The result of rating a notification from the in-app feed (#258). */
+export interface FeedbackResult {
+  /** The updated notification row (rating persisted). */
+  notification: Notification;
+  /** The #120 loop result, when the notification was memory-backed and active. */
+  loop: OutcomeResult | null;
+}
+
+/**
+ * Record an in-app feed rating (#258), owner-scoped. Two effects, in order:
+ *   1. persist the rating on the notification row (`feedback_outcome`/`feedback_at`)
+ *      so a `glad` is countable for the #204 exit gate;
+ *   2. feed the #120 loop (salience delta + per-topic multiplier) when the
+ *      notification points at a memory — `glad`/`engaged` → ENGAGED, `not-useful`
+ *      → DISMISSED. A missing/foreign notification returns `null` (invariant §2.1).
+ */
+export async function recordNotificationFeedback(
+  userId: string,
+  notificationId: string,
+  outcome: NotificationFeedbackOutcome,
+  now: Date = new Date(),
+): Promise<FeedbackResult | null> {
+  const notification = await notificationsRepository.recordFeedback(userId, notificationId, outcome, now);
+  if (!notification) return null;
+
+  let loop: OutcomeResult | null = null;
+  if (notification.memoryId) {
+    loop = await recordNotificationOutcome(userId, notification.memoryId, loopOutcomeFor(outcome));
+  }
+
+  logger.info(
+    { userId, notificationId, outcome, memoryId: notification.memoryId },
+    'notification feedback recorded (in-app feed #258)',
+  );
+  return { notification, loop };
 }

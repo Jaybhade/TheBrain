@@ -1,6 +1,8 @@
 import type { Request, Response } from 'express';
+import type { NotificationFeedbackRequest } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
+import { recordNotificationFeedback } from './feedback-service.js';
 import { notificationsRepository } from './notifications.repository.js';
 
 function userId(req: Request): string {
@@ -28,5 +30,17 @@ export const notificationsController = {
     const updated = await notificationsRepository.markDismissed(userId(req), id);
     if (!updated) throw ApiError.notFound('Notification not found');
     return ok(res, updated);
+  },
+
+  /**
+   * POST /notifications/:id/feedback — rate a surfaced notification from the
+   * in-app feed (#258). Persists the rating and feeds the #120 loop.
+   */
+  async feedback(req: Request, res: Response) {
+    const id = req.params.id as string;
+    const { outcome } = req.body as NotificationFeedbackRequest;
+    const result = await recordNotificationFeedback(userId(req), id, outcome);
+    if (!result) throw ApiError.notFound('Notification not found');
+    return ok(res, result);
   },
 };

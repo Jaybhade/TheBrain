@@ -417,6 +417,13 @@ export const notifications = pgTable(
     deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     // Set when the user dismisses it.
     dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+    // The last rating the user gave this surface from the in-app feed (#258):
+    // 'engaged' | 'glad' | 'not-useful'. Feeds the #120 feedback loop; a 'glad'
+    // outcome is the #204 exit-gate rating event, made countable by this column.
+    feedbackOutcome: text('feedback_outcome'),
+    // When that rating was recorded — lets the exit-gate telemetry count
+    // glad-it-told-me events per week without touching the feedback-loop tables.
+    feedbackAt: timestamp('feedback_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

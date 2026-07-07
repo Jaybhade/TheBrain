@@ -99,6 +99,16 @@ export const NOTIFICATION_CLASSES = ['INTERRUPT', 'TIMELY', 'DIGEST', 'SILENT'] 
 export const notificationClassSchema = z.enum(NOTIFICATION_CLASSES);
 export type NotificationClass = z.infer<typeof notificationClassSchema>;
 
+/**
+ * A rating the user gives a surfaced notification from the in-app inform feed
+ * (#258). `engaged` = acted on it, `glad` = "glad it told me" (the #204 exit-gate
+ * rating event), `not-useful` = a thumbs-down. Both `glad` and `engaged` map onto
+ * the #120 feedback loop's ENGAGED signal; `not-useful` maps onto DISMISSED.
+ */
+export const NOTIFICATION_FEEDBACK_OUTCOMES = ['engaged', 'glad', 'not-useful'] as const;
+export const notificationFeedbackOutcomeSchema = z.enum(NOTIFICATION_FEEDBACK_OUTCOMES);
+export type NotificationFeedbackOutcome = z.infer<typeof notificationFeedbackOutcomeSchema>;
+
 export const notificationSchema = z.object({
   id: uuid,
   userId: uuid,
@@ -109,8 +119,16 @@ export const notificationSchema = z.object({
   deliverAt: isoDateTime,
   deliveredAt: isoDateTime.nullable().default(null),
   dismissedAt: isoDateTime.nullable().default(null),
+  feedbackOutcome: notificationFeedbackOutcomeSchema.nullable().default(null),
+  feedbackAt: isoDateTime.nullable().default(null),
 });
 export type Notification = z.infer<typeof notificationSchema>;
+
+/** Body for POST /notifications/:id/feedback (#258) — the rating the user gave. */
+export const notificationFeedbackRequestSchema = z.object({
+  outcome: notificationFeedbackOutcomeSchema,
+});
+export type NotificationFeedbackRequest = z.infer<typeof notificationFeedbackRequestSchema>;
 
 /** Register a device's Expo push token so reminders can be delivered (#9). */
 export const registerTokenRequestSchema = z.object({

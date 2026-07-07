@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { registerTokenRequestSchema } from '@thebrain/types';
+import { notificationFeedbackRequestSchema, registerTokenRequestSchema } from '@thebrain/types';
 import { asyncHandler } from '../../shared/http/async-handler.js';
 import { validate } from '../../shared/middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
@@ -23,4 +23,10 @@ notificationsRouter.post(
   '/:id/dismiss',
   validate({ params: z.object({ id: z.uuid() }) }),
   asyncHandler(notificationsController.dismiss),
+);
+
+notificationsRouter.post(
+  '/:id/feedback',
+  validate({ params: z.object({ id: z.uuid() }), body: notificationFeedbackRequestSchema }),
+  asyncHandler(notificationsController.feedback),
 );
