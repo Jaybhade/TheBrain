@@ -35,6 +35,9 @@ async function rawRequest<T>(path: string, init: RequestInit | undefined, token?
     throw new UnauthorizedError('Unauthorized');
   }
 
+  // 204 No Content (e.g. DELETE soft-delete) carries no body to parse.
+  if (res.status === 204) return undefined as T;
+
   const body = (await res.json()) as ApiResponse<T>;
   if (!body.ok) {
     throw new Error(body.error.message);
@@ -108,6 +111,14 @@ export const api = {
    */
   getMemory(token: string, id: string) {
     return request<Memory>(`/memory/${id}`, undefined, token);
+  },
+  /**
+   * Soft-delete a memory (#208, #111): DELETE /memory/:id → 204. Owner-scoped on
+   * the server (a foreign/unknown id 404s). Tombstones now; the audited purge job
+   * hard-deletes only after the retention window.
+   */
+  deleteMemory(token: string, id: string) {
+    return request<void>(`/memory/${id}`, { method: 'DELETE' }, token);
   },
   getAdminStats(token: string) {
     return request<{

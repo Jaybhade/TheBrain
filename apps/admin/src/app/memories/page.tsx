@@ -442,6 +442,12 @@ export default function MemoriesPage() {
         memory={selected}
         token={token}
         onClose={() => setSelected(null)}
+        onDeleted={(id) => {
+          // Drop the row in place (no refetch) + close the slide-over (#208).
+          setPage(prev => ({ ...prev, items: prev.items.filter(m => m.id !== id) }));
+          setTotal(prev => (prev === null ? prev : Math.max(0, prev - 1)));
+          setSelected(null);
+        }}
       />
     </main>
   );
