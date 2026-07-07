@@ -13,10 +13,25 @@ type HealthData = {
   services: Record<string, { status: string }>;
 };
 
+type ExitGateData = {
+  pctWarmOrCooler: number;
+  dismissalRate30d: number | null;
+  consolidationStreakNights: number;
+  insightsSurfacedLast7d: number;
+  targets: {
+    pctWarmOrCooler: number;
+    dismissalRate30d: number;
+    consolidationStreakNights: number;
+    insightsSurfacedLast7d: number;
+  };
+  caveats: string[];
+};
+
 type StatsData = {
   userCount: number;
   memoryCount: number;
   memoriesByTier: Record<string, number>;
+  exitGate: ExitGateData;
 };
 
 const NATS_URL = process.env.NEXT_PUBLIC_NATS_URL ?? 'http://localhost:8222';
@@ -288,8 +303,115 @@ export default function OpsPage() {
             </div>
           )}
         </div>
+
+        {/* Phase 1 exit gate (§13.2, #204) */}
+        <div
+          style={{
+            background: 'var(--panel)',
+            border: '1px solid rgba(133,149,163,0.2)',
+            borderRadius: 8,
+            padding: '20px 24px',
+            marginTop: 24,
+          }}
+        >
+          <p style={{ fontSize: 12, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.1em', marginBottom: 4 }}>
+            Phase 1 Exit Gate
+          </p>
+          <p style={{ fontSize: 11, color: 'var(--muted)', marginTop: 0, marginBottom: 16 }}>
+            §13.2 criteria that are machine-derivable from live data.
+          </p>
+          {loading || !stats ? (
+            <p style={{ color: 'var(--muted)', fontSize: 14 }}>Loading…</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <GateRow
+                label="Corpus demoted to WARM or cooler"
+                value={`${stats.exitGate.pctWarmOrCooler}%`}
+                target={`> ${stats.exitGate.targets.pctWarmOrCooler}%`}
+                pass={stats.exitGate.pctWarmOrCooler > stats.exitGate.targets.pctWarmOrCooler}
+              />
+              <GateRow
+                label="Notification dismissal rate (30d)"
+                value={stats.exitGate.dismissalRate30d === null ? 'n/a' : `${stats.exitGate.dismissalRate30d}%`}
+                target={`< ${stats.exitGate.targets.dismissalRate30d}%`}
+                pass={
+                  stats.exitGate.dismissalRate30d === null
+                    ? null
+                    : stats.exitGate.dismissalRate30d < stats.exitGate.targets.dismissalRate30d
+                }
+              />
+              <GateRow
+                label="Consolidation nights (consecutive)"
+                value={String(stats.exitGate.consolidationStreakNights)}
+                target={`≥ ${stats.exitGate.targets.consolidationStreakNights}`}
+                pass={stats.exitGate.consolidationStreakNights >= stats.exitGate.targets.consolidationStreakNights}
+              />
+              <GateRow
+                label="Proactive surfacings (7d)"
+                value={String(stats.exitGate.insightsSurfacedLast7d)}
+                target={`≥ ${stats.exitGate.targets.insightsSurfacedLast7d}`}
+                pass={stats.exitGate.insightsSurfacedLast7d >= stats.exitGate.targets.insightsSurfacedLast7d}
+              />
+              {stats.exitGate.caveats.length > 0 && (
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: 'var(--muted)', fontSize: 11, lineHeight: 1.5 }}>
+                  {stats.exitGate.caveats.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       </section>
     </main>
+  );
+}
+
+/**
+ * One §13.2 criterion row: label, live value, target, and a pass/fail/n-a chip.
+ * `pass === null` means the metric is not yet measurable (e.g. no deliveries) —
+ * shown as a neutral "n/a" chip rather than a misleading green or red.
+ */
+function GateRow({
+  label,
+  value,
+  target,
+  pass,
+}: {
+  label: string;
+  value: string;
+  target: string;
+  pass: boolean | null;
+}) {
+  const chip =
+    pass === null
+      ? { text: 'n/a', color: 'var(--muted)' }
+      : pass
+        ? { text: 'pass', color: 'var(--live)' }
+        : { text: 'fail', color: 'var(--accent)' };
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={{ fontSize: 14 }}>{label}</span>
+        <span style={{ fontSize: 11, color: 'var(--muted)' }}>target {target}</span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <span style={{ fontSize: 18, fontWeight: 700 }}>{value}</span>
+        <span
+          style={{
+            fontSize: 11,
+            textTransform: 'uppercase',
+            letterSpacing: '.1em',
+            color: chip.color,
+            border: `1px solid ${chip.color}`,
+            borderRadius: 3,
+            padding: '2px 8px',
+          }}
+        >
+          {chip.text}
+        </span>
+      </div>
+    </div>
   );
 }
 

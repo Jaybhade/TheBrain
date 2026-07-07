@@ -1,7 +1,7 @@
-import { count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
 import type { AdminAuditAction, AdminUserSummary, UserRole } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { adminAuditLog, memories, users } from '../../db/schema.js';
+import { adminAuditLog, consolidationProgress, memories, notifications, users } from '../../db/schema.js';
 
 /**
  * Operator user-management store (#62). All admin-surface reads/writes over the
@@ -58,6 +58,65 @@ class AdminRepository {
         lastActiveAt: r.lastActiveAt ? r.lastActiveAt.toISOString() : null,
       })),
     };
+  }
+
+  /**
+   * Exit-gate notification counts (§13.2, feeds #204) over a trailing window
+   * anchored at `now` (injected so the derivation is deterministic, M10):
+   *   - `delivered`: notifications with a `delivered_at` in the window,
+   *   - `dismissed`: of those, the ones also dismissed.
+   * Admin-plane aggregate over ALL users by design (gated at the route), so no
+   * per-row userId predicate — mirrors `listUsers`.
+   */
+  async notificationOutcomeCounts(
+    since: Date,
+  ): Promise<{ delivered: number; dismissed: number }> {
+    const [row] = await db
+      .select({
+        delivered: count(notifications.deliveredAt),
+        dismissed: count(notifications.dismissedAt),
+      })
+      .from(notifications)
+      .where(and(isNotNull(notifications.deliveredAt), gte(notifications.deliveredAt, since)));
+    return {
+      delivered: Number(row?.delivered ?? 0),
+      dismissed: Number(row?.dismissed ?? 0),
+    };
+  }
+
+  /**
+   * Count of delivered `trigger='insight'` notifications (the J6 proactive-recall
+   * output) delivered on/after `since` — the denominator for §13.2's "≥1 useful
+   * surfacing/week". Admin-plane aggregate over all users.
+   */
+  async insightsSurfacedSince(since: Date): Promise<number> {
+    const [row] = await db
+      .select({ c: count() })
+      .from(notifications)
+      .where(
+        and(
+          eq(notifications.trigger, 'insight'),
+          isNotNull(notifications.deliveredAt),
+          gte(notifications.deliveredAt, since),
+        ),
+      );
+    return Number(row?.c ?? 0);
+  }
+
+  /**
+   * The distinct set of consolidation nights (user-LOCAL `YYYY-MM-DD`) that
+   * reached the completion sentinel (`last_completed_job = 'complete'`). A night
+   * is "completed" once ANY user finished it (quiet-day short-circuits count as
+   * completed, ADR-0008); the pure streak math consumes this set. Admin-plane
+   * aggregate over all users.
+   */
+  async completedConsolidationNights(completeSentinel: string): Promise<string[]> {
+    const rows = await db
+      .selectDistinct({ night: consolidationProgress.night })
+      .from(consolidationProgress)
+      .where(eq(consolidationProgress.lastCompletedJob, completeSentinel))
+      .orderBy(desc(consolidationProgress.night));
+    return rows.map((r) => r.night);
   }
 
   /** Change a user's role. Returns the new role, or null if no such user. */
