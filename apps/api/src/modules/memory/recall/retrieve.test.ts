@@ -18,15 +18,21 @@ function sm(id: string, score: number, over: Partial<Memory> = {}): ScoredMemory
 
 // A LOOKUP query plans BOTH keyword + vector (planner PLAN_TEMPLATES.LOOKUP).
 const LOOKUP_QUERY = 'what is the wifi password';
+// A bare associative query falls through to OPEN — whose plan requests `graph`.
+const OPEN_QUERY = 'priya and the cafe';
 
 function deps(over: Partial<RetrievalDeps> = {}): RetrievalDeps & {
   vector: ReturnType<typeof vi.fn>;
   keyword: ReturnType<typeof vi.fn>;
+  graph: ReturnType<typeof vi.fn>;
+  deriveSeedEntities: ReturnType<typeof vi.fn>;
   rerank: ReturnType<typeof vi.fn>;
 } {
   return {
     vector: vi.fn(async () => [sm('A', 0.9), sm('B', 0.7)]),
     keyword: vi.fn(async () => [sm('B', 5), sm('C', 3)]),
+    graph: vi.fn(async () => [sm('G', 0.5)]),
+    deriveSeedEntities: vi.fn(async () => [] as string[]),
     rerank: vi.fn(async () => new Map<string, number>()),
     ...over,
   } as never;
@@ -97,6 +103,35 @@ describe('retrieveCandidates', () => {
     // hits is capped at limit (1) but the workingSet retains the full fused shortlist.
     expect(result.hits).toHaveLength(1);
     expect(result.workingSet.length).toBeGreaterThan(1);
+  });
+
+  // #248: the graph doorway is wired only when the plan requests it AND the query
+  // names ≥1 known entity; its hits are fused in with the rest.
+  it('wires the graph doorway when an OPEN query yields seed entities, and contributes its hits', async () => {
+    const d = deps({ deriveSeedEntities: vi.fn(async () => ['priya']) as never });
+    const result = await retrieveCandidates(d, { query: OPEN_QUERY, queryVec: [1, 0, 0], limit: 10 });
+
+    expect(d.deriveSeedEntities).toHaveBeenCalledWith(OPEN_QUERY);
+    expect(d.graph).toHaveBeenCalledTimes(1);
+    expect(result.doorwaysUsed).toContain('graph');
+    expect(result.hits.some((h) => h.memory.id === 'G')).toBe(true); // graph-only hit surfaced
+  });
+
+  it('skips the graph doorway cleanly when the query names no known entity (no seeds)', async () => {
+    const d = deps({ deriveSeedEntities: vi.fn(async () => [] as string[]) as never });
+    const result = await retrieveCandidates(d, { query: OPEN_QUERY, queryVec: [1, 0, 0], limit: 10 });
+
+    expect(d.deriveSeedEntities).toHaveBeenCalledTimes(1);
+    expect(d.graph).not.toHaveBeenCalled();
+    expect(result.doorwaysUsed).not.toContain('graph');
+  });
+
+  it('does not wire the graph doorway for a LOOKUP query (plan does not request it)', async () => {
+    const d = deps({ deriveSeedEntities: vi.fn(async () => ['priya']) as never });
+    await retrieveCandidates(d, { query: LOOKUP_QUERY, queryVec: [1, 0, 0], limit: 10 });
+    // LOOKUP plan has no graph doorway → we never even derive seeds for it.
+    expect(d.deriveSeedEntities).not.toHaveBeenCalled();
+    expect(d.graph).not.toHaveBeenCalled();
   });
 
   it('caps the result at `limit`', async () => {

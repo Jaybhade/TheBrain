@@ -97,6 +97,11 @@ function retrievalDeps(userId: string): RetrievalDeps {
     vector: (queryVec, k) => memoryRepository.searchByVector(userId, queryVec, k),
     keyword: async (query, k) =>
       (await memoryRepository.searchByKeyword(userId, query, k)).map((h) => ({ memory: h.memory, score: h.score })),
+    // Graph (γ) doorway (#248): deterministic on-box seed derivation + the
+    // recursive-CTE associative walk, both owner-scoped. No LLM/embedding here.
+    deriveSeedEntities: (query) => memoryRepository.findSeedEntities(userId, query),
+    graph: async (seeds, depth, k) =>
+      (await memoryRepository.searchByGraph(userId, seeds, { depth }, k)).map((h) => ({ memory: h.memory, score: h.score })),
     rerank: async (query, docs) => {
       const provider = getRerankProvider();
       const usable = provider.isThirdParty ? docs.filter((d) => !d.isPrivate) : docs;

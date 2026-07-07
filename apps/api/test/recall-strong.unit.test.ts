@@ -22,6 +22,8 @@ vi.mock('../src/modules/memory/memory.repository.js', () => ({
     searchByVector: async () => [
       { memory: { id: 'm1', text: 'Priya is allergic to peanuts', isPrivate: false }, score: 0.9 },
     ],
+    // #248: ask() derives graph seeds for OPEN queries; no seeds → graph degrades.
+    findSeedEntities: async () => [],
   },
 }));
 

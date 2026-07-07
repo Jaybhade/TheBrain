@@ -42,6 +42,13 @@ export interface RetrievalDeps {
   /** Keyword (Postgres FTS) doorway. */
   keyword(query: string, k: number): Promise<ScoredMemory[]>;
   /**
+   * Graph (γ associative walk) doorway (#248, §05.3). Wired only when the plan
+   * requests `graph` AND the query names ≥1 known entity ({@link deriveSeedEntities}).
+   */
+  graph(seeds: string[], depth: number, k: number): Promise<ScoredMemory[]>;
+  /** Derive graph seed-entity names from the query — deterministic, no LLM (§05.2). */
+  deriveSeedEntities(query: string): Promise<string[]>;
+  /**
    * Cross-encoder rerank of the shortlist → objectId→ce in [0,1]. `isPrivate` is
    * threaded so the wiring can apply the privacy fence (a private summary must
    * never reach a third-party reranker); fenced docs simply get no ce score.
@@ -111,10 +118,22 @@ export async function retrieveCandidates(
       return capture(rows);
     };
   }
-  // On a cache hit the working set stands in for the keyword doorway — skip it
-  // (the "fewer retriever calls" win). On a miss, run it as usual (full fan-out).
+  // On a cache hit the working set stands in for the keyword + graph doorways —
+  // skip them (the "fewer retriever calls" win). On a miss, fan out fully.
   if (!cached) {
     runners.keyword = async () => capture(await deps.keyword(query, RETRIEVE_SHORTLIST));
+
+    // Graph (γ) doorway (#248): wired only when the plan requests it AND the query
+    // names ≥1 known entity. No seeds ⇒ no runner ⇒ runPlan degrades (skips it),
+    // exactly as before. Seed derivation is deterministic + on-box (no LLM/embed).
+    const graphDoorway = plan.doorways.find((d) => d.name === 'graph');
+    if (graphDoorway) {
+      const seeds = await deps.deriveSeedEntities(query);
+      if (seeds.length > 0) {
+        const depth = graphDoorway.depth ?? 2;
+        runners.graph = async () => capture(await deps.graph(seeds, depth, graphDoorway.k ?? RETRIEVE_SHORTLIST));
+      }
+    }
   }
 
   const { results } = await runPlan(plan, runners);
