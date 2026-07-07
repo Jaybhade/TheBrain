@@ -32,6 +32,7 @@ import {
   useAudioRecorder,
 } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import type { CaptureRequest } from '@thebrain/types';
 import { api } from '../src/lib/api';
 import { randomUUID } from '../src/capture/uuid';
@@ -43,6 +44,7 @@ const SLIDE_THRESHOLD = -90;
 type Phase = 'idle' | 'recording' | 'sending' | 'ack' | 'error';
 
 export default function CaptureScreen() {
+  const router = useRouter();
   // ── animation drivers (UI thread) ──────────────────────────────────────
   const dragY = useSharedValue(0); // live vertical drag offset
   const pulse = useSharedValue(0); // 0→1 listening pulse while recording
@@ -240,6 +242,21 @@ export default function CaptureScreen() {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      {/* INFORM feed affordance (#258) — a quiet top-right link, deliberately
+          understated so it never competes with the mic (ui-spec M2). Hidden while
+          recording/composing. */}
+      {!recording && !composing ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open the inform feed"
+          onPress={() => router.push('/feed')}
+          hitSlop={12}
+          style={styles.feedLink}
+        >
+          <Text style={styles.feedLinkText}>inform</Text>
+        </Pressable>
+      ) : null}
+
       {/* The mic — the whole reason this screen exists. */}
       <View style={styles.center} pointerEvents={composing ? 'none' : 'auto'}>
         <View style={styles.micWrap}>
@@ -336,6 +353,19 @@ const MIC = 116;
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: theme.colors.bg },
+  feedLink: {
+    position: 'absolute',
+    top: 60,
+    right: theme.spacing.lg,
+    zIndex: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+  },
+  feedLinkText: {
+    color: theme.colors.inkMuted,
+    fontSize: 13,
+    letterSpacing: 0.6,
+  },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.xl },
   micWrap: { alignItems: 'center', justifyContent: 'center', width: MIC * 2, height: MIC * 2 },
   ring: {

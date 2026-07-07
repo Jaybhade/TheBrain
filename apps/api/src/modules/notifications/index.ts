@@ -16,7 +16,13 @@ export {
   type FeedbackOutcome,
   type TopicFeedbackState,
 } from './feedback.js';
-export { recordNotificationOutcome, type OutcomeResult } from './feedback-service.js';
+export {
+  recordNotificationOutcome,
+  recordNotificationFeedback,
+  loopOutcomeFor,
+  type OutcomeResult,
+  type FeedbackResult,
+} from './feedback-service.js';
 export {
   startDeadlineRampWorker,
   armDeadlineRamp,

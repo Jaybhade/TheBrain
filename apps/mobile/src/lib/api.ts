@@ -4,6 +4,8 @@ import type {
   CaptureRequest,
   CaptureResponse,
   LoginRequest,
+  Notification,
+  NotificationFeedbackOutcome,
   RegisterTokenRequest,
 } from '@thebrain/types';
 
@@ -59,6 +61,30 @@ export const api = {
     return request<{ registered: boolean }>('/notifications/register-token', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  /**
+   * INFORM feed (#258) — the caller's notifications, newest deliver-time first.
+   * Owner-scoped server-side; the client just renders what it's given.
+   */
+  listNotifications() {
+    return request<{ items: Notification[] }>('/notifications');
+  },
+
+  /** Dismiss a notification from the feed (#258). */
+  dismissNotification(id: string) {
+    return request<Notification>(`/notifications/${id}/dismiss`, { method: 'POST' });
+  },
+
+  /**
+   * Rate a notification from the feed (#258): `glad` / `not-useful` (or `engaged`).
+   * Feeds the #120 feedback loop; `glad` is the #204 exit-gate rating event.
+   */
+  rateNotification(id: string, outcome: NotificationFeedbackOutcome) {
+    return request<{ notification: Notification }>(`/notifications/${id}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ outcome }),
     });
   },
 

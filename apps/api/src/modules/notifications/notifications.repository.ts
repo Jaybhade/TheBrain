@@ -1,5 +1,9 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import type { Notification, NotificationTrigger } from '@thebrain/types';
+import type {
+  Notification,
+  NotificationFeedbackOutcome,
+  NotificationTrigger,
+} from '@thebrain/types';
 import { db } from '../../db/client.js';
 import {
   deviceTokens,
@@ -28,6 +32,8 @@ function toNotification(row: NotificationRow): Notification {
     deliverAt: row.deliverAt.toISOString(),
     deliveredAt: row.deliveredAt ? row.deliveredAt.toISOString() : null,
     dismissedAt: row.dismissedAt ? row.dismissedAt.toISOString() : null,
+    feedbackOutcome: (row.feedbackOutcome as NotificationFeedbackOutcome | null) ?? null,
+    feedbackAt: row.feedbackAt ? row.feedbackAt.toISOString() : null,
   };
 }
 
@@ -98,6 +104,26 @@ class NotificationsRepository {
     const [row] = await db
       .update(notifications)
       .set({ dismissedAt: new Date() })
+      .where(and(eq(notifications.id, id), eq(notifications.userId, userId)))
+      .returning();
+    return row ? toNotification(row) : null;
+  }
+
+  /**
+   * Record a feedback rating on a notification, owner-scoped (#258). Persists the
+   * outcome + timestamp on the row so a 'glad' rating is countable for the #204
+   * exit gate. Returns the updated row, or null when the notification is missing
+   * or owned by another user (indistinguishable — invariant §2.1).
+   */
+  async recordFeedback(
+    userId: string,
+    id: string,
+    outcome: NotificationFeedbackOutcome,
+    at: Date = new Date(),
+  ): Promise<Notification | null> {
+    const [row] = await db
+      .update(notifications)
+      .set({ feedbackOutcome: outcome, feedbackAt: at })
       .where(and(eq(notifications.id, id), eq(notifications.userId, userId)))
       .returning();
     return row ? toNotification(row) : null;

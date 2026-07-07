@@ -3,6 +3,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from '../src/auth/AuthContext';
+import { registerNotificationTapHandler } from '../src/lib/push';
 import { theme } from '../src/theme';
 
 /**
@@ -23,6 +24,17 @@ function AuthGate() {
       router.replace('/');
     }
   }, [ready, isAuthenticated, segments, router]);
+
+  // Deep-link a tapped push to the inform feed (#258) once authenticated.
+  // Best-effort + a no-op in Expo Go — device-verified in a dev/prod build.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let dispose: (() => void) | undefined;
+    void registerNotificationTapHandler(() => router.push('/feed')).then((off) => {
+      dispose = off;
+    });
+    return () => dispose?.();
+  }, [isAuthenticated, router]);
 
   return (
     <Stack
