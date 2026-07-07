@@ -285,15 +285,25 @@ function DetailBody({
   );
 }
 
+/**
+ * Retention window shown in the delete-confirm copy (#208). Mirrors the API's
+ * PURGE_RETENTION_DAYS (default 30); set NEXT_PUBLIC_RETENTION_DAYS to match a
+ * non-default server config so the copy never states a hardcoded lie.
+ */
+const RETENTION_DAYS = Number(process.env.NEXT_PUBLIC_RETENTION_DAYS) || 30;
+
 export function MemoryDetail({
   memory,
   token,
   onClose,
+  onDeleted,
 }: {
   /** The clicked row's full memory, or null when the slide-over is closed. */
   memory: Memory | null;
   token: string;
   onClose: () => void;
+  /** Called after a successful soft-delete so the parent drops the row + closes. */
+  onDeleted: (id: string) => void;
 }) {
   // Navigation stack of fetched-by-id memories layered over the initial one.
   // The top of the stack (or `memory` when empty) is what's shown.
@@ -353,6 +363,27 @@ export function MemoryDetail({
     setError('');
     setNotFound(false);
   }, []);
+
+  // Two-step delete (#208): a first click arms `confirming`; confirm calls the
+  // owner-scoped soft-delete, then the parent drops the row + closes.
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  const confirmDelete = useCallback(
+    async (id: string) => {
+      setDeleting(true);
+      setDeleteError('');
+      try {
+        await api.deleteMemory(token, id);
+        onDeleted(id); // parent removes the row (no refetch) + closes the slide-over
+      } catch (err) {
+        setDeleteError(toUserMessage(err));
+        setDeleting(false);
+      }
+    },
+    [token, onDeleted],
+  );
 
   if (!memory) return null;
 
@@ -455,6 +486,84 @@ export function MemoryDetail({
         )}
 
         {!loading && !error && <DetailBody memory={current} onOpenLink={openLink} />}
+
+        {/* Danger zone (#208) — soft-delete the top-level memory (not a drilled-in
+            link). Two-step confirm; honest copy about the retention window. */}
+        {!loading && !error && !canGoBack && (
+          <div
+            style={{
+              marginTop: 28,
+              paddingTop: 16,
+              borderTop: '1px solid rgba(255,255,255,0.08)',
+            }}
+          >
+            {deleteError && (
+              <div style={{ marginBottom: 12 }}>
+                <ErrorBanner message={deleteError} />
+              </div>
+            )}
+            {confirming ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <p style={{ color: 'var(--muted)', fontSize: 13, margin: 0, lineHeight: 1.5 }}>
+                  Delete this memory? It’s tombstoned and hidden from recall now, recoverable for ~
+                  {RETENTION_DAYS} days, then permanently purged — unrecoverable after that.
+                </p>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => void confirmDelete(current.id)}
+                    disabled={deleting}
+                    style={{
+                      background: 'rgba(255,77,77,0.15)',
+                      border: '1px solid rgba(255,77,77,0.5)',
+                      borderRadius: 6,
+                      color: '#ff4d4d',
+                      cursor: deleting ? 'not-allowed' : 'pointer',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      padding: '8px 16px',
+                      opacity: deleting ? 0.6 : 1,
+                    }}
+                  >
+                    {deleting ? 'Deleting…' : 'Yes, delete'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirming(false)}
+                    disabled={deleting}
+                    style={{
+                      background: 'transparent',
+                      border: '1px solid rgba(255,255,255,0.15)',
+                      borderRadius: 6,
+                      color: 'var(--muted)',
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      padding: '8px 16px',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirming(true)}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid rgba(255,77,77,0.4)',
+                  borderRadius: 6,
+                  color: '#ff4d4d',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  padding: '8px 16px',
+                }}
+              >
+                Delete memory
+              </button>
+            )}
+          </div>
+        )}
       </aside>
     </div>
   );
