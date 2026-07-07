@@ -24,6 +24,7 @@ import { getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
 import { embedForEncode, enqueueEncode } from './encode-queue.js';
 import { contentIdempotencyKey, isValidImportItem } from './import.js';
+import { configService } from '../../platform/config/config.service.js';
 import { router } from '../../platform/model-router/index.js';
 import { logger } from '../../shared/logger.js';
 import { trimConversationHistory } from './conversation.js';
@@ -689,10 +690,15 @@ export const memoryService = {
       coverage: topScore,
     });
 
+    // §05.6 bands are operator-tunable at runtime (#254): the DB override wins
+    // over CONFIDENCE_ANSWER/CONFIDENCE_MISS, cached with a short TTL so a change
+    // lands without a restart. `now` is the injected request instant (M10).
+    const confidenceBands = await configService.get('recall.confidenceBands', now);
+
     // Below the miss band → don't fabricate; report an honest miss with NO
     // citations (subsumes #67), never calling the LLM. Floor the reported value
     // so a miss never looks confident.
-    if (bandFor(confidence) === 'miss') {
+    if (bandFor(confidence, confidenceBands) === 'miss') {
       return {
         answer: `I don't have a memory about "${input.query}".`,
         confidence: Math.max(0, Math.min(0.1, topScore)),

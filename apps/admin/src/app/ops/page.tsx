@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { statusBadge } from '@/lib/health';
 import { ErrorBanner } from '@/components/error-banner';
+import { ConfigPanel } from '@/components/config-panel';
 import { toUserMessage } from '@/lib/errors';
 
 type HealthData = {
@@ -377,6 +378,9 @@ export default function OpsPage() {
             </div>
           )}
         </div>
+
+        {/* Runtime config (#254) — superadmin-only knobs; 403s render a note. */}
+        <ConfigPanel token={token} />
       </section>
     </main>
   );

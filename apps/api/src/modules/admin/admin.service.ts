@@ -2,10 +2,13 @@ import { count, sql as drizzleSql } from 'drizzle-orm';
 import type {
   AdminUserListQuery,
   AdminUserListResponse,
+  ConfigEntry,
+  ConfigKey,
   RevokeSessionsResponse,
   UserRole,
   UserStatusChangeResponse,
 } from '@thebrain/types';
+import { CONFIG_REGISTRY } from '@thebrain/types';
 import { db } from '../../db/client.js';
 import { memories, users } from '../../db/schema.js';
 import { ApiError } from '../../shared/http/api-error.js';
@@ -16,6 +19,7 @@ import { getAckLatencyStats } from '../memory/ack-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
 import { NIGHT_COMPLETE } from '../memory/consolidation-queue.js';
+import { configService } from '../../platform/config/config.service.js';
 import { adminRepository } from './admin.repository.js';
 import { audit } from './audit.service.js';
 import { buildExitGateStats } from './exit-gate.js';
@@ -236,5 +240,39 @@ export const adminService = {
     await audit(actorUserId, 'user_reactivate', { user: targetUserId }, {});
     logger.info({ actorUserId, targetUserId }, 'admin reactivated user');
     return { status: 'active', revokedCount: 0 };
+  },
+
+  /**
+   * List every allowlisted runtime-config knob (#254) with its current effective
+   * value, code default, override state, and last-changed provenance — for the
+   * superadmin ops config panel. Read-only; no audit.
+   */
+  async listConfig(): Promise<ConfigEntry[]> {
+    return configService.list();
+  },
+
+  /**
+   * Change one runtime-config knob (#254), audited. The `{ key, value }` shape is
+   * already validated at the route; here we apply the PER-KEY zod schema to
+   * `value` — an invalid value is a boundary 400 (`ApiError.badRequest`), not a
+   * 500. On success we persist (DB override + cache bust) and write ONE
+   * `config_change` row on the unified trail (#255) with the before/after,
+   * `targetRef` = the config key.
+   */
+  async setConfig(actorUserId: string, key: ConfigKey, value: unknown): Promise<ConfigEntry> {
+    const parsed = CONFIG_REGISTRY[key].schema.safeParse(value);
+    if (!parsed.success) {
+      throw ApiError.badRequest(`Invalid value for config key "${key}"`, parsed.error.flatten());
+    }
+
+    const { before, after } = await configService.set(key, parsed.data, actorUserId);
+    await audit(actorUserId, 'config_change', { ref: key }, { key, before, after });
+    logger.info({ actorUserId, key }, 'admin changed runtime config');
+
+    // Return the knob's fresh state so the UI can reflect it without a refetch.
+    const entries = await configService.list();
+    const entry = entries.find((e) => e.key === key);
+    if (!entry) throw ApiError.internal('config entry vanished after set');
+    return entry;
   },
 };
