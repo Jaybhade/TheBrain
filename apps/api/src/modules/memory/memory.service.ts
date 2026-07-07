@@ -27,6 +27,8 @@ import { trimConversationHistory } from './conversation.js';
 import { selectCitations } from './recall.js';
 import { bandFor, computeConfidence } from './recall/confidence.js';
 import { type RecallRewriteDeps, applyRecallRewrite } from './recall/recall-rewrite.js';
+import { type RetrievalDeps, retrieveCandidates } from './recall/retrieve.js';
+import { getRerankProvider } from './rerank/index.js';
 
 /**
  * How relevant an evidence hit must be RELATIVE to the top hit to enter the LLM
@@ -72,6 +74,27 @@ const recallRewriteDeps: RecallRewriteDeps = {
     }
   },
 };
+
+/**
+ * Production wiring for the §05 retrieval front-end (the recall state machine).
+ * The doorway runners are the repository's owner-scoped searches; the reranker is
+ * privacy-fenced — a private summary is never handed to a third-party reranker, so
+ * a fenced candidate keeps its RRF + δ·heat order (no cross-encoder boost) instead.
+ */
+function retrievalDeps(userId: string): RetrievalDeps {
+  return {
+    vector: (queryVec, k) => memoryRepository.searchByVector(userId, queryVec, k),
+    keyword: async (query, k) =>
+      (await memoryRepository.searchByKeyword(userId, query, k)).map((h) => ({ memory: h.memory, score: h.score })),
+    rerank: async (query, docs) => {
+      const provider = getRerankProvider();
+      const usable = provider.isThirdParty ? docs.filter((d) => !d.isPrivate) : docs;
+      if (usable.length === 0) return new Map<string, number>();
+      const scores = await provider.rerank(query, usable.map((d) => ({ objectId: d.objectId, text: d.text })));
+      return new Map(scores.map((s) => [s.objectId, s.score]));
+    },
+  };
+}
 
 /**
  * Fire the §05.8 recall rewrite fire-and-forget — AFTER the answer has been
@@ -509,20 +532,25 @@ export const memoryService = {
     const embedder = getEmbeddingProvider();
     const [queryVec] = await embedder.embed([input.query]);
 
-    const retrieved = queryVec
-      ? await memoryRepository.searchByVector(userId, queryVec, input.limit)
-      : [];
+    // §05.2–05.4: classify → fan out the planned doorways under budget → fuse
+    // (RRF) → rerank. This is the recall state machine (previously `ask()` opened
+    // only the vector doorway); the multi-doorway fusion is the graph/keyword win
+    // (#148). `topCosine`/`secondCosine` are the vector-cosine confidence signals,
+    // kept separate from the rerank ordering so the §05.6 miss band stays calibrated.
+    const { hits: retrieved, topCosine, secondCosine } = await retrieveCandidates(retrievalDeps(userId), {
+      query: input.query,
+      queryVec: queryVec ?? null,
+      limit: input.limit,
+    });
 
-    const topScore = retrieved[0]?.score ?? 0;
-    const secondScore = retrieved[1]?.score ?? 0;
+    const topScore = topCosine;
+    const secondScore = secondCosine;
 
     // §05.6 confidence bands (#145) — the honesty gate that REPLACED the single
-    // `RECALL_MIN_SCORE` floor. Compute confidence from the three signals the
-    // single-doorway ANN path can supply:
-    //   - agreement: only the vector doorway is opened here, so it cannot
-    //     disagree with itself → 1 (confidence rests on margin + coverage; the
-    //     full multi-doorway agreement signal arrives when the state machine is
-    //     wired, #146+);
+    // `RECALL_MIN_SCORE` floor. Computed from the vector-cosine signals (retrieval
+    // ordering now spans multiple doorways, but the miss gate stays calibrated on
+    // cosine — folding a cross-doorway AGREEMENT signal in is a separate eval-gated
+    // change, so agreement stays 1 here):
     //   - margin: the gap from the top hit to #2 (clear separation ⇒ confident);
     //   - coverage: the top similarity — does the closest memory actually cover
     //     the ask? A necessary condition, so an unrelated query (top ~noise)
@@ -545,8 +573,11 @@ export const memoryService = {
     }
 
     // Answer / hedge band: keep only hits comparably relevant to the top match as
-    // grounding context; far-behind neighbours are noise (would be mis-cited).
-    const evidenceFloor = topScore * EVIDENCE_RELATIVE_FLOOR;
+    // grounding context; far-behind neighbours are noise (would be mis-cited). The
+    // relative floor now runs on the RERANK score scale (retrieved is ordered by
+    // the fused+reranked `final`), so the cutoff tracks whatever the top hit scores.
+    const topHitScore = retrieved[0]?.score ?? 0;
+    const evidenceFloor = topHitScore * EVIDENCE_RELATIVE_FLOOR;
     const hits = retrieved.filter((h) => h.score >= evidenceFloor);
 
     // Privacy fence (§ 13.7): private memories are NEVER sent to a third-party
