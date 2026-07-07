@@ -12,6 +12,10 @@ import {
 } from './modules/memory/consolidation-queue.js';
 import { startPurgeWorker, stopPurgeQueue } from './modules/memory/purge-queue.js';
 import {
+  startEncoderBackfillWorker,
+  stopEncoderBackfillQueue,
+} from './modules/memory/encoder-backfill-queue.js';
+import {
   startDeadlineRampWorker,
   startDigestWorker,
   startRemindersWorker,
@@ -56,6 +60,13 @@ await startHeatRecomputeWorker();
 // (`CONSOLIDATION_SCHEDULE_CRON`); each tick enqueues the users at ~03:00 local.
 await startConsolidationWorker();
 
+// Start the versioned re-encode backfill worker (#103, §04) — when the deployed
+// CURRENT_ENCODER_VERSION moves ahead of the corpus, this re-runs the encode
+// pipeline over `encoder_version < current` rows so a classifier/summary
+// improvement propagates across existing memories. Reversible (appends provenance,
+// never destroys v1). Scheduled via pg-boss cron (`ENCODER_BACKFILL_SCHEDULE_CRON`).
+await startEncoderBackfillWorker();
+
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
@@ -75,6 +86,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
         stopPurgeQueue(),
         stopHeatRecomputeQueue(),
         stopConsolidationQueue(),
+        stopEncoderBackfillQueue(),
       ]).finally(() => process.exit(0));
     });
   });

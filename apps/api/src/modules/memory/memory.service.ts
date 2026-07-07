@@ -236,6 +236,9 @@ function buildImportMemory(userId: string, item: ImportRequest[number], now: str
     provenance: { origin: { source: 'import', at: createdAt }, history: [] },
     typeAttrs: defaultTypeAttrs(type),
     version: 1,
+    // Not yet encoded (#103): 0 is strictly < CURRENT_ENCODER_VERSION, so the
+    // encoder stamps the real version when it marks this row `encoded`.
+    encoderVersion: 0,
     isPrivate: false,
     createdAt,
     updatedAt: now,
@@ -328,6 +331,8 @@ export const memoryService = {
       // A default per-type payload so downstream stages have a stable shape.
       typeAttrs: defaultTypeAttrs(type),
       version: 1,
+      // Not yet encoded (#103): 0 < CURRENT_ENCODER_VERSION, stamped at encode.
+      encoderVersion: 0,
       isPrivate: input.isPrivate ?? false,
       createdAt: capturedAt,
       updatedAt: now,
@@ -480,6 +485,8 @@ export const memoryService = {
       provenance: { origin: { source: 'voice', at: now }, history: [] },
       typeAttrs: { participants: [] },
       version: 1,
+      // Not yet encoded (#103): 0 < CURRENT_ENCODER_VERSION, stamped at encode.
+      encoderVersion: 0,
       // The caller may mark a voice capture private (#207); the privacy fence
       // (#112) then applies at encode exactly as for text — a private transcript
       // is never sent to a third-party model.
