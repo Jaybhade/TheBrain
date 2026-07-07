@@ -26,6 +26,7 @@ import { logger } from '../../shared/logger.js';
 import { trimConversationHistory } from './conversation.js';
 import { selectCitations } from './recall.js';
 import { bandFor, computeConfidence } from './recall/confidence.js';
+import { parseDateRange } from './recall/date-range.js';
 import { type RecallRewriteDeps, applyRecallRewrite } from './recall/recall-rewrite.js';
 import { type RetrievalDeps, retrieveCandidates } from './recall/retrieve.js';
 import { WorkingSetCache } from './recall/working-set-cache.js';
@@ -102,6 +103,18 @@ function retrievalDeps(userId: string): RetrievalDeps {
     deriveSeedEntities: (query) => memoryRepository.findSeedEntities(userId, query),
     graph: async (seeds, depth, k) =>
       (await memoryRepository.searchByGraph(userId, seeds, { depth }, k)).map((h) => ({ memory: h.memory, score: h.score })),
+    // Temporal (δ) doorway (#249): the owner-scoped B-tree range scan. It returns
+    // time-ordered rows with NO score (searchByTimeRange), so assign a recency-RANK
+    // score here — the earliest returned row (position 0, oldest) ranks highest —
+    // purely so RRF fusion has a stable per-list ordering. Heat is δ≈0 for temporal
+    // asks (planner), so window position, not warmth, drives this list's order.
+    temporal: async (range, k) => {
+      const rows = await memoryRepository.searchByTimeRange(userId, range, k);
+      return rows.map((r, i) => ({ memory: r.memory, score: rows.length - i }));
+    },
+    // Deterministic NL date-range parser (no LLM/embed). tz defaults to UTC — the
+    // service has no per-request tz plumbing yet; the parser accepts one for tests.
+    parseDateRange: (query, now) => parseDateRange(query, now),
     rerank: async (query, docs) => {
       const provider = getRerankProvider();
       const usable = provider.isThirdParty ? docs.filter((d) => !d.isPrivate) : docs;
@@ -554,6 +567,9 @@ export const memoryService = {
   async ask(userId: string, input: AskRequest): Promise<AskResponse> {
     const embedder = getEmbeddingProvider();
     const [queryVec] = await embedder.embed([input.query]);
+    // The request instant — threaded into the temporal doorway's date-range parser
+    // (invariant §2.6: the parser is pure of the wall clock; `now` is injected here).
+    const now = new Date();
 
     // §05.2–05.4: classify → fan out the planned doorways under budget → fuse
     // (RRF) → rerank. This is the recall state machine (previously `ask()` opened
@@ -571,6 +587,7 @@ export const memoryService = {
       queryVec: queryVec ?? null,
       limit: input.limit,
       cached,
+      now,
     });
 
     // Refresh the session's working set for the next follow-up.

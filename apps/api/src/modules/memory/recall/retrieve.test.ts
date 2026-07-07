@@ -26,6 +26,8 @@ function deps(over: Partial<RetrievalDeps> = {}): RetrievalDeps & {
   keyword: ReturnType<typeof vi.fn>;
   graph: ReturnType<typeof vi.fn>;
   deriveSeedEntities: ReturnType<typeof vi.fn>;
+  temporal: ReturnType<typeof vi.fn>;
+  parseDateRange: ReturnType<typeof vi.fn>;
   rerank: ReturnType<typeof vi.fn>;
 } {
   return {
@@ -33,10 +35,19 @@ function deps(over: Partial<RetrievalDeps> = {}): RetrievalDeps & {
     keyword: vi.fn(async () => [sm('B', 5), sm('C', 3)]),
     graph: vi.fn(async () => [sm('G', 0.5)]),
     deriveSeedEntities: vi.fn(async () => [] as string[]),
+    // By default no date range parses ⇒ the temporal doorway stays unwired.
+    temporal: vi.fn(async () => [sm('T', 3)]),
+    parseDateRange: vi.fn(() => null),
     rerank: vi.fn(async () => new Map<string, number>()),
     ...over,
   } as never;
 }
+
+// A TEMPORAL query (planner classifies "last week" → TEMPORAL, which requests the
+// temporal doorway). A frozen `now` keeps this reproducible (M10 / invariant §2.6).
+const TEMPORAL_QUERY = 'what did i do last week';
+const FROZEN_NOW = new Date('2026-07-07T12:00:00.000Z');
+const FAKE_RANGE = { from: new Date('2026-06-29T00:00:00.000Z'), to: new Date('2026-07-05T23:59:59.999Z') };
 
 describe('retrieveCandidates', () => {
   it('fans out both planned doorways, fuses + reranks, and hydrates the union', async () => {
@@ -132,6 +143,60 @@ describe('retrieveCandidates', () => {
     // LOOKUP plan has no graph doorway → we never even derive seeds for it.
     expect(d.deriveSeedEntities).not.toHaveBeenCalled();
     expect(d.graph).not.toHaveBeenCalled();
+  });
+
+  // #249: the temporal doorway is wired only when the plan requests it (TEMPORAL /
+  // SUMMARIZE) AND the query carries a parseable date range; its hits fuse in.
+  it('wires the temporal doorway when a TEMPORAL query parses a date range, and contributes its hits', async () => {
+    const d = deps({ parseDateRange: vi.fn(() => FAKE_RANGE) as never });
+    const result = await retrieveCandidates(d, {
+      query: TEMPORAL_QUERY,
+      queryVec: [1, 0, 0],
+      limit: 10,
+      now: FROZEN_NOW,
+    });
+
+    expect(d.parseDateRange).toHaveBeenCalledWith(TEMPORAL_QUERY, FROZEN_NOW);
+    expect(d.temporal).toHaveBeenCalledTimes(1);
+    // Called with the parsed range and the planned temporal `k` (12 for TEMPORAL).
+    expect(d.temporal).toHaveBeenCalledWith(FAKE_RANGE, 12);
+    expect(result.doorwaysUsed).toContain('temporal');
+    expect(result.hits.some((h) => h.memory.id === 'T')).toBe(true); // temporal-only hit surfaced
+  });
+
+  it('skips the temporal doorway cleanly when the query carries no parseable range', async () => {
+    const d = deps({ parseDateRange: vi.fn(() => null) as never });
+    const result = await retrieveCandidates(d, {
+      query: TEMPORAL_QUERY,
+      queryVec: [1, 0, 0],
+      limit: 10,
+      now: FROZEN_NOW,
+    });
+
+    expect(d.parseDateRange).toHaveBeenCalledTimes(1);
+    expect(d.temporal).not.toHaveBeenCalled();
+    expect(result.doorwaysUsed).not.toContain('temporal');
+  });
+
+  it('does not wire the temporal doorway for a LOOKUP query (plan does not request it)', async () => {
+    const d = deps({ parseDateRange: vi.fn(() => FAKE_RANGE) as never });
+    await retrieveCandidates(d, { query: LOOKUP_QUERY, queryVec: [1, 0, 0], limit: 10, now: FROZEN_NOW });
+    // LOOKUP plan has no temporal doorway → we never even parse a range for it.
+    expect(d.parseDateRange).not.toHaveBeenCalled();
+    expect(d.temporal).not.toHaveBeenCalled();
+  });
+
+  it('skips the temporal doorway on a cache hit (like keyword/graph)', async () => {
+    const d = deps({ parseDateRange: vi.fn(() => FAKE_RANGE) as never });
+    await retrieveCandidates(d, {
+      query: TEMPORAL_QUERY,
+      queryVec: [1, 0, 0],
+      limit: 10,
+      now: FROZEN_NOW,
+      cached: [sm('CACHED', 0.42)],
+    });
+    expect(d.parseDateRange).not.toHaveBeenCalled();
+    expect(d.temporal).not.toHaveBeenCalled();
   });
 
   it('caps the result at `limit`', async () => {
