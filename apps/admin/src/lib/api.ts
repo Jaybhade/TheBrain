@@ -1,4 +1,4 @@
-import type { ApiResponse, AskRequest, AskResponse, AuthResult, LoginRequest, Memory, MemoryType, Paginated, Tier } from '@thebrain/types';
+import type { ApiResponse, AskRequest, AskResponse, AuthResult, CaptureRequest, CaptureResponse, LoginRequest, Memory, MemoryType, Paginated, Tier } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -128,6 +128,17 @@ export const api = {
    */
   ask(input: AskRequest, token: string) {
     return request<AskResponse>('/memory/ask', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }, token);
+  },
+  /**
+   * Capture a memory from the browser (#61). POSTs the same `CaptureRequest`
+   * contract the mobile app uses (`source: 'text'`); the server ACKs with the
+   * durable memory id and `accepted: true`, then encodes asynchronously.
+   */
+  capture(input: CaptureRequest, token: string) {
+    return request<CaptureResponse>('/memory/capture', {
       method: 'POST',
       body: JSON.stringify(input),
     }, token);
