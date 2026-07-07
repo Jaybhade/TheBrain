@@ -5,7 +5,7 @@ import { isoDateTime, uuid } from './common.js';
  * Auth contracts — consumed by the API auth module and both clients.
  */
 
-export const USER_ROLES = ['user', 'admin'] as const;
+export const USER_ROLES = ['user', 'admin', 'superadmin'] as const;
 export const userRoleSchema = z.enum(USER_ROLES);
 export type UserRole = z.infer<typeof userRoleSchema>;
 
