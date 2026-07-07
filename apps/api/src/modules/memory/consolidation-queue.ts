@@ -8,15 +8,16 @@ import { selectStaleCandidates } from './heat-recompute-queue.js';
 import { runJ1 } from './consolidation/j1.js';
 import { runJ2 } from './consolidation/j2.js';
 import { runJ3 } from './consolidation/j3.js';
+import { runJ4 } from './consolidation/j4.js';
 import { runJ5 } from './consolidation/j5.js';
 import { runJ6 } from './consolidation/j6.js';
 
 /**
  * Nightly consolidation — scheduler + resumable harness (#197, ADR-0008 §08.3).
  * This is ticket 1 of epic #15: the per-user nightly trigger and the durability
- * skeleton the five consolidation jobs (J1 compaction, J2 summarize, J3 decay &
- * re-tier, J5 belief migration, J6 insight mining — J4 Hebbian deferred) plug
- * into. It ships every job as a NO-OP stub; the sibling tickets fill them in.
+ * skeleton the six consolidation jobs (J1 compaction, J2 summarize, J3 decay &
+ * re-tier, J4 Hebbian strengthening, J5 belief migration, J6 insight mining) plug
+ * into. It shipped every job as a NO-OP stub; the sibling tickets fill them in.
  *
  * The design (ADR-0008): a single per-user pg-boss workflow, scheduled at ~03:00
  * in the user's local timezone (`users.tz`, from #116 — do NOT add a second tz
@@ -37,11 +38,12 @@ export const CONSOLIDATION_QUEUE = 'nightly-consolidation';
 const QUEUE_OPTIONS = { retryLimit: 3, retryBackoff: true } as const;
 
 /**
- * The ordered consolidation jobs (§08, ADR-0008). J4 (Hebbian strengthening) is
- * explicitly DEFERRED per ADR-0008 (needs a co-activation recall log + richer
- * graph), so the harness runs J1 → J2 → J3 → J5 → J6.
+ * The ordered consolidation jobs (§08, ADR-0008): J1 compaction, J2 abstraction
+ * roll-up, J3 decay/re-tier, J4 Hebbian link strengthening + edge decay/prune
+ * (#260 — slotted between J3 and J5 once the #259 co-activation log landed), J5
+ * belief migration, J6 insight mining. The full §08 job roster.
  */
-export const CONSOLIDATION_JOBS = ['J1', 'J2', 'J3', 'J5', 'J6'] as const;
+export const CONSOLIDATION_JOBS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'] as const;
 export type ConsolidationJob = (typeof CONSOLIDATION_JOBS)[number];
 
 /** Progress sentinel: the whole night finished — re-running it is a safe no-op. */
@@ -190,9 +192,9 @@ async function isQuietDay(userId: string, _night: string, now: Date): Promise<bo
 
 /**
  * Dispatch one consolidation job. J1 (same-moment compaction, #198), J2
- * (abstraction roll-up, #199), J3 (decay/re-tier, #200), J5 (belief migration,
- * #201) and J6 (insight mining, #202) are all implemented — the full §08 job set
- * (J4 Hebbian remains deferred per ADR-0008).
+ * (abstraction roll-up, #199), J3 (decay/re-tier, #200), J4 (Hebbian link
+ * strengthening + edge decay/prune, #260), J5 (belief migration, #201) and J6
+ * (insight mining, #202) are all implemented — the full §08 job set.
  */
 async function runJob(
   job: ConsolidationJob,
@@ -208,6 +210,10 @@ async function runJob(
   }
   if (job === 'J3') {
     await runJ3({ userId: ctx.userId, now: ctx.now });
+    return;
+  }
+  if (job === 'J4') {
+    await runJ4({ userId: ctx.userId, now: ctx.now });
     return;
   }
   if (job === 'J5') {

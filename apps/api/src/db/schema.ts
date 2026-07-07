@@ -340,6 +340,18 @@ export const memoryEntities = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    // Hebbian association weight (§08.8 J4, #260): how strongly this memory↔entity
+    // edge binds. Co-recall strengthens it (capped at 1), nightly decay cools an
+    // untouched edge, and J4 prunes edges below the floor. New edges start at the
+    // `DEFAULT_EDGE_WEIGHT` (@thebrain/core) — read the number from code, never
+    // restate it here. The graph walk (searchByGraph / spreading activation)
+    // orders neighbours by weight so reinforced associations surface first.
+    weight: real('weight').notNull().default(0.5),
+    // When `weight` was last reinforced (co-recall) — J4's decay-window cursor: an
+    // edge untouched for EDGE_DECAY_AFTER_NIGHTS nights (measured from `now`)
+    // decays. Defaults to the edge's creation instant so a fresh edge starts its
+    // own decay window.
+    weightUpdatedAt: timestamp('weight_updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     // Idempotent edge: one row per (memory, entity). The ON CONFLICT arbiter for

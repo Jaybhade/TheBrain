@@ -78,7 +78,7 @@ describe.skipIf(!dbReachable)('nightly consolidation harness (#197)', () => {
       now: NOW,
     });
     expect(res.shortCircuited).toBe(false);
-    expect(res.jobsRun).toEqual(['J1', 'J2', 'J3', 'J5', 'J6']);
+    expect(res.jobsRun).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6']);
     expect(await progressRow(owner, NIGHT)).toBe(mod.NIGHT_COMPLETE);
   });
 
@@ -109,8 +109,8 @@ describe.skipIf(!dbReachable)('nightly consolidation harness (#197)', () => {
       },
     };
     const res = await mod.runConsolidationForUserNight(recordingDeps, { userId: owner, night: NIGHT, now: NOW });
-    expect(ran).toEqual(['J3', 'J5', 'J6']); // resumed — J1, J2 NOT re-run
-    expect(res.jobsRun).toEqual(['J3', 'J5', 'J6']);
+    expect(ran).toEqual(['J3', 'J4', 'J5', 'J6']); // resumed — J1, J2 NOT re-run
+    expect(res.jobsRun).toEqual(['J3', 'J4', 'J5', 'J6']);
     expect(await progressRow(owner, NIGHT)).toBe(mod.NIGHT_COMPLETE);
   });
 

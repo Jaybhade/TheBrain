@@ -1,0 +1,2 @@
+ALTER TABLE "memory_entities" ADD COLUMN "weight" real DEFAULT 0.5 NOT NULL;--> statement-breakpoint
+ALTER TABLE "memory_entities" ADD COLUMN "weight_updated_at" timestamp with time zone DEFAULT now() NOT NULL;

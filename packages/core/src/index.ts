@@ -6,3 +6,4 @@
 export * from './heat.js';
 export * from './fusion.js';
 export * from './rerank.js';
+export * from './hebbian.js';
