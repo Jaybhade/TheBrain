@@ -14,7 +14,9 @@ import { refreshTokenRepository } from '../auth/refresh-token.repository.js';
 import { getAckLatencyStats } from '../memory/ack-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
+import { NIGHT_COMPLETE } from '../memory/consolidation-queue.js';
 import { adminRepository } from './admin.repository.js';
+import { buildExitGateStats } from './exit-gate.js';
 
 /** A single service's health as surfaced by `/admin/health`. */
 type ServiceStatus = { status: string };
@@ -59,8 +61,20 @@ export async function withTimeout<T>(
   }
 }
 
+/** Trailing windows for the §13.2 exit-gate metrics, in days. */
+const DISMISSAL_WINDOW_DAYS = 30;
+const INSIGHT_WINDOW_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const adminService = {
-  async getStats() {
+  /**
+   * Operator stats for the ops console. Includes the Phase-1 exit-gate block
+   * (§13.2, feeds #204): tier-demotion %, notification dismissal rate,
+   * consolidation-night streak, and proactive surfacings/week — the criteria that
+   * are machine-derivable from current data, with honest caveats on those that
+   * are not. `now` is injected so the trailing windows are deterministic (M10).
+   */
+  async getStats(now: Date = new Date()) {
     const userRows = await db.select({ userCount: count() }).from(users);
     const memoryRows = await db.select({ memoryCount: count() }).from(memories);
     const userCount = userRows[0]?.userCount ?? 0;
@@ -79,7 +93,25 @@ export const adminService = {
     // Per-call model cost (#107, ADR-0002 OQ3) — a rolling aggregate over the
     // process-local cost reservoir the router records each routed call into.
     const modelCost = getModelCostStats();
-    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost };
+
+    // Phase-1 exit-gate telemetry (§13.2, #204). Fetch the raw aggregates through
+    // the repository, then derive the metrics with pure, unit-tested math.
+    const dismissalSince = new Date(now.getTime() - DISMISSAL_WINDOW_DAYS * DAY_MS);
+    const insightSince = new Date(now.getTime() - INSIGHT_WINDOW_DAYS * DAY_MS);
+    const [outcomes, insightsSurfacedLast7d, completedConsolidationNights] = await Promise.all([
+      adminRepository.notificationOutcomeCounts(dismissalSince),
+      adminRepository.insightsSurfacedSince(insightSince),
+      adminRepository.completedConsolidationNights(NIGHT_COMPLETE),
+    ]);
+    const exitGate = buildExitGateStats({
+      memoriesByTier,
+      notificationsDelivered30d: outcomes.delivered,
+      notificationsDismissed30d: outcomes.dismissed,
+      insightsSurfacedLast7d,
+      completedConsolidationNights,
+    });
+
+    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost, exitGate };
   },
 
   /**

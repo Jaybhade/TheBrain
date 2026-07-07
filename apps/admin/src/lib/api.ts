@@ -125,6 +125,21 @@ export const api = {
       userCount: number;
       memoryCount: number;
       memoriesByTier: Record<string, number>;
+      // Phase-1 exit-gate telemetry (§13.2, #204). `dismissalRate30d` is null when
+      // nothing was delivered in the window (n/a, not a misleading 0% pass).
+      exitGate: {
+        pctWarmOrCooler: number;
+        dismissalRate30d: number | null;
+        consolidationStreakNights: number;
+        insightsSurfacedLast7d: number;
+        targets: {
+          pctWarmOrCooler: number;
+          dismissalRate30d: number;
+          consolidationStreakNights: number;
+          insightsSurfacedLast7d: number;
+        };
+        caveats: string[];
+      };
     }>('/admin/stats', undefined, token);
   },
   getAdminHealth(token: string) {
