@@ -160,6 +160,17 @@ class NotificationsRepository {
   }
 
   /**
+   * Every user's id, for an operator broadcast fan-out (#262). Admin-plane read
+   * ACROSS all users by design — gated at the route (`requireRole('superadmin')`),
+   * so no per-row userId predicate (mirrors `adminRepository.listUsers`). Bounded
+   * by `limit` so a runaway broadcast can't scan an unbounded roster in one shot.
+   */
+  async allUserIds(limit = 10_000): Promise<string[]> {
+    const rows = await db.select({ id: users.id }).from(users).limit(limit);
+    return rows.map((r) => r.id);
+  }
+
+  /**
    * A user's IANA timezone for quiet-hours holding (#116). Falls back to 'UTC'
    * if the user is somehow missing (owner-scoped by id) — the column is
    * NOT NULL DEFAULT 'UTC', so a real row always carries a tz.

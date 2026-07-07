@@ -102,6 +102,6 @@ export const revokeSessionsResponseSchema = z.object({ revokedCount: z.number().
 export type RevokeSessionsResponse = z.infer<typeof revokeSessionsResponseSchema>;
 
 /** The audited admin actions (#62) — every one writes an admin_audit_log row. */
-export const ADMIN_AUDIT_ACTIONS = ['role_change', 'session_revoke'] as const;
+export const ADMIN_AUDIT_ACTIONS = ['role_change', 'session_revoke', 'operator_notify'] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;
