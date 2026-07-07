@@ -8,6 +8,7 @@ import { api } from '@/lib/api';
 import { statusBadge } from '@/lib/health';
 import { ErrorBanner } from '@/components/error-banner';
 import { ConfigPanel } from '@/components/config-panel';
+import { FlagsPanel } from '@/components/flags-panel';
 import { toUserMessage } from '@/lib/errors';
 
 type HealthData = {
@@ -381,6 +382,9 @@ export default function OpsPage() {
 
         {/* Runtime config (#254) — superadmin-only knobs; 403s render a note. */}
         <ConfigPanel token={token} />
+
+        {/* Feature flags + A/B experiments (#264) — superadmin-only; 403s render a note. */}
+        <FlagsPanel token={token} />
       </section>
     </main>
   );

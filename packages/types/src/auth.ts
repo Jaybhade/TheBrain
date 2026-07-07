@@ -150,6 +150,9 @@ export const ADMIN_AUDIT_ACTIONS = [
   // one of these rows; `targetRef` is the conversation id on the detail read.
   'conversation_list_view',
   'conversation_detail_view',
+  // #264 — a superadmin created/updated/deleted a feature flag. `detail` carries
+  // the before/after flag definition; `targetRef` is the flag key.
+  'flag_change',
 ] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;

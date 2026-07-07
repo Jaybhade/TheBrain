@@ -38,6 +38,27 @@ export const requireAuth: RequestHandler = (req, _res, next) => {
 };
 
 /**
+ * OPTIONAL auth (#264): attach `req.user` when a valid Bearer token is present,
+ * else proceed anonymously. Used by the deliberately-public `/meta/client-config`
+ * (#263) so an authenticated caller can receive their per-user feature-flag
+ * snapshot while a logged-out client still reaches the version gate. A malformed,
+ * expired, or suspended token is treated as anonymous (NOT a 401) — the endpoint
+ * must never fail closed on auth, so a bad token simply yields no user. This is the
+ * ONLY sanctioned place a failed authentication is swallowed; every other route
+ * uses `requireAuth`.
+ */
+export const optionalAuth: RequestHandler = (req, _res, next) => {
+  if (!req.headers.authorization?.startsWith('Bearer ')) {
+    next();
+    return;
+  }
+  authenticate(req)
+    .then(() => next())
+    // A present-but-invalid token → anonymous, not an error. Never fail closed.
+    .catch(() => next());
+};
+
+/**
  * Role rank — higher outranks lower. A user's role satisfies any required role
  * at or below its own rank, so `superadmin` implies `admin` implies `user`.
  * Unknown roles rank -1 and satisfy nothing.

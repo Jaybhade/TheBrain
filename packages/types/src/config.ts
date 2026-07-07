@@ -183,5 +183,13 @@ export type ConfigListResponse = z.infer<typeof configListResponseSchema>;
 export const clientConfigResponseSchema = z.object({
   minSupportedVersion: appMinSupportedVersionSchema,
   recommendedVersion: appRecommendedVersionSchema,
+  /**
+   * The caller's evaluated feature-flag snapshot (#264). PRESENT only when the
+   * request carried a valid session (the endpoint is otherwise unauthenticated —
+   * the version gate must stay reachable logged-out, so `flags` is optional). Keys
+   * map to a boolean (boolean flag) or a variant string; bucketing is resolved
+   * server-side and NEVER shipped to the client. Absent for an anonymous caller.
+   */
+  flags: z.record(z.string(), z.union([z.boolean(), z.string()])).optional(),
 });
 export type ClientConfigResponse = z.infer<typeof clientConfigResponseSchema>;

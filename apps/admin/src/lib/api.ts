@@ -1,4 +1,4 @@
-import type { AdminAuditAction, AdminConversationDetail, AdminConversationListResponse, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, ConfigEntry, ConfigKey, ConfigListResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole, UserStatusChangeResponse } from '@thebrain/types';
+import type { AdminAuditAction, AdminConversationDetail, AdminConversationListResponse, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, ConfigEntry, ConfigKey, ConfigListResponse, FeatureFlag, FlagExposureStats, FlagListResponse, FlagUpsertRequest, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole, UserStatusChangeResponse } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -262,5 +262,32 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ key, value }),
     }, token);
+  },
+  /**
+   * Feature flags (#264). Superadmin-only; an `admin` or plain user call 403s.
+   * Lists every flag with its kill switch, rollout %, variants, allowlist, and
+   * last-changed provenance.
+   */
+  listFlags(token: string) {
+    return request<FlagListResponse>('/admin/flags', undefined, token);
+  },
+  /**
+   * Create or update one feature flag (#264), audited server-side. Superadmin-only.
+   * The body is validated at the boundary (400 on bad input). Returns the flag's
+   * fresh state.
+   */
+  upsertFlag(token: string, key: string, input: FlagUpsertRequest) {
+    return request<FeatureFlag>(`/admin/flags/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }, token);
+  },
+  /** Delete one feature flag (#264), audited server-side. Superadmin-only. */
+  deleteFlag(token: string, key: string) {
+    return request<{ deleted: true }>(`/admin/flags/${encodeURIComponent(key)}`, { method: 'DELETE' }, token);
+  },
+  /** Per-variant exposure counts for one flag (#264 A/B readout). Superadmin-only. */
+  flagExposures(token: string, key: string) {
+    return request<FlagExposureStats>(`/admin/flags/${encodeURIComponent(key)}/exposures`, undefined, token);
   },
 };

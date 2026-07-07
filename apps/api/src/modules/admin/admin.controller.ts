@@ -6,6 +6,7 @@ import type {
   AuditLogQuery,
   ChangeUserRoleRequest,
   ConfigPatchRequest,
+  FlagUpsertRequest,
 } from '@thebrain/types';
 import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
@@ -138,5 +139,44 @@ export const adminController = {
   async patchConfig(req: Request, res: Response) {
     const { key, value } = req.body as ConfigPatchRequest;
     return ok(res, await adminService.setConfig(actorId(req), key, value));
+  },
+
+  /**
+   * GET /admin/flags — SUPERADMIN feature-flag list (#264). Behind
+   * requireRole('superadmin'). Every flag with its kill switch, rollout %,
+   * variants, allowlist, and last-changed provenance.
+   */
+  async listFlags(_req: Request, res: Response) {
+    return ok(res, { flags: await adminService.listFlags() });
+  },
+
+  /**
+   * PUT /admin/flags/:key — SUPERADMIN create/update one feature flag (#264),
+   * audited. `:key` comes from the (validated) path; the body carries the mutable
+   * fields (already validated against `flagUpsertRequestSchema`). Writes a
+   * `flag_change` audit row with the before/after.
+   */
+  async upsertFlag(req: Request, res: Response) {
+    const { key } = req.params as unknown as { key: string };
+    const body = req.body as FlagUpsertRequest;
+    return ok(res, await adminService.upsertFlag(actorId(req), key, body));
+  },
+
+  /**
+   * DELETE /admin/flags/:key — SUPERADMIN delete one feature flag (#264), audited.
+   * 404 when the flag doesn't exist. The exposure log is retained.
+   */
+  async deleteFlag(req: Request, res: Response) {
+    const { key } = req.params as unknown as { key: string };
+    return ok(res, await adminService.deleteFlag(actorId(req), key));
+  },
+
+  /**
+   * GET /admin/flags/:key/exposures — SUPERADMIN per-variant exposure counts for
+   * one flag (#264 readout). The A/B split, distinct users per variant.
+   */
+  async flagExposures(req: Request, res: Response) {
+    const { key } = req.params as unknown as { key: string };
+    return ok(res, await adminService.flagExposureStats(key));
   },
 };
