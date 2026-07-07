@@ -7,6 +7,8 @@ import {
   auditLogQuerySchema,
   changeUserRoleRequestSchema,
   configPatchRequestSchema,
+  flagKeySchema,
+  flagUpsertRequestSchema,
   uuid,
 } from '@thebrain/types';
 import { requireAuth, requireRole } from '../auth/index.js';
@@ -122,4 +124,30 @@ adminRouter.patch(
   requireRole('superadmin'),
   validate({ body: configPatchRequestSchema }),
   asyncHandler(adminController.patchConfig),
+);
+
+// Feature flags + A/B experiments (#264, epic #90). Operator-managed boolean/variant
+// flags with targeting (allowlist or % rollout via stable per-user bucketing) and
+// exposure logging. SUPERADMIN-ONLY (the router-level guard admits `admin`; these add
+// their own `requireRole('superadmin')`). GET lists every flag; PUT creates/updates
+// one flag by key (validated body); DELETE removes one; GET /:key/exposures is the
+// per-variant A/B readout. Every write audits a `flag_change` row via the trail (#255).
+adminRouter.get('/flags', requireRole('superadmin'), asyncHandler(adminController.listFlags));
+adminRouter.put(
+  '/flags/:key',
+  requireRole('superadmin'),
+  validate({ params: z.object({ key: flagKeySchema }), body: flagUpsertRequestSchema }),
+  asyncHandler(adminController.upsertFlag),
+);
+adminRouter.delete(
+  '/flags/:key',
+  requireRole('superadmin'),
+  validate({ params: z.object({ key: flagKeySchema }) }),
+  asyncHandler(adminController.deleteFlag),
+);
+adminRouter.get(
+  '/flags/:key/exposures',
+  requireRole('superadmin'),
+  validate({ params: z.object({ key: flagKeySchema }) }),
+  asyncHandler(adminController.flagExposures),
 );

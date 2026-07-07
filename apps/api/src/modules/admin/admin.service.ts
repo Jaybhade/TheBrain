@@ -4,6 +4,9 @@ import type {
   AdminUserListResponse,
   ConfigEntry,
   ConfigKey,
+  FeatureFlag,
+  FlagExposureStats,
+  FlagUpsertRequest,
   RevokeSessionsResponse,
   UserRole,
   UserStatusChangeResponse,
@@ -20,6 +23,7 @@ import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
 import { NIGHT_COMPLETE } from '../memory/consolidation-queue.js';
 import { configService } from '../../platform/config/config.service.js';
+import { flagsService } from '../../platform/flags/index.js';
 import { adminRepository } from './admin.repository.js';
 import { audit } from './audit.service.js';
 import { buildExitGateStats } from './exit-gate.js';
@@ -117,7 +121,15 @@ export const adminService = {
       completedConsolidationNights,
     });
 
-    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost, exitGate };
+    // Feature-flag A/B readout (#264, issue step 6): per-variant DISTINCT-user
+    // exposure counts for every flag, so an operator can read the experiment split
+    // straight from the ops console (joined against the exposure log).
+    const flags = await flagsService.list();
+    const flagExposures: FlagExposureStats[] = await Promise.all(
+      flags.map((f) => flagsService.exposureStats(f.key)),
+    );
+
+    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost, exitGate, flagExposures };
   },
 
   /**
@@ -274,5 +286,47 @@ export const adminService = {
     const entry = entries.find((e) => e.key === key);
     if (!entry) throw ApiError.internal('config entry vanished after set');
     return entry;
+  },
+
+  /**
+   * List every feature flag (#264) for the superadmin ops panel. Read-only; no
+   * audit. Each flag carries its kill switch, rollout %, variants, allowlist, and
+   * last-changed provenance.
+   */
+  async listFlags(): Promise<FeatureFlag[]> {
+    return flagsService.list();
+  },
+
+  /**
+   * Create or update one feature flag (#264), audited. Superadmin-gated at the
+   * route. The `{ description, enabled, variants, rolloutPct, allowlist }` shape is
+   * already validated at the boundary. Persists (DB + cache bust) and writes ONE
+   * `flag_change` row on the unified trail (#255) with the before/after,
+   * `targetRef` = the flag key. Returns the flag's fresh state.
+   */
+  async upsertFlag(actorUserId: string, key: string, input: FlagUpsertRequest): Promise<FeatureFlag> {
+    const { before, after } = await flagsService.upsert(key, input, actorUserId);
+    await audit(actorUserId, 'flag_change', { ref: key }, { key, op: before ? 'update' : 'create', before, after });
+    logger.info({ actorUserId, key, op: before ? 'update' : 'create' }, 'admin changed feature flag');
+    return after;
+  },
+
+  /**
+   * Delete one feature flag (#264), audited. Superadmin-gated at the route. Throws
+   * 404 when the flag doesn't exist. Writes a `flag_change` row with the deleted
+   * definition (`op: 'delete'`, `after: null`). The exposure log is retained (the
+   * A/B history is not erased by removing the flag definition).
+   */
+  async deleteFlag(actorUserId: string, key: string): Promise<{ deleted: true }> {
+    const before = await flagsService.delete(key, actorUserId);
+    if (!before) throw ApiError.notFound('Feature flag not found');
+    await audit(actorUserId, 'flag_change', { ref: key }, { key, op: 'delete', before, after: null });
+    logger.info({ actorUserId, key, op: 'delete' }, 'admin deleted feature flag');
+    return { deleted: true };
+  },
+
+  /** Per-variant exposure counts for one flag (#264 readout) — the A/B split. */
+  async flagExposureStats(key: string): Promise<FlagExposureStats> {
+    return flagsService.exposureStats(key);
   },
 };

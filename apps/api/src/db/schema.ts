@@ -611,6 +611,63 @@ export const systemConfig = pgTable('system_config', {
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
 });
 
+/**
+ * Feature flags + A/B experiments (#264, epic #90). ONE row per flag key,
+ * operator-managed. `enabled` is the kill switch (false = OFF for everyone).
+ * `variants` empty = a boolean flag; non-empty = a variant (A/B/n) flag.
+ * `rollout_pct` is the % of the non-allowlisted population IN (stable per-user
+ * bucketing, computed purely in `@thebrain/core`, decides who). `allowlist` are
+ * user ids always IN. Like `system_config` this is the ADMIN plane (superadmin
+ * route-gated) — NOT per-user scoped; `updated_by` is the last actor for provenance.
+ * SINGLE-ROW-PER-KEY (no history) — the unified audit log (#255) carries the trail.
+ */
+export const featureFlags = pgTable('feature_flags', {
+  key: text('key').primaryKey(),
+  description: text('description').notNull().default(''),
+  enabled: boolean('enabled').notNull().default(false),
+  // Ordered variant labels; empty array = boolean flag.
+  variants: text('variants').array().notNull().default(sql`'{}'::text[]`),
+  rolloutPct: integer('rollout_pct').notNull().default(0),
+  // User ids always IN (no FK: an allowlisted id referencing a since-deleted user
+  // is harmless — evaluation just never matches it — and cascading is undesirable).
+  allowlist: uuid('allowlist').array().notNull().default(sql`'{}'::uuid[]`),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+export type FeatureFlagRow = typeof featureFlags.$inferSelect;
+
+/**
+ * Feature-flag exposure log (#264). ONE row the FIRST time a (user, flag) pair is
+ * evaluated — the A/B readout signal. `unique(user_id, flag_key)` + an
+ * `ON CONFLICT DO NOTHING` upsert makes "log the first exposure exactly once"
+ * idempotent under concurrent asks (the exposure AC). Records the `variant` the
+ * user was assigned at first exposure (nullable: a boolean flag / OUT user). Written
+ * fire-and-forget OFF the response path (like the co-activation log #259), so a
+ * logging failure never affects the user's request. `first_exposed_at` is injected
+ * (§2.6). Owner-scoped by `user_id` — repository reads never cross users; the
+ * per-variant COUNT for `/admin/stats` is an admin-plane aggregate (no per-row user).
+ */
+export const flagExposures = pgTable(
+  'flag_exposures',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    flagKey: text('flag_key').notNull(),
+    // The variant assigned at first exposure; null for a boolean flag / OUT user.
+    variant: text('variant'),
+    firstExposedAt: timestamp('first_exposed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Idempotency key: one exposure row per (user, flag). Backs ON CONFLICT DO NOTHING.
+    uniqueIndex('flag_exposures_user_flag_idx').on(table.userId, table.flagKey),
+    // Per-flag variant aggregation for the stats readout.
+    index('flag_exposures_flag_idx').on(table.flagKey),
+  ],
+);
+export type FlagExposureRow = typeof flagExposures.$inferSelect;
+
 export type UserRow = typeof users.$inferSelect;
 export type ConversationRow = typeof conversations.$inferSelect;
 export type ConversationTurnRow = typeof conversationTurns.$inferSelect;

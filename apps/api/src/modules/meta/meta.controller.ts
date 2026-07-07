@@ -4,11 +4,14 @@ import { metaService } from './meta.service.js';
 
 export const metaController = {
   /**
-   * GET /meta/client-config (#263) — UNAUTHENTICATED client bootstrap. Returns the
-   * two mobile version-gate floors and nothing else. No `req.user`: the route is
-   * mounted OUTSIDE `requireAuth` so a blocked/logged-out client can still fetch it.
+   * GET /meta/client-config (#263, extended #264) — client bootstrap. Always returns
+   * the two mobile version-gate floors. The route uses `optionalAuth`, so when a
+   * valid Bearer token was supplied `req.user` is set and the payload additionally
+   * carries that user's evaluated feature-flag snapshot (bucketing resolved
+   * server-side). An anonymous caller gets the floors and no `flags` field — the
+   * endpoint stays reachable by a blocked/logged-out client.
    */
-  async clientConfig(_req: Request, res: Response) {
-    return ok(res, await metaService.getClientConfig());
+  async clientConfig(req: Request, res: Response) {
+    return ok(res, await metaService.getClientConfig(req.user?.sub ?? null));
   },
 };

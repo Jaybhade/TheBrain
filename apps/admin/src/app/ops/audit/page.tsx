@@ -30,6 +30,7 @@ const ACTION_LABEL: Record<AdminAuditAction, string> = {
   config_change: 'Config change',
   conversation_list_view: 'Conversation list view',
   conversation_detail_view: 'Conversation detail view',
+  flag_change: 'Feature flag change',
 };
 
 const cell: React.CSSProperties = { padding: '10px 12px', fontSize: 13, borderBottom: '1px solid rgba(255,255,255,0.06)', verticalAlign: 'top' };

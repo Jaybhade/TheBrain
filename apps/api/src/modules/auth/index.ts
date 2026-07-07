@@ -7,4 +7,4 @@ export const authModule: AppModule = {
   router: authRouter,
 };
 
-export { requireAuth, requireRole } from './auth.middleware.js';
+export { requireAuth, requireRole, optionalAuth } from './auth.middleware.js';
