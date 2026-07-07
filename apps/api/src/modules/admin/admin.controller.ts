@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type {
+  AdminConversationListQuery,
   AdminMemoryListQuery,
   AdminUserListQuery,
   AuditLogQuery,
@@ -10,6 +11,7 @@ import { ApiError } from '../../shared/http/api-error.js';
 import { ok } from '../../shared/http/respond.js';
 import { adminService } from './admin.service.js';
 import { adminMemoryService } from './admin-memory.service.js';
+import { adminConversationService } from './admin-conversation.service.js';
 import { auditService } from './audit.service.js';
 
 /** The authenticated admin performing the action (route is behind requireRole('admin')). */
@@ -65,6 +67,27 @@ export const adminController = {
   async getUserMemory(req: Request, res: Response) {
     const { id, memoryId } = req.params as unknown as { id: string; memoryId: string };
     return ok(res, await adminMemoryService.getUserMemory(actorId(req), id, memoryId));
+  },
+
+  /**
+   * GET /admin/users/:id/conversations — SUPERADMIN cross-user ask-conversation
+   * list (#266), audited. Behind requireRole('superadmin'); `actorId` is the
+   * operator, `:id` the target whose conversations are read. Cursor-paginated.
+   */
+  async listUserConversations(req: Request, res: Response) {
+    const { id } = req.params as unknown as { id: string };
+    const query = req.query as unknown as AdminConversationListQuery;
+    return ok(res, await adminConversationService.listUserConversations(actorId(req), id, query));
+  },
+
+  /**
+   * GET /admin/users/:id/conversations/:conversationId — SUPERADMIN cross-user
+   * ask-conversation transcript (#266), audited. 404 when the conversation does
+   * not belong to `:id`. Turns citing a private memory come back redacted (§2.2).
+   */
+  async getUserConversation(req: Request, res: Response) {
+    const { id, conversationId } = req.params as unknown as { id: string; conversationId: string };
+    return ok(res, await adminConversationService.getUserConversation(actorId(req), id, conversationId));
   },
 
   /**

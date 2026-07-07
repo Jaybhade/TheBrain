@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  adminConversationListQuerySchema,
   adminMemoryListQuerySchema,
   adminUserListQuerySchema,
   auditLogQuerySchema,
@@ -52,6 +53,25 @@ adminRouter.get(
   requireRole('superadmin'),
   validate({ params: z.object({ id: uuid, memoryId: uuid }) }),
   asyncHandler(adminController.getUserMemory),
+);
+
+// Cross-user ask-conversation view (#266, epic #90) — the recall-quality
+// debugging surface, READ-ONLY. Same sanctioned §2.1 exception as the memory
+// browser above. SUPERADMIN-ONLY: the router-level guard admits `admin`, so
+// these carry their OWN `requireRole('superadmin')` — an `admin` (or plain
+// `user`) gets 403 before the handler runs. Every read is audited in the service
+// (#255); turns citing a private memory come back redacted (§2.2, the #253 policy).
+adminRouter.get(
+  '/users/:id/conversations',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid }), query: adminConversationListQuerySchema }),
+  asyncHandler(adminController.listUserConversations),
+);
+adminRouter.get(
+  '/users/:id/conversations/:conversationId',
+  requireRole('superadmin'),
+  validate({ params: z.object({ id: uuid, conversationId: uuid }) }),
+  asyncHandler(adminController.getUserConversation),
 );
 
 // Unified audit log viewer (#255, epic #90). The ONE append-only trail of every

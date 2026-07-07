@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isoDateTime, uuid } from './common.js';
+import { confidenceBandSchema } from './verbs.js';
 
 /**
  * Auth contracts — consumed by the API auth module and both clients.
@@ -144,6 +145,11 @@ export const ADMIN_AUDIT_ACTIONS = [
   // #254 — a superadmin changed a runtime config knob. `detail` carries the
   // key and the before/after values; `targetRef` is the config key.
   'config_change',
+  // #266 — the sanctioned cross-user READ of another user's ask conversations
+  // (operator recall-quality view). Every access to ANOTHER user's threads emits
+  // one of these rows; `targetRef` is the conversation id on the detail read.
+  'conversation_list_view',
+  'conversation_detail_view',
 ] as const;
 export const adminAuditActionSchema = z.enum(ADMIN_AUDIT_ACTIONS);
 export type AdminAuditAction = z.infer<typeof adminAuditActionSchema>;
@@ -200,6 +206,85 @@ export const adminMemoryListResponseSchema = z.object({
   limit: z.number().int().min(1),
 });
 export type AdminMemoryListResponse = z.infer<typeof adminMemoryListResponseSchema>;
+
+/* ── Cross-user ask-conversation view (#266, epic #90) ───────────────────────
+ * The recall-quality debugging surface: a SUPERADMIN operator reading another
+ * user's persisted ask conversations (#265) — threads, turns, what was cited, at
+ * what confidence — READ-ONLY and audited. Distinct contracts from the owner's
+ * own conversation endpoints so the owner-scoped path is never widened to serve
+ * this (§2.1). Turns whose citations include a PRIVATE memory are surfaced under
+ * the SAME redaction policy #253 landed for the memory browser: content-bearing
+ * fields nulled + `redacted: true`. Every read here is audited (see
+ * ADMIN_AUDIT_ACTIONS: conversation_list_view / conversation_detail_view).
+ */
+
+/** Cursor pagination for the operator conversation list. Cursor is opaque
+ * (`<lastTurnAt>|<id>`), newest-active-thread first — mirrors the audit viewer. */
+export const adminConversationListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: z.string().optional(),
+});
+export type AdminConversationListQuery = z.infer<typeof adminConversationListQuerySchema>;
+
+/** One row in the operator conversation list — thread metadata + a turn count. */
+export const adminConversationSummarySchema = z.object({
+  id: uuid,
+  userId: uuid,
+  sessionId: uuid,
+  title: z.string().nullable(),
+  turnCount: z.number().int().nonnegative(),
+  createdAt: isoDateTime,
+  lastTurnAt: isoDateTime,
+});
+export type AdminConversationSummary = z.infer<typeof adminConversationSummarySchema>;
+
+/** One cursor page of another user's conversations (newest-active first). */
+export const adminConversationListResponseSchema = z.object({
+  userId: uuid,
+  conversations: z.array(adminConversationSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+export type AdminConversationListResponse = z.infer<typeof adminConversationListResponseSchema>;
+
+/**
+ * One turn in the operator transcript view. Assistant turns carry the memories
+ * they cited and the §05.6 `confidenceBand`. A turn is `redacted` when any of
+ * its cited memories is PRIVATE — its `content` is nulled and `redacted` set,
+ * exactly as #253 fences private memory content for the operator. `citedMemories`
+ * lists each cited id with its own redaction flag so the UI can link non-private
+ * citations into the memory browser and label private ones without leaking them.
+ */
+export const adminConversationCitedMemorySchema = z.object({
+  id: uuid,
+  /** True when the cited memory is private — the UI labels it, never links content. */
+  redacted: z.boolean(),
+});
+export type AdminConversationCitedMemory = z.infer<typeof adminConversationCitedMemorySchema>;
+
+export const adminConversationTurnViewSchema = z.object({
+  id: uuid,
+  role: z.enum(['user', 'assistant']),
+  /** null when redacted (a cited memory was private) — never the private content. */
+  content: z.string().nullable(),
+  /** True when content was fenced because a cited memory is private (§2.2 policy, #253). */
+  redacted: z.boolean(),
+  citedMemories: z.array(adminConversationCitedMemorySchema),
+  confidenceBand: confidenceBandSchema.nullable(),
+  createdAt: isoDateTime,
+});
+export type AdminConversationTurnView = z.infer<typeof adminConversationTurnViewSchema>;
+
+/** A conversation + its turns (oldest-first), for the operator transcript view. */
+export const adminConversationDetailSchema = z.object({
+  id: uuid,
+  userId: uuid,
+  sessionId: uuid,
+  title: z.string().nullable(),
+  createdAt: isoDateTime,
+  lastTurnAt: isoDateTime,
+  turns: z.array(adminConversationTurnViewSchema),
+});
+export type AdminConversationDetail = z.infer<typeof adminConversationDetailSchema>;
 
 /* ── Unified audit log — the viewer (#255, epic #90) ─────────────────────────
  * ONE append-only trail for every privileged action. All the ad-hoc audit

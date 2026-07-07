@@ -1,4 +1,4 @@
-import type { AdminAuditAction, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, ConfigEntry, ConfigKey, ConfigListResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole, UserStatusChangeResponse } from '@thebrain/types';
+import type { AdminAuditAction, AdminConversationDetail, AdminConversationListResponse, AdminUserListResponse, ApiResponse, AskRequest, AskResponse, AuditLogResponse, AuthResult, CaptureRequest, CaptureResponse, ConfigEntry, ConfigKey, ConfigListResponse, LoginRequest, Memory, MemoryType, Paginated, RevokeSessionsResponse, Tier, UserRole, UserStatusChangeResponse } from '@thebrain/types';
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
@@ -216,6 +216,33 @@ export const api = {
     if (opts.action) params.set('action', opts.action);
     if (opts.target) params.set('target', opts.target);
     return request<AuditLogResponse>(`/admin/audit?${params.toString()}`, undefined, token);
+  },
+  /**
+   * One cursor page of ANOTHER user's ask conversations (#266). Superadmin-only;
+   * an `admin` or plain user call 403s. Newest-active thread first; pass a
+   * `cursor` (the previous page's `nextCursor`) for the next page. Every read is
+   * audited server-side.
+   */
+  listUserConversations(token: string, userId: string, opts: { limit?: number; cursor?: string } = {}) {
+    const params = new URLSearchParams({ limit: String(opts.limit ?? 25) });
+    if (opts.cursor) params.set('cursor', opts.cursor);
+    return request<AdminConversationListResponse>(
+      `/admin/users/${userId}/conversations?${params.toString()}`,
+      undefined,
+      token,
+    );
+  },
+  /**
+   * One conversation of another user + its turns (#266). Superadmin-only. Turns
+   * citing a private memory come back redacted (content null, `redacted: true`).
+   * Audited server-side.
+   */
+  getUserConversation(token: string, userId: string, conversationId: string) {
+    return request<AdminConversationDetail>(
+      `/admin/users/${userId}/conversations/${conversationId}`,
+      undefined,
+      token,
+    );
   },
   /**
    * DB-backed runtime config (#254). Superadmin-only; an `admin` or plain user
