@@ -1,8 +1,8 @@
 # ADR-0010: The vault — per-user envelope encryption, crypto-shred deletion, and an on-device path for vault-tier memories
 
 **Date:** 2026-07-08
-**Status:** Proposed
-**Deciders:** Architecture (design pass for epic #21, issue #256) — awaiting founder acceptance
+**Status:** Accepted
+**Deciders:** Architecture (design pass for epic #21, issue #256) — founder-accepted 2026-07-08
 **Implements:** deep-dive §12.2 (privacy & security), §13.7 R1 (trust is the gate into onboarding strangers)
 **Extends:** ADR-0003 (privacy foundations — isolation invariant, soft-delete, `isPrivate` fence)
 
