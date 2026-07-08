@@ -342,7 +342,6 @@ export const ROUTE_DOCS: readonly RouteDoc[] = [
     requiresAuth: true,
     response: z.object({
       items: z.array(notificationSchema),
-      feedbackCopyVariant: z.string(),
     }),
   },
   {

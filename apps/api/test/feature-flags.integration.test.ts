@@ -13,8 +13,9 @@ import request from 'supertest';
  *  (AC-allowlist) An allowlisted user is IN at 0% rollout; a non-allowlisted user OUT.
  *  (AC-exposure)  The FIRST evaluation per (user, flag) logs exactly ONE exposure row
  *                 even under CONCURRENT asks (idempotent ON CONFLICT DO NOTHING).
- *  (AC-consumer)  The ONE real consumer (GET /notifications) returns the caller's
- *                 assigned variant, and per-variant counts appear in /admin/stats.
+ *  (AC-consumer)  Evaluating a flag logs exposures and per-variant counts appear in
+ *                 /admin/stats. No product feature is gated behind a flag (per user
+ *                 preference), so the infra is exercised by direct evaluation.
  *  (AC-snapshot)  GET /meta/client-config returns the caller's evaluated flag snapshot
  *                 when authenticated, and none when anonymous (bucketing server-side).
  *
@@ -191,8 +192,12 @@ describe.skipIf(!dbReachable)('feature flags + A/B experiments (#264)', () => {
     expect(rows[0]!.n).toBe(1);
   });
 
-  // ── AC-consumer — real consumer wired + per-variant counts in /admin/stats ────
-  it('(AC-consumer) GET /notifications returns the assigned variant; /admin/stats shows per-variant counts', async () => {
+  // ── AC-consumer — exposure logging + per-variant counts in /admin/stats ───────
+  // No product feature is gated behind a flag (per user preference — the inform
+  // feed ships its copy for everyone; see notifications.controller). The flag infra
+  // still gets end-to-end coverage: evaluate directly, then read the A/B out of
+  // /admin/stats.
+  it('(AC-consumer) direct evaluation logs exposures; per-variant counts appear in /admin/stats', async () => {
     const superadmin = await registerWithRole('superadmin');
     // Turn the seeded inform.feedbackCopy flag on at 100% (variants control|warm).
     await request(app)
@@ -201,14 +206,14 @@ describe.skipIf(!dbReachable)('feature flags + A/B experiments (#264)', () => {
       .send({ enabled: true, rolloutPct: 100, variants: ['control', 'warm'] });
     flagsService.resetCache();
 
-    // Two real users hit the feed → each gets a variant + logs an exposure.
-    const u1 = await registerWithRole('user');
-    const u2 = await registerWithRole('user');
-    const feed1 = await request(app).get('/api/notifications').set({ Authorization: `Bearer ${u1.token}` });
-    const feed2 = await request(app).get('/api/notifications').set({ Authorization: `Bearer ${u2.token}` });
-    expect(feed1.status).toBe(200);
-    expect(['control', 'warm']).toContain(feed1.body.data.feedbackCopyVariant);
-    expect(['control', 'warm']).toContain(feed2.body.data.feedbackCopyVariant);
+    // Two users are evaluated directly → each gets a variant + logs an exposure.
+    const now = new Date('2026-07-08T12:00:00.000Z');
+    const u1 = await bareUser();
+    const u2 = await bareUser();
+    const v1 = await flagsService.evaluate(u1, 'inform.feedbackCopy', now, true);
+    const v2 = await flagsService.evaluate(u2, 'inform.feedbackCopy', now, true);
+    expect(['control', 'warm']).toContain(v1.variant);
+    expect(['control', 'warm']).toContain(v2.variant);
 
     // Let the fire-and-forget exposure writes settle.
     let exposed = 0;
