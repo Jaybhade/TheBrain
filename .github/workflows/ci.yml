@@ -101,6 +101,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # vitest transforms the api source directly, but @thebrain/api imports its
+      # workspace deps (@thebrain/types, @thebrain/core) as packages that resolve
+      # to their built dist — so those must be built first (the old single job
+      # got this for free from `pnpm build`). Build ONLY api's deps, not api itself.
+      - name: Build workspace deps
+        run: pnpm exec turbo run build --filter='@thebrain/api^...'
+
       # This shard's slice of the api integration suite. `vitest --shard` splits
       # the deterministically-ordered file list into 1/4; within the shard files
       # still run serially (fileParallelism stays off in vitest.config.ts), and
