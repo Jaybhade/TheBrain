@@ -3,10 +3,12 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
+import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env.js';
 import { logger } from './shared/logger.js';
 import type { AppModule } from './shared/module.js';
 import { errorHandler, notFoundHandler } from './shared/middleware/error-handler.js';
+import { generateOpenApiSpec } from './openapi.js';
 import { authModule } from './modules/auth/index.js';
 import { memoryModule } from './modules/memory/index.js';
 import { notificationsModule } from './modules/notifications/index.js';
@@ -51,6 +53,18 @@ export function createApp(): Express {
     app.use(`${API_PREFIX}${mod.basePath}`, mod.router);
     logger.debug({ module: mod.name, path: `${API_PREFIX}${mod.basePath}` }, 'module mounted');
   }
+
+  // API docs (#64). Generated from the `@thebrain/types` Zod schemas — the
+  // single source of truth — via zod 4's native `z.toJSONSchema()`. Mounted
+  // DELIBERATELY OUTSIDE `requireAuth`: the docs expose endpoint *shapes*, not
+  // user data, and are useful to mobile devs who cannot yet authenticate. If a
+  // future policy needs them gated, wrap these two routes in an auth guard (or
+  // a config flag) — the generator itself has no auth coupling.
+  const openApiSpec = generateOpenApiSpec();
+  app.get('/api-docs.json', (_req, res) => {
+    res.json(openApiSpec);
+  });
+  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
