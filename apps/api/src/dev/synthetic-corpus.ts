@@ -884,6 +884,10 @@ export function buildSyntheticCorpus(options: CorpusOptions): Memory[] {
     const memory: Memory = {
       id,
       userId,
+      // A synthetic single-object capture (#102): it is its own capture, so
+      // parent_capture is its id and origin_text is its full text (the N=1 case).
+      parentCapture: id,
+      originText: spec.text,
       type: spec.type,
       status: 'active',
       encodeState: 'encoded',

@@ -46,6 +46,8 @@ function toMemory(row: MemoryRow): Memory {
   return {
     id: row.id,
     userId: row.userId,
+    parentCapture: row.parentCapture,
+    originText: row.originText,
     type: row.type as MemoryType,
     status: row.status as MemoryStatus,
     encodeState: row.encodeState as EncodeState,
@@ -111,6 +113,8 @@ class MemoryRepository {
         userId: memory.userId,
         idempotencyKey: idempotencyKey ?? null,
         importBatchId: importBatchId ?? null,
+        parentCapture: memory.parentCapture ?? null,
+        originText: memory.originText ?? null,
         type: memory.type,
         status: memory.status,
         encodeState: memory.encodeState,
@@ -142,6 +146,67 @@ class MemoryRepository {
       })
       .returning();
     return toMemory(row!);
+  }
+
+  /**
+   * Insert a split-sibling object (#102, §04.5) with OBJECT-LEVEL idempotency.
+   * The id is deterministic (`uuid5(parent_capture, n)`), so a re-processed
+   * capture re-derives the exact same id; `onConflictDoNothing` on the primary
+   * key makes the duplicate insert a NO-OP (AC2 — re-processing creates no
+   * duplicate objects) instead of throwing. Returns the row that now exists for
+   * that id (the freshly-inserted one, or the pre-existing one on conflict), or
+   * `null` in the impossible case that neither is found. Owner-scoped read-back
+   * (#110): the re-fetch is `findById(userId, id)`, never an unscoped lookup.
+   *
+   * A sibling carries `parent_capture` + `origin_text` from its parent so recall
+   * can reconstruct context; `idempotency_key` is deliberately NOT set on
+   * children (the capture-level key belongs to the capture row, index 0), so the
+   * `(user_id, idempotency_key)` unique index is untouched by fan-out.
+   */
+  async insertChild(memory: Memory): Promise<Memory | null> {
+    const inserted = await db
+      .insert(memories)
+      .values({
+        id: memory.id,
+        userId: memory.userId,
+        parentCapture: memory.parentCapture ?? null,
+        originText: memory.originText ?? null,
+        type: memory.type,
+        status: memory.status,
+        encodeState: memory.encodeState,
+        source: memory.source,
+        rawText: memory.rawText,
+        text: memory.text,
+        summary: memory.summary,
+        heat: memory.heat,
+        tier: memory.tier,
+        salience: memory.salience,
+        confidence: memory.confidence,
+        accessCount: memory.accessCount,
+        entities: memory.entities,
+        tags: memory.tags,
+        links: memory.links,
+        rawRef: memory.rawRef,
+        ttlAt: memory.ttlAt ? new Date(memory.ttlAt) : null,
+        deletedAt: memory.deletedAt ? new Date(memory.deletedAt) : null,
+        provenance: memory.provenance,
+        typeAttrs: memory.typeAttrs,
+        version: memory.version,
+        encoderVersion: memory.encoderVersion,
+        isPrivate: memory.isPrivate,
+        createdAt: new Date(memory.createdAt),
+        updatedAt: new Date(memory.updatedAt),
+        lastAccessedAt: memory.lastAccessedAt ? new Date(memory.lastAccessedAt) : null,
+        heatAt: memory.heatAt ? new Date(memory.heatAt) : null,
+        tierChangedAt: memory.tierChangedAt ? new Date(memory.tierChangedAt) : null,
+      })
+      .onConflictDoNothing({ target: memories.id })
+      .returning();
+    // On conflict `returning()` is empty (nothing was written); resolve to the
+    // row that already occupies that id so the caller can enqueue it idempotently.
+    const row = inserted[0];
+    if (row) return toMemory(row);
+    return this.findById(memory.userId, memory.id);
   }
 
   /**
@@ -221,6 +286,22 @@ class MemoryRepository {
       .where(and(eq(memories.userId, userId), eq(memories.id, id)))
       .limit(1);
     return row ? toMemory(row) : null;
+  }
+
+  /**
+   * All objects a single capture produced (#102, §04.5), owner-scoped (#110),
+   * oldest-first by creation. Returns the index-0 capture row plus every split
+   * sibling that shares `parent_capture`. Used to reconstruct a capture's full
+   * object set (and by tests to assert the fan-out). Excludes tombstones is NOT
+   * applied here — the caller decides; the split siblings are all active.
+   */
+  async findByParentCapture(userId: string, parentCapture: string): Promise<Memory[]> {
+    const rows = await db
+      .select()
+      .from(memories)
+      .where(and(eq(memories.userId, userId), eq(memories.parentCapture, parentCapture)))
+      .orderBy(asc(memories.createdAt), asc(memories.id));
+    return rows.map(toMemory);
   }
 
   /** Advance the encode-pipeline state (e.g. pending → encoding). */
@@ -431,6 +512,21 @@ class MemoryRepository {
     await db
       .update(memories)
       .set({ text, rawText: text, updatedAt: new Date() })
+      .where(eq(memories.id, id));
+  }
+
+  /**
+   * Multi-object split (#102, §04.5): set object index 0's own `text` to its
+   * split slice while retaining `origin_text` (the full raw capture) so recall
+   * can reconstruct context. `rawText` is NOT overwritten — it keeps the verbatim
+   * capture. Id-only like the other encode-stage setters (the worker already
+   * fetched the row owner-scoped via `findById(userId, …)`, #110). Idempotent: a
+   * re-encode re-derives the same slice + origin, so re-running is a no-op write.
+   */
+  async setSplitText(id: string, text: string, originText: string): Promise<void> {
+    await db
+      .update(memories)
+      .set({ text, originText, updatedAt: new Date() })
       .where(eq(memories.id, id));
   }
 

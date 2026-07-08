@@ -11,6 +11,7 @@ import { type LlmProvider } from './llm/index.js';
 import { resolveIngest } from '../../platform/model-router/index.js';
 import { getTranscriptionProvider } from './transcription/index.js';
 import { memoryRepository } from './memory.repository.js';
+import { childObjectId } from './ids.js';
 import { CURRENT_ENCODER_VERSION } from './encoder-version.js';
 import { maybeArmReminder } from './reminder-arm.js';
 import { scoreMemory, resolveTtl } from './scoring.js';
@@ -243,6 +244,36 @@ export async function classifyForEncode(
   }
   const { type } = await provider.classifyType(memory.text);
   return type;
+}
+
+/**
+ * Split the capture into its N object drafts for encode (#102, §04.5) — UNLESS
+ * the privacy fence (#112, ADR-0003) blocks it. The split is an off-box LLM call
+ * (the `fast` class, via the model router), so a private memory's text must never
+ * reach a third-party model: with a third-party provider we DON'T split and keep
+ * the capture as a SINGLE object (`[text]`) — the same conservative single-object
+ * behaviour the pipeline had before this stage, and the private row stays fully
+ * recallable in-box via the keyword/FTS doorway (#79). A local LLM (the
+ * deterministic fake) may split a private memory in-process. Always returns at
+ * least one object for non-empty input (the provider guarantees it), so the
+ * caller always has something to encode.
+ *
+ * Exported so the regression test can prove a third-party LLM's `segment` is
+ * NEVER called with a private memory's text (§2.2 / #112 AC).
+ */
+export async function segmentForEncode(
+  provider: LlmProvider,
+  memory: { isPrivate: boolean; text: string },
+): Promise<string[]> {
+  if (memory.isPrivate && provider.isThirdParty) {
+    logger.info(
+      { event: 'privacy.split-skipped' },
+      'private memory excluded from third-party multi-object split (privacy fence #112)',
+    );
+    const trimmed = memory.text.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  return provider.segment(memory.text);
 }
 
 /**
@@ -599,6 +630,129 @@ async function runAttentionGate(memory: Memory): Promise<GateVerdict> {
 }
 
 /**
+ * Multi-object split stage (#102, §04.5): "the encoder is a splitter, not a
+ * labeller". One human sentence often bundles several distinct memories — an
+ * event, a durable fact, an intention with a deadline. This stage runs FIRST in
+ * the pipeline (before classify/typeAttrs/summary/embed/arm): it splits `text`
+ * into its N object drafts on the FAST model class (privacy-fenced, #112), then
+ *  - index 0 REUSES the row already under encode: its `text` is set to slice 0,
+ *    while `origin_text` retains the full raw capture so recall can reconstruct
+ *    context;
+ *  - indices 1..N-1 are inserted as NEW sibling rows sharing the one
+ *    `parent_capture` + `origin_text`, with DETERMINISTIC ids
+ *    `uuid5(parent_capture, n)` and `ON CONFLICT DO NOTHING` (object-level
+ *    idempotency, ADR-0001 §3 — a replay re-derives the same ids and inserts
+ *    nothing), each ENQUEUED so it runs the remaining encode stages
+ *    independently (its own type, embed, schedule, lifetime).
+ *
+ * `text` is threaded in (not re-read) so the voice path can split off the FRESH
+ * transcript (`memory.text` there is the stale placeholder). Returns the text the
+ * CURRENT row should continue encoding with — slice 0 when it split, else the
+ * unchanged input (the N=1 single-object case, which preserves the pre-#102
+ * pipeline and does no fan-out). A row with no `parent_capture` (a pre-#102
+ * backfilled row) never fans out — we can't mint stable child ids without it.
+ *
+ * Idempotent on `memoryId` (AC2): the fake segmenter is deterministic and the
+ * child ids are `uuid5`-stable, so a re-encode re-derives the same slices + ids
+ * and the `ON CONFLICT DO NOTHING` inserts collapse to no-ops.
+ */
+async function runSplit(memory: Memory, text: string): Promise<string> {
+  const objects = await segmentForEncode(resolveIngest().provider, {
+    isPrivate: memory.isPrivate,
+    text,
+  });
+
+  // N ≤ 1: single-object capture — the pre-#102 path. Backfill origin_text ONLY
+  // when it is not already set (the voice path leaves it null until the
+  // transcript lands; a split SIBLING re-encoding itself already carries the full
+  // capture's origin_text from its parent — never clobber it with its own slice).
+  const first = objects[0] ?? text;
+  if (objects.length <= 1) {
+    if (memory.originText === null) {
+      await memoryRepository.setSplitText(memory.id, first, text);
+    }
+    return first;
+  }
+
+  // A pre-#102 row without a parent_capture can't mint stable child ids — keep it
+  // a single object (never fan out onto random ids that a replay couldn't match).
+  if (!memory.parentCapture) {
+    logger.warn(
+      { memoryId: memory.id },
+      'multi-object split skipped: row has no parent_capture (#102)',
+    );
+    if (memory.originText === null) {
+      await memoryRepository.setSplitText(memory.id, first, text);
+    }
+    return first;
+  }
+
+  const parentCapture = memory.parentCapture;
+
+  // Index 0 reuses THIS row: its own text becomes slice 0; origin_text keeps the
+  // full capture so recall can reconstruct context across the siblings.
+  await memoryRepository.setSplitText(memory.id, first, text);
+
+  // Indices 1..N-1: independent sibling objects. Deterministic ids + ON CONFLICT
+  // DO NOTHING make the fan-out idempotent under replay (AC2). Each is enqueued
+  // so it runs the remaining encode stages on its own (type/embed/schedule).
+  const capturedAt = memory.createdAt;
+  for (let n = 1; n < objects.length; n++) {
+    const sliceText = objects[n]!;
+    // A fresh child starts from the same capture-time defaults capture uses — the
+    // async stages (classify/score/…) will refine them per its own slice text.
+    const salience = 0.6;
+    const type: MemoryType = 'episodic';
+    const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
+    const nowIso = new Date().toISOString();
+    const child: Memory = {
+      ...memory,
+      id: childObjectId(parentCapture, n),
+      parentCapture,
+      originText: text,
+      type,
+      status: 'active',
+      encodeState: 'pending',
+      rawText: sliceText,
+      text: sliceText,
+      summary: null,
+      heat,
+      tier: tierForHeat(heat),
+      salience,
+      confidence: 0.7,
+      accessCount: 0,
+      entities: [],
+      tags: [],
+      links: [],
+      rawRef: null,
+      ttlAt: null,
+      deletedAt: null,
+      // A fresh provenance origin for the child; it derives from the same capture.
+      provenance: { origin: memory.provenance.origin, history: [] },
+      typeAttrs: {},
+      version: 1,
+      encoderVersion: 0,
+      updatedAt: nowIso,
+      lastAccessedAt: null,
+      heatAt: null,
+      tierChangedAt: null,
+      createdAt: capturedAt,
+    };
+    const inserted = await memoryRepository.insertChild(child);
+    // Enqueue the child so it runs the remaining stages independently. On a replay
+    // the row already exists (ON CONFLICT), and re-enqueue is safe: the encode job
+    // is keyed on memoryId (singletonKey) and each stage is idempotent.
+    if (inserted) enqueueEncode(inserted.id, memory.userId);
+  }
+
+  logger.info(
+    { memoryId: memory.id, parentCapture, objectCount: objects.length },
+    'encode: capture split into N objects (#102)',
+  );
+  return first;
+}
+
+/**
  * The encode work: advance state, summarize + embed, mark encoded. Idempotent —
  * a retry/re-run on an unchanged capture re-derives the same summary, hits the
  * content-hash cache and skips re-embedding. Exported so the encode pipeline is
@@ -608,8 +762,18 @@ export async function runEncode(memoryId: string, userId: string): Promise<void>
   // pending → encoding (we're now working on it).
   await memoryRepository.updateEncodeState(memoryId, 'encoding');
 
-  const memory = await memoryRepository.findById(userId, memoryId);
-  if (!memory) return; // tombstoned or gone before encode ran — nothing to do.
+  const fetched = await memoryRepository.findById(userId, memoryId);
+  if (!fetched) return; // tombstoned or gone before encode ran — nothing to do.
+
+  // #102 (§04.5): split the capture into its N object drafts FIRST — before any
+  // per-object stage — so each object is classified/embedded/scheduled/forgotten
+  // independently. This row becomes object index 0 (its `text` is set to slice 0,
+  // `origin_text` retains the full capture); siblings 1..N-1 are inserted +
+  // enqueued to run this same pipeline on their own. Returns the text THIS row
+  // continues with; the N=1 case returns it unchanged (no fan-out). All remaining
+  // stages run over `memory` with the post-split slice text.
+  const objectText = await runSplit(fetched, fetched.text);
+  const memory: Memory = { ...fetched, text: objectText, originText: fetched.text };
 
   // #97: summarize off the cleaned text, then embed the summary (skipping the
   // embed when the summary is unchanged — see summarizeAndEmbed). Both off-box
@@ -698,53 +862,59 @@ async function runVoiceEncode(memoryId: string, audioPath: string, userId: strin
     const transcript = await transcriber.transcribe(audioPath);
     await memoryRepository.updateText(memoryId, transcript);
 
-    const memory = await memoryRepository.findById(userId, memoryId);
-    if (!memory) return; // tombstoned before encode completed.
+    const fetched = await memoryRepository.findById(userId, memoryId);
+    if (!fetched) return; // tombstoned before encode completed.
 
-    // #97: summarize off the fresh transcript, then embed the summary (with the
-    // same skip-re-embed cache as the text path). Both off-box steps are
+    // #102 (§04.5): split the FRESH transcript into its N object drafts FIRST
+    // (same slot/contract as the text path). `memory.text` on the fetched row is
+    // the stale placeholder, so the split source is `transcript`; this row becomes
+    // object index 0 (text ← slice 0, origin_text ← full transcript), siblings are
+    // inserted + enqueued. `objectText` is what THIS row continues encoding with.
+    const objectText = await runSplit({ ...fetched, text: transcript }, transcript);
+    const memory: Memory = { ...fetched, text: objectText, originText: transcript };
+
+    // #97: summarize off the post-split object text, then embed the summary (with
+    // the same skip-re-embed cache as the text path). Both off-box steps are
     // privacy-fenced for private rows (#112).
-    await summarizeAndEmbed(memoryId, transcript, memory.isPrivate);
+    await summarizeAndEmbed(memoryId, memory.text, memory.isPrivate);
 
-    // #101: attention gate on the FRESH transcript (memory.text is stale here —
-    // it's the placeholder). Same slot/contract as the text path: after embed,
-    // before extract/score/arm; a `removed` verdict short-circuits the rest.
-    const verdict = await runAttentionGate({ ...memory, text: transcript });
+    // #101: attention gate on the object text. Same slot/contract as the text
+    // path: after embed, before extract/score/arm; a `removed` verdict
+    // short-circuits the rest.
+    const verdict = await runAttentionGate(memory);
     if (verdict === 'removed') {
       await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);
       return;
     }
     const gateTags = verdict === 'flagged' ? [LOW_CONFIDENCE_TAG] : [];
 
-    // #96: classify the memory type off the FRESH transcript on the FAST model
-    // class (privacy-fenced), replacing the capture-time hardcoded `episodic`.
-    // Same slot/contract as the text path: before scoring + reminder arming.
-    const classifiedType = await classifyType(memoryId, memory.type, transcript, memory.isPrivate);
+    // #96: classify the memory type off the object text on the FAST model class
+    // (privacy-fenced), replacing the capture-time hardcoded `episodic`. Same
+    // slot/contract as the text path: before scoring + reminder arming.
+    const classifiedType = await classifyType(memoryId, memory.type, memory.text, memory.isPrivate);
 
-    // #98: extract entities[]/tags[] off the fresh transcript (same stage as the
-    // text path).
+    // #98: extract entities[]/tags[] off the object text (same stage as the text path).
     const extraction = await extractEntitiesAndTags(
       memoryId,
       userId,
-      transcript,
+      memory.text,
       memory.isPrivate,
       gateTags,
     );
 
-    // #99: derive real salience + confidence (+ suggested TTL) off the fresh
-    // transcript + extraction signals, replacing the capture-time 0.6/0.7 stubs.
-    // Uses the #96 classified type for the right per-type half-life.
-    await scoreSalienceConfidence(memoryId, classifiedType, transcript, memory.createdAt, extraction);
+    // #99: derive real salience + confidence (+ suggested TTL) off the object text
+    // + extraction signals, replacing the capture-time 0.6/0.7 stubs. Uses the #96
+    // classified type for the right per-type half-life.
+    await scoreSalienceConfidence(memoryId, classifiedType, memory.text, memory.createdAt, extraction);
 
-    // #100: populate the per-type `typeAttrs` payload off the fresh transcript
-    // (same stage/contract as the text path; prospective is skipped — the arm
-    // step below owns its attrs).
-    await populateTypeAttrs(memoryId, classifiedType, transcript, memory.isPrivate);
+    // #100: populate the per-type `typeAttrs` payload off the object text (same
+    // stage/contract as the text path; prospective is skipped — the arm step below
+    // owns its attrs).
+    await populateTypeAttrs(memoryId, classifiedType, memory.text, memory.isPrivate);
 
-    // #9 "one dumb rule": arm a reminder if the transcript reads like an
-    // intention with a future time. `memory.text` is stale here (placeholder),
-    // so reuse the fetched row but with the fresh transcript.
-    await maybeArmReminder({ ...memory, text: transcript });
+    // #9 "one dumb rule": arm a reminder if the object text reads like an
+    // intention with a future time.
+    await maybeArmReminder(memory);
 
     // encoding → encoded (done).
     await memoryRepository.markEncoded(memoryId, CURRENT_ENCODER_VERSION);

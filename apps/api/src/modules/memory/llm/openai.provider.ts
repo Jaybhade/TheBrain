@@ -3,12 +3,14 @@ import { formatHistoryBlock } from '../conversation.js';
 import {
   CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
+  SEGMENT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
   TYPE_ATTRS_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseClassifyResponse,
   parseExtractResponse,
+  parseSegmentResponse,
   parseStanceResponse,
   parseTypeAttrsResponse,
   reconstructSystemPrompt,
@@ -389,5 +391,45 @@ export class OpenAiLlmProvider implements LlmProvider {
     };
     const out = (json.choices?.[0]?.message?.content ?? '').trim();
     return parseTypeAttrsResponse(type, out);
+  }
+
+  /**
+   * Encoder multi-object split (#102, §04.5) via the chat model with
+   * `response_format: json_object`. Splits the note into its distinct memory
+   * objects via {@link SEGMENT_SYSTEM_PROMPT}; {@link parseSegmentResponse}
+   * defensively parses the reply and guarantees at least one object (a
+   * malformed/empty reply degrades to `[text]`), so the encoder never loses the
+   * capture. Returns `[]` on empty input (no network call).
+   */
+  async segment(text: string): Promise<string[]> {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+
+    const res = await fetch(OPENAI_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: SEGMENT_SYSTEM_PROMPT },
+          { role: 'user', content: trimmed },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`OpenAI segment failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const out = (json.choices?.[0]?.message?.content ?? '').trim();
+    return parseSegmentResponse(out, trimmed);
   }
 }

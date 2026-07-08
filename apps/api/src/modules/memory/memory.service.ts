@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type {
   AskRequest,
   AskResponse,
@@ -23,6 +23,7 @@ import { memoryRepository } from './memory.repository.js';
 import { getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
 import { embedForEncode, enqueueEncode } from './encode-queue.js';
+import { childObjectId, uuidv7 } from './ids.js';
 import { contentIdempotencyKey, isValidImportItem } from './import.js';
 import { configService } from '../../platform/config/config.service.js';
 import { router } from '../../platform/model-router/index.js';
@@ -212,9 +213,14 @@ function buildImportMemory(userId: string, item: ImportRequest[number], now: str
   const salience = 0.5;
   const confidence = 0.7;
   const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 0, salience });
+  // Each import item is its own capture (#102): stamp a UUIDv7 parent_capture and
+  // use the deterministic index-0 child id, so an imported note can also split.
+  const parentCapture = uuidv7(new Date(createdAt));
   return {
-    id: randomUUID(),
+    id: childObjectId(parentCapture, 0),
     userId,
+    parentCapture,
+    originText: item.text,
     type,
     status: 'active',
     encodeState: 'pending',
@@ -290,7 +296,8 @@ export const memoryService = {
       return { memoryId: existing.id, accepted: true, enqueue: false };
     }
 
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
     const capturedAt = input.capturedAt ?? now;
     const salience = 0.6; // a real encoder infers this; fixed for the stub.
     const confidence = 0.7; // trustworthiness; the encoder refines this later.
@@ -300,9 +307,20 @@ export const memoryService = {
     const type: Memory['type'] = 'episodic';
     const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
+    // Multi-object split (#102, §04.5, ADR-0001 §3): stamp a UUIDv7 `parent_capture`
+    // ONCE, at capture. This row is object index 0 of the capture, so its id is the
+    // deterministic `uuid5(parent_capture, 0)` — a replay/backfill re-derives the
+    // SAME id. `origin_text` (the raw capture) is retained on this and every sibling
+    // the encoder later splits off, so recall can always reconstruct context. A
+    // single-object capture (N=1) is just this row; the encoder's split stage adds
+    // siblings (indices 1..N-1) only when the capture yields more than one object.
+    const parentCapture = uuidv7(nowDate);
+
     const memory: Memory = {
-      id: randomUUID(),
+      id: childObjectId(parentCapture, 0),
       userId,
+      parentCapture,
+      originText: input.text,
       type,
       // Visibility starts active; the encode pipeline has not yet run.
       status: 'active',
@@ -448,7 +466,8 @@ export const memoryService = {
       return { memoryId: existing.id, accepted: true, enqueue: false };
     }
 
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
     const salience = 0.6;
     const confidence = 0.7;
     // Provisional capture-time default; the async voice encoder's #96 classifier
@@ -457,9 +476,16 @@ export const memoryService = {
     const type: Memory['type'] = 'episodic';
     const heat = computeHeat({ type, lastAccessedMsAgo: 0, accessCount: 1, salience });
 
+    // Multi-object split (#102): stamp the parent_capture + index-0 child id now.
+    // `origin_text` is unknown until STT runs, so it is filled by runVoiceEncode
+    // off the fresh transcript (the split there fans out any siblings).
+    const parentCapture = uuidv7(nowDate);
+
     const memory: Memory = {
-      id: randomUUID(),
+      id: childObjectId(parentCapture, 0),
       userId,
+      parentCapture,
+      originText: null,
       type,
       status: 'active',
       encodeState: 'pending',

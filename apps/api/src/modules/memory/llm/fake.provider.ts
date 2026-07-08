@@ -13,7 +13,7 @@ import type {
   ReconstructResult,
   TypeClassification,
 } from './provider.js';
-import { parseTypeAttrsResponse } from './provider.js';
+import { parseSegmentResponse, parseTypeAttrsResponse } from './provider.js';
 
 /** Positive / negative sentiment markers for the deterministic fake stance rule. */
 const POSITIVE_WORDS = new Set([
@@ -548,6 +548,86 @@ export class FakeLlmProvider implements LlmProvider {
     // Round-trip through the shared schema guard so the fake and real paths are
     // validated identically — an out-of-range value could never reach the caller.
     return parseTypeAttrsResponse(type, JSON.stringify(payload));
+  }
+
+  /**
+   * Deterministic, network-free multi-object split (#102, §04.5). NOT a real
+   * segmenter — a small, STABLE rule set good enough to exercise the fan-out
+   * hermetically (AC1) and stay reproducible across re-encodes (AC2 rests on the
+   * SAME input → the SAME ordered pieces → the same `uuid5` child ids):
+   *  - first split on strong terminators (sentence enders `.?!`, semicolons,
+   *    newlines) into clauses;
+   *  - then split each clause on a coordinating " and " / " & " that JOINS TWO
+   *    INDEPENDENT MEMORIES — detected by both sides carrying a memory-ish verb
+   *    (an intention/episodic/semantic marker), so "call the dentist Friday and
+   *    Priya is allergic to peanuts" splits (AC1) while "bread and butter" or
+   *    "Sarah and I met" does not;
+   *  - trim, drop empties/dupes, and — via {@link parseSegmentResponse} — fall
+   *    back to a single object when nothing split (the N=1 single-object case).
+   * The result is round-tripped through the shared parser so the fake and real
+   * paths share the "always ≥1 object" guard. Real split quality is the
+   * Claude/OpenAI provider's job.
+   */
+  async segment(text: string): Promise<string[]> {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+
+    // A clause "looks like its own memory" when it carries a signal any of the
+    // type branches would key on — a memory verb, an intention/affect marker, a
+    // time word, or a named entity. We only break a coordination when BOTH sides
+    // independently read as memories, so "call the dentist Friday and Priya is
+    // allergic to peanuts" splits (an imperative-with-time clause + a fact clause)
+    // while "bread and butter" (neither side a memory) stays one object.
+    const looksLikeMemory = (clause: string): boolean => {
+      const toks = clause.split(/\s+/).map(normToken).filter(Boolean);
+      const hasVerbOrMarker = toks.some(
+        (t) =>
+          INTENT_WORDS.has(t) ||
+          EPISODIC_VERBS.has(t) ||
+          SEMANTIC_VERBS.has(t) ||
+          EMOTION_WORDS.has(t) ||
+          PROCEDURAL_WORDS.has(t) ||
+          FUTURE_TIME_WORDS.has(t) ||
+          TIME_WORDS.has(t),
+      );
+      // A capitalized proper noun (a person/place) also anchors a distinct memory
+      // ("Priya is allergic…") — reuse the same first-token-safe cap heuristic the
+      // entity extractor uses (skip a sentence-initial verb like "Call").
+      const rawToks = clause.split(/\s+/);
+      const hasEntity = rawToks.some((raw, i) => {
+        const bare = raw.replace(/[^A-Za-z0-9-]/g, '');
+        if (!bare || i === 0) return false; // skip the leading (often imperative) word
+        return /^[A-Z][a-z]/.test(bare) && !STOP_CAPS.has(bare.toLowerCase());
+      });
+      return hasVerbOrMarker || hasEntity;
+    };
+
+    // 1) Strong terminators: sentence enders, semicolons, newlines.
+    const clauses = trimmed
+      .split(/(?<=[.!?])\s+|\s*;\s*|\n+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    // 2) Within each clause, break a coordinating "and"/"&" only when it joins two
+    //    independent memories. Keep the join otherwise.
+    const pieces: string[] = [];
+    for (const clause of clauses) {
+      const parts = clause.split(/\s+(?:and|&)\s+/i);
+      if (parts.length >= 2) {
+        const allIndependent = parts.every((p) => looksLikeMemory(p));
+        if (allIndependent) {
+          for (const p of parts) {
+            const piece = p.trim();
+            if (piece) pieces.push(piece);
+          }
+          continue;
+        }
+      }
+      pieces.push(clause);
+    }
+
+    // Round-trip through the shared guard: dedupe/trim + the "always ≥1" fallback.
+    return parseSegmentResponse(JSON.stringify({ objects: pieces }), trimmed);
   }
 
   /**

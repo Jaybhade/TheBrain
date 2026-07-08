@@ -217,6 +217,21 @@ export const memorySchema = z.object({
   encodeState: encodeStateSchema,
   source: captureSourceSchema,
 
+  /**
+   * Multi-object split (#102, §04.5, ADR-0001 §3). A UUIDv7 stamped ONCE at
+   * capture that groups every object one capture produced; a single-object
+   * capture (N=1) still carries its own capture key here. Sibling objects share
+   * this value and are typed/embedded/tiered/forgotten independently. Nullable so
+   * pre-#102 rows migrate cleanly.
+   */
+  parentCapture: uuid.nullable().default(null),
+  /**
+   * The raw capture text, retained on EVERY object a capture splits into (#102,
+   * §04.5) so recall can reconstruct the original context regardless of which
+   * split object surfaced. Nullable for pre-#102 rows.
+   */
+  originText: z.string().nullable().default(null),
+
   /** Raw text as captured. */
   rawText: z.string(),
   /** Re-transcribed / cleaned text used for embedding & display. */

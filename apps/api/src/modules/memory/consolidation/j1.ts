@@ -95,6 +95,10 @@ export async function runJ1Compaction(
     const merged: Memory = {
       id: randomUUID(),
       userId,
+      // A consolidation merge is a derived object, not a capture split (#102): it
+      // has no parent_capture / origin_text; its lineage lives in `merged_from`.
+      parentCapture: null,
+      originText: null,
       type: lead.type,
       status: 'active',
       encodeState: 'encoded',

@@ -3,12 +3,14 @@ import { formatHistoryBlock } from '../conversation.js';
 import {
   CLASSIFY_SYSTEM_PROMPT,
   EXTRACT_SYSTEM_PROMPT,
+  SEGMENT_SYSTEM_PROMPT,
   STANCE_SYSTEM_PROMPT,
   TYPE_ATTRS_SYSTEM_PROMPT,
   extractCitedIds,
   formatReconstructEvidence,
   parseClassifyResponse,
   parseExtractResponse,
+  parseSegmentResponse,
   parseStanceResponse,
   parseTypeAttrsResponse,
   reconstructSystemPrompt,
@@ -373,6 +375,47 @@ export class ClaudeProvider implements LlmProvider {
       .trim();
 
     return parseTypeAttrsResponse(type, out);
+  }
+
+  /**
+   * Encoder multi-object split (#102, §04.5) on the cheap Haiku model. Splits the
+   * note into its distinct memory objects via {@link SEGMENT_SYSTEM_PROMPT};
+   * {@link parseSegmentResponse} defensively parses the reply and guarantees at
+   * least one object (a malformed/empty reply degrades to `[text]`), so the
+   * encoder never loses the capture. Returns `[]` on empty input (no network call).
+   */
+  async segment(text: string): Promise<string[]> {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+
+    const res = await fetch(ANTHROPIC_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 512,
+        system: SEGMENT_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: trimmed }],
+      }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Anthropic segment failed: ${res.status} ${res.statusText} ${body}`);
+    }
+
+    const json = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const out = (json.content ?? [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text as string)
+      .join('')
+      .trim();
+
+    return parseSegmentResponse(out, trimmed);
   }
 
   private tryParse(text: string): { answer: string; usedIds: string[] } | null {
