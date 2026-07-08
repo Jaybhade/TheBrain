@@ -1,0 +1,265 @@
+# TheBrain (MNEMO) — ADR-0010 implementation tickets (the vault).
+#
+# Derived from architecture/decisions/0010-vault-envelope-encryption.md (design
+# issue #256), which resolves §12.2's vault design with the self-hosted-first,
+# emulate-then-graduate discipline: per-user envelope encryption (DEK wrapped by a
+# file-based local KMS KEK), decrypt at the repository seam, a `vault` sensitivity
+# tier (vault ⊃ private ⊃ normal), crypto-shred layered on ADR-0003's tombstone/
+# purge, and a local embedder as the minimum viable on-device stack. Cloud KMS and
+# local answer-synthesis graduate on named triggers.
+#
+# Sequencing DAG (blocked_by):
+#   sensitivity-enum ─┬─> key-manager ──> vault-repo-crypto ─┬─> vault-tier-recall
+#                     │                                      ├─> crypto-shred
+#                     │                                      └─> local-embedder
+#                     └─> (sensitivity-enum also unblocks vault-tier-recall's fence rewrite)
+#   vault-repo-crypto ──> general-corpus-encryption (deferred defence-in-depth)
+#
+# Epic: #21 (Phase 2 · Make it a company). Milestone: Phase 2.
+#
+# Dry-run / create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/vault-envelope-encryption.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/vault-envelope-encryption.toml
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important for the phase, not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "size: L"
+color = "d4c5f9"
+description = "~1 week."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: shared"
+color = "006b75"
+description = "Shared packages (types/core)."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Memory pipeline / substrate."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Read path / retrieval."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting platform concerns."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+
+[[milestones]]
+title = "Phase 2 · Make it a company"
+description = "Scale + trust: dedicated stores, cost guards, the vault/encryption tier, on-device private mode, non-founder users. (§13.2)"
+
+# ─────────────────────────────── Issues ────────────────────────────────────
+
+[[issues]]
+key = "sensitivity-enum"
+title = "feat(types): sensitivity tier — replace isPrivate boolean with normal|private|vault (ADR-0010 §Q3/§Q5)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: M", "scope: shared", "module: memory", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** model the vault as a tier, not a second boolean — introduce a `sensitivity` enum `normal | private | vault` in `@thebrain/types` as a lattice (`vault ⊃ private ⊃ normal`), superseding the boolean `isPrivate` at the type level while keeping a one-release derived accessor so admin/mobile aren't broken in the same PR.
+
+**Why now:** ADR-0010 §Q3 makes `vault` a strict superset of `isPrivate` (fence + encryption + re-auth + nudge/summary exclusion). Every fence guard that checks `isPrivate` must become `sensitivity >= private` so the vault inherits the fence with ZERO new fence sites (invariant §2.2). This is the keystone: the KeyManager, repo crypto, and recall gate all key off it.
+
+## How to do it
+1. In `packages/types/src/` add a `sensitivity.ts` (or extend the memory shapes) exporting:
+   - `SENSITIVITY = ['normal','private','vault'] as const`, `Sensitivity` type, and a `sensitivityRank(s): number` (normal=0, private=1, vault=2) so guards can compare `>= private`.
+   - Extend the memory zod schema + `@thebrain/types` memory shape with `sensitivity: Sensitivity`.
+   - A derived accessor `isPrivate(m) => sensitivityRank(m.sensitivity) >= 1` for one-release back-compat.
+2. Add the Drizzle column + migration (numbered LAST in `apps/api/drizzle/`, no journal collision): `sensitivity text not null default 'normal'`; backfill `isPrivate = true → 'private'` (grandfather, NOT vault — §Q5), `isPrivate = false → 'normal'`. Keep the old `is_private` column readable for one release, then a follow-up drops it.
+3. Rewrite the encode-fence guards in `apps/api/src/modules/memory/encode-queue.ts` (`embedForEncode`/`summarizeForEncode`/`extractForEncode`/`classifyForEncode`/`extractTypeAttrsForEncode`) from `memory.isPrivate && provider.isThirdParty` to `sensitivityRank(memory.sensitivity) >= 1 && provider.isThirdParty`. Rewrite the recall `publicHits` filter in `memory.service.ts` the same way.
+
+## Acceptance criteria
+- [ ] `@thebrain/types` exports `Sensitivity`, `sensitivityRank`, and the memory schema carries `sensitivity`; the derived `isPrivate` accessor returns the same value the boolean did (unit test).
+- [ ] Migration applies cleanly to a freshly-rebuilt test DB; existing `isPrivate=true` rows read back as `sensitivity='private'` (integration test), never `'vault'` (§Q5 grandfather).
+- [ ] The existing encoder privacy-fence spy test (#112) still passes with the guard rewritten to `>= private`, and a new case proves a `vault` row is also fenced.
+- [ ] `type-check`/`lint`/`build`/`test` green across api/admin/mobile (shared-types change — full gate, §4).
+
+Cites ADR-0010 §Q3 (tier semantics), §Q5 (migration/grandfather). Extends ADR-0003 (#112 fence).
+"""
+
+[[issues]]
+key = "key-manager"
+title = "feat(platform): KeyManager seam — per-user DEK wrapped by a file-based local KEK, with a fake (ADR-0010 §Q1)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: L", "scope: backend", "module: platform", "type: feature"]
+blocked_by = ["sensitivity-enum"]
+body = """
+**Goal:** the envelope-encryption primitive — a `KeyManager` interface that mints/unwraps a per-user Data Encryption Key (DEK) wrapped by a KMS-held Key Encryption Key (KEK), with a **file/OS-keyring-based `LocalKeyManager`** as the self-hosted-first default and a **deterministic fake** forced in tests (invariant §2.5). No cloud dependency in Phase 2.
+
+**Why now:** ADR-0010 §Q1 chose file-based local KMS + a repository-seam decrypt boundary, self-hosted-first, with cloud KMS behind the same interface for the multi-user graduation trigger. This ticket is the seam every crypto path depends on.
+
+## How to do it
+1. `apps/api/src/platform/crypto/key-manager.ts`: a `KeyManager` interface — `wrapDek(userId, dekId): Promise<WrappedDek>` / `unwrapDek(userId, wrapped): Promise<Dek>` / `generateDek(): Dek` / `destroyDek(userId, dekId): Promise<void>` — plus `encrypt(dek, plaintext): Ciphertext` / `decrypt(dek, ciphertext): plaintext` (AEAD, e.g. libsodium secretbox / XChaCha20-Poly1305 — an audited primitive, NOT hand-rolled).
+2. `LocalKeyManager` (default when no cloud KMS configured): the KEK is an age-style X25519 identity / sealed-box key loaded from a file path or OS keyring OUTSIDE the database (config in `platform/config`, path via env — never the DB). Wrapped DEKs (`encrypt(KEK, DEK)`) persisted per-user; store two DEK slots per user: `general` + `vault` (§Q2), each with a `dek_id`.
+3. `FakeKeyManager` (tests, and when explicitly selected): deterministic in-memory keys, no real crypto, no filesystem/network — wire it in `vitest.config.ts` so tests never touch a keyring.
+4. Schema: a `user_keys` table (userId, dek_slot `general|vault`, dek_id, wrapped_dek bytea, created_at, destroyed_at) — the only place wrapped DEKs live. Migration numbered last.
+5. A short-lived per-request unwrapped-DEK cache (in-process, request-scoped, never logged, never persisted plaintext) — document the §12.2 "held in memory for the request, discarded" contract in code.
+
+## Acceptance criteria
+- [ ] `KeyManager` interface + `LocalKeyManager` + `FakeKeyManager`; the fake is forced in `vitest.config.ts` (tests never read a real key file — asserted).
+- [ ] Round-trip test: `encrypt`→`decrypt` under an unwrapped DEK returns the plaintext; a wrong DEK fails to decrypt.
+- [ ] The KEK is loaded from OUTSIDE the DB (a file/keyring path), never stored in Postgres — asserted by the schema (only wrapped DEKs in `user_keys`) and a config test.
+- [ ] Two DEK slots per user (general + vault) are mintable and independently addressable by `dek_id`.
+- [ ] `type-check`/`lint`/`build`/`test` green; migration applies to a freshly-rebuilt test DB.
+
+Cites ADR-0010 §Q1 (envelope scheme, file-based local KMS). Blocked by #sensitivity-enum.
+"""
+
+[[issues]]
+key = "vault-repo-crypto"
+title = "feat(memory): decrypt vault rows at the repository seam — ciphertext at rest, transparent to callers (ADR-0010 §Q1)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["key-manager"]
+body = """
+**Goal:** make the memory repository the crypto choke point — vault-tier rows are stored as ciphertext (`vault_ciphertext bytea` + `dek_id` + `nonce`, `content` NULL) and the repository encrypts on write / decrypts on read via the `KeyManager`, returning the SAME `@thebrain/types` shape callers already expect. Transparent to every existing caller; no new code path can read a vault row without going through decrypt.
+
+**Why now:** ADR-0010 §Q1 chose the repository seam (not column-level pgcrypto) precisely because `memory.repository.ts` is ALREADY the single `userId`-scoped DB access point (invariant §2.1). Making it the crypto seam means one auditable boundary and a one-boundary graduation to cloud KMS later.
+
+## How to do it
+1. Migration (numbered last): add `vault_ciphertext bytea`, `dek_id text`, `nonce bytea` to `memories`; `content` becomes nullable for vault rows. No plaintext `content` and NO FTS/tsvector for vault rows (§Q1 — a tsvector is a plaintext leak against a disk dump).
+2. In `apps/api/src/modules/memory/memory.repository.ts` (the ONLY DB access, §2.1): on WRITE of a `sensitivity='vault'` memory, unwrap the user's vault DEK, encrypt `content`, store ciphertext (leave `content` NULL). On READ, if the row is vault, unwrap + decrypt into the returned shape. Keep `userId` first on every method (§2.1) — no new unscoped method.
+3. `normal`/`private` rows are unchanged (plaintext `content`) — general-corpus encryption is a separate deferred ticket (#general-corpus-encryption).
+4. Disable the ADR-0006 keyword/FTS doorway for vault rows (they have no plaintext index); leave temporal/graph doorways over cleartext metadata working.
+
+## Acceptance criteria
+- [ ] A `vault` memory is stored with `content` NULL and non-null `vault_ciphertext`; a raw SQL `SELECT content` returns NULL for vault rows (integration test — proves no plaintext at rest, threat 1).
+- [ ] Reading the same memory through the repository returns the original plaintext (round-trip integration test) under the fake KeyManager.
+- [ ] A vault row is NOT returned by the keyword/FTS doorway (no plaintext index) but IS findable by the temporal doorway on its cleartext metadata.
+- [ ] No repository method added without `userId` first (§2.1); `type-check`/`lint`/`build`/`test` green; migration applies to a freshly-rebuilt test DB.
+
+Cites ADR-0010 §Q1 (repository-seam decrypt, no plaintext FTS). Blocked by #key-manager.
+"""
+
+[[issues]]
+key = "vault-tier-recall"
+title = "feat(recall): per-recall re-auth gate + nudge/summary exclusion for vault memories (ADR-0010 §Q3)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: M", "scope: backend", "module: recall", "type: feature"]
+blocked_by = ["vault-repo-crypto"]
+body = """
+**Goal:** enforce the two vault-only behaviours the tier adds beyond the fence — (a) a vault hit is withheld from the recall candidate set unless the request carries a fresh re-auth token, and (b) vault memories are dropped from proactive nudges (§07) and cross-memory/consolidation summaries unless explicitly invoked.
+
+**Why now:** ADR-0010 §Q3 defines `vault` as `private` + encryption + **per-recall re-auth** + **nudge/summary exclusion**. Encryption + fence land in #vault-repo-crypto and #sensitivity-enum; this ticket adds the recall-time gate.
+
+## How to do it
+1. In the read-path state machine (ADR-0007, `memory.service.ask` / `recall/retrieve.ts`): a vault hit is admitted to the candidate set ONLY if the request carries a valid, fresh re-auth token (a short-TTL token minted by an existing auth re-challenge; model the token, do not build biometrics here — that's a client ticket). No token → the vault hit is silently omitted (never leak its existence via an error).
+2. Proactive paths (notifications/triage §07) and consolidation summary contexts: exclude `sensitivity='vault'` rows unless the user's request explicitly targets the vault. Add the exclusion at the query boundary (owner-scoped repository method), not post-hoc filtering.
+3. Time is injected (`now`) for the re-auth token TTL (invariant §2.6) — no `Date.now()` in the gate.
+
+## Acceptance criteria
+- [ ] A vault memory is absent from `ask` results without a fresh re-auth token and present WITH one (integration test, token TTL driven by an injected `now`).
+- [ ] A vault memory never appears in a proactive nudge or a cross-memory summary unless explicitly invoked (integration test).
+- [ ] Omission is silent — no error or count reveals a withheld vault hit exists (threat 5).
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0010 §Q3 (re-auth + exclusion). Blocked by #vault-repo-crypto.
+"""
+
+[[issues]]
+key = "crypto-shred"
+title = "feat(memory): crypto-shred deletion — DEK destruction layered on the tombstone/purge model (ADR-0010 §Q2)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["vault-repo-crypto"]
+body = """
+**Goal:** implement real (compliance) deletion as crypto-shred — destroying a user's DEK makes every ciphertext under it permanently unreadable in one operation — composed WITH ADR-0003's tombstone/purge (#111), not replacing it. "Erase my vault" shreds the vault DEK; "erase my account" shreds both DEKs. Per-row erasure stays the existing tombstone+purge path.
+
+**Why now:** ADR-0010 §Q2. Crypto-shred reconciles GDPR Art.17 / DPDP §12 (right to erasure) with Plane 11's "never hard-delete": the key is gone, so erasure no longer DEPENDS on the purge reaching every replica/backup (threat 4).
+
+## How to do it
+1. A `cryptoShred(userId, slot: 'vault' | 'all')` service path: calls `keyManager.destroyDek` for the slot(s), marks the `user_keys` row `destroyed_at`, and emits an audited event (append-only audit trail, #255) + a signed certificate of deletion (§12.2) — recording THAT a key was destroyed and WHEN, never key material.
+2. After shred, any read of an affected vault row fails to decrypt → the repository returns `null` (indistinguishable from missing, consistent with §2.1) rather than surfacing a decrypt error.
+3. The audited purge job (#111, `purge-queue.ts`) still reclaims tombstoned rows on its retention schedule; crypto-shred is the account/tier guarantee, purge is the row guarantee — assert they compose (shred then purge is a no-op re: correctness).
+4. Everyday delete stays soft (tombstone, DEK untouched, reversible) — do NOT shred on ordinary delete.
+
+## Acceptance criteria
+- [ ] `cryptoShred(userId, 'vault')` makes every vault row for that user undecryptable (repository returns null) while the general corpus is untouched (integration test — independent shred, §Q2).
+- [ ] `cryptoShred(userId, 'all')` covers both DEK slots.
+- [ ] A DEK-destruction audit event + certificate is emitted, containing no key material (test asserts the payload).
+- [ ] Ordinary (soft) delete does NOT destroy a DEK and remains reversible (regression test).
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0010 §Q2 (crypto-shred vs purge). Composes with ADR-0003 (#111 purge, #255 audit). Blocked by #vault-repo-crypto.
+"""
+
+[[issues]]
+key = "local-embedder"
+title = "feat(platform): local embedding provider (non-third-party, 1024-dim) — the minimum viable on-device stack (ADR-0010 §Q4)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P1", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["vault-repo-crypto"]
+body = """
+**Goal:** wire a local embedding model as a NON-third-party `EmbeddingProvider` (`isThirdParty = false`) producing `vector(1024)` (the load-bearing schema dim, §1), so vault memories regain SEMANTIC recall on-box. Its output is encrypted under the vault DEK at rest and decrypted into the ANN candidate set per request. This is the minimum viable on-device stack.
+
+**Why now:** ADR-0010 §Q4 names one local embedder as the smallest stack that makes the §13.7 R1 gate ("provably never sent to a third-party model") TRUE for the vault. It also FIRES ADR-0003's revisit trigger ("the moment a local embedding model is wired, private memories should embed locally").
+
+## How to do it
+1. `apps/api/src/platform/providers/` (following the existing provider seam, §2.5): a `LocalEmbeddingProvider` implementing the `EmbeddingProvider` interface, `isThirdParty = false`, output dim 1024 (a small sentence-transformer / bge / GTE class model — the exact model is an impl detail, but the dim is fixed at 1024, §1). Add its deterministic FAKE in the same PR (invariant §2.5) and force it in tests.
+2. On encode of a `sensitivity>=private` row, route embedding to the local provider (the fence already forbids the third-party embedder). Store the resulting vector as ciphertext under the vault DEK for vault rows (via the #vault-repo-crypto seam); decrypt into the ANN candidate set per request.
+3. Re-enable semantic recall for vault rows through the decrypted-per-request candidate set; keep answer-synthesis fenced/cloud (§Q4 — synthesis stays cloud in Phase 2).
+
+## Acceptance criteria
+- [ ] A `LocalEmbeddingProvider` with `isThirdParty=false` + its fake exist; the fake is forced in tests (no network — asserted, invariant §2.5).
+- [ ] A `private`/`vault` memory IS embedded (by the local provider) — proving ADR-0003's "private rows unembedded" interim is lifted — and its vector never reaches a third-party provider (spy-provider test, §2.2).
+- [ ] Output dimension is exactly 1024 (asserts the §1 schema dim — a mismatch is a build/insert failure).
+- [ ] A vault memory is semantically recallable via the local embedding + re-auth gate (integration test), while answer synthesis remains cloud+fenced.
+- [ ] `type-check`/`lint`/`build`/`test` green.
+
+Cites ADR-0010 §Q4 (on-device stack). Fires ADR-0003's local-embedder revisit trigger. Blocked by #vault-repo-crypto.
+"""
+
+[[issues]]
+key = "general-corpus-encryption"
+title = "feat(memory): encrypt the general corpus at rest under the general DEK — defence-in-depth (ADR-0010 §Q5)"
+milestone = "Phase 2 · Make it a company"
+labels = ["priority: P2", "size: L", "scope: backend", "module: memory", "type: feature"]
+blocked_by = ["vault-repo-crypto"]
+body = """
+**Goal:** extend encryption-at-rest from vault-only to the WHOLE corpus — encrypt `normal`/`private` rows under the per-user GENERAL DEK at the same repository seam — so a stolen disk yields nothing for any tier, not just vault (threat 1 for non-vault data).
+
+**Why now:** ADR-0010 §Q5 scopes this as defence-in-depth that FOLLOWS the vault, explicitly NOT required for the vault tier (the trust gate, §13.7 R1) to ship. It is lower priority (P2) than the vault path and gated behind the KeyManager + repo-crypto seam landing.
+
+## How to do it
+1. Reuse the #vault-repo-crypto repository seam: encrypt `content` under the user's GENERAL DEK for `normal`/`private` rows (vault rows already use the vault DEK). The seam is the same; only the DEK slot differs.
+2. Decide the plaintext-index trade-off for non-vault rows: general-corpus rows likely KEEP their FTS/keyword doorway (they are not under the vault's strict "no plaintext index" rule), so this ticket must document that general-corpus FTS remains a threat-1 leak surface for non-vault content — an accepted defence-in-depth gap, not a vault gap. (Revisit if a metadata-blind general corpus is ever required.)
+3. Backfill existing plaintext rows to ciphertext in a resumable pg-boss migration job (per-user, idempotent — mirror the consolidation cursor pattern), never a request-path bulk rewrite.
+4. Drop the legacy `is_private` column (the one-release back-compat window from #sensitivity-enum is now closed).
+
+## Acceptance criteria
+- [ ] `normal`/`private` rows store `content` as ciphertext under the general DEK; a raw `SELECT content` returns ciphertext, and the repository round-trips plaintext (integration test).
+- [ ] The backfill job is resumable/idempotent (re-running is a no-op after completion) and runs on pg-boss, not the request path.
+- [ ] The residual general-corpus-FTS leak is documented in code/PR (accepted defence-in-depth gap).
+- [ ] Legacy `is_private` column dropped; nothing references it (grep-asserted); `type-check`/`lint`/`build`/`test` green; migration applies to a freshly-rebuilt test DB.
+
+Cites ADR-0010 §Q5 (deferred general-corpus encryption). Blocked by #vault-repo-crypto.
+"""
