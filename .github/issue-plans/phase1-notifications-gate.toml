@@ -1,0 +1,252 @@
+# TheBrain (MNEMO) — Phase 1: epic #18 split, tranche 1 (notification gate measurability).
+#
+# Derived from a code-vs-spec diff (2026-07-11) splitting epic #18
+# "Notification policy — triage, budget, backpressure, dismissal feedback (§07)".
+#
+# State verified in code — the §07 pipeline is ALREADY BUILT and NOT re-filed:
+#   unified delivery + idempotent key (#114), triage scorer + classes (#115),
+#   quiet hours (#116), token-bucket backpressure (#117), digest coalescing (#118),
+#   deadline-decay ramp (#119), feedback loop + 3-dismissal mute (#120), mobile
+#   inform feed (#258), J6 insight mining + sensitivity/"creepiness" gate (#202).
+#
+# This tranche closes the MEASURABILITY gaps that keep #204's two notification
+# exit-criteria ("dismissal rate < 20%" and "≥1 useful surfacing/week") from being
+# judged the way §13.2 defines them. Grounded in:
+#   - apps/api/src/db/schema.ts (notifications table has no triage-class column)
+#   - apps/api/src/modules/notifications/{delivery,feedback,feedback-service}.ts
+#   - apps/api/src/modules/admin/exit-gate.ts (caveats at lines 128–132)
+#   - packages/types/src/verbs.ts (NOTIFICATION_TRIGGERS / feedback outcomes)
+#
+# DEFERRED, not filed: the place/pattern prospective-trigger evaluator. `place`
+# needs a device geofence signal Phase-1 mobile does not emit and `pattern` vs
+# `insight` semantics are unresolved — spike territory, not a clean impl ticket.
+#
+# Sequencing DAG (within this plan):
+#   notif-persist-class → exit-gate-per-class
+#   notif-persist-class → notif-snoozed-outcome
+#   exit-gate-glad-count (independent)
+#
+# Dry-run / create:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-notifications-gate.toml --dry-run
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important. Needed for the phase, but not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "module: notifications"
+color = "fef2c0"
+description = "Inform verb / delivery."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin/operator surface."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+
+# ─────────────────────────── Milestones (phases) ───────────────────────────
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Heat/tiering, recall state machine, consolidation, notification policy."
+
+# ─────────────────────────────── Issues ────────────────────────────────────
+
+[[issues]]
+key = "notif-persist-class"
+title = "feat(notifications): persist triage class on the notifications row"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** Persist the INTERRUPT/TIMELY/DIGEST/SILENT class the triage scorer
+assigned on every notification row, so delivery outcomes become attributable per
+class.
+
+**Why now:** Part of epic #18 (§07). The class already flows through the whole
+pipeline as a delivery input but is thrown away at write time — the
+`notifications` table (`apps/api/src/db/schema.ts`) has no class column. This is
+the foundational data-model change every per-class #204 metric depends on;
+`apps/api/src/modules/admin/exit-gate.ts` ships an honest caveat today precisely
+because this isn't recorded. Additive, nullable, low-risk.
+
+## How to do it
+1. Add `triageClass text` (nullable — pre-existing rows migrate as `NULL`) to the
+   `notifications` table in `apps/api/src/db/schema.ts`. Generate one Drizzle
+   migration in `apps/api/drizzle/` and **number it last** (re-check the journal
+   for collisions after any rebase — see CLAUDE.md M6).
+2. Extend `notificationSchema` in `packages/types/src/verbs.ts` with
+   `triageClass: notificationClassSchema.nullable()` (shared-types change —
+   propagates to api/admin/mobile; run the full gate, not just the API).
+3. In `apps/api/src/modules/notifications/notifications.repository.ts`, thread the
+   class through `claim()` / `create()` (write it) and map it back in
+   `toNotification()`. Keep every method `userId`-scoped (invariant §2.1).
+4. In `apps/api/src/modules/notifications/delivery.ts` (`deliverNotification`),
+   pass the existing `input.notificationClass` into BOTH `claim()` calls — the
+   overflow/divert-to-digest claim and the deliver claim — so a diverted
+   notification also persists its class, not `NULL`.
+5. No producer changes needed: `reminders-queue.ts`, `deadline-ramp.ts`, and
+   `j6.ts` already pass a class into `deliverNotification`.
+
+## Acceptance criteria
+- [ ] A notification delivered with class `TIMELY` persists `triage_class = 'TIMELY'` on its row (integration test asserts the persisted value).
+- [ ] A notification diverted to digest (empty token bucket) persists its class on the claimed row, not `NULL` (integration test on the divert path).
+- [ ] `notificationSchema.parse()` accepts a row with `triageClass` and maps a legacy `NULL` to `null`.
+- [ ] The migration applies cleanly to a freshly-rebuilt `thebrain_test`; `pnpm type-check && lint && build && test` are green.
+- [ ] `claim()` / `create()` remain `userId`-scoped — no isolation regression (verified in the PR checklist).
+"""
+
+[[issues]]
+key = "exit-gate-per-class"
+title = "feat(admin): per-class + outcome-typed exit-gate dismissal breakdown for #204"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: admin", "type: feature"]
+blocked_by = ["notif-persist-class"]
+body = """
+**Goal:** Make the §13.2 "dismissal rate < 20%" gate readable **per triage class**
+(INTERRUPT/TIMELY/DIGEST) and split delivered notifications by outcome type, so a
+noisy class can be found before users mute the whole proactive layer — and retire
+the stale caveat in `exit-gate.ts`.
+
+**Why now:** Part of epic #18 (§07). `apps/api/src/modules/admin/exit-gate.ts`
+(line 129) literally caveats that "the §13.2 engaged/snoozed split and per-class
+(INTERRUPT/TIMELY/DIGEST) breakdown are not recorded on notifications yet." Once
+`triageClass` is persisted (blocked-by), this turns #204's dismissal criterion
+from "computed but unattributable" into a diagnosable, honest readout.
+
+## How to do it
+1. In `apps/api/src/modules/admin/admin.repository.ts`, extend the notification
+   outcome aggregate (the existing `notificationOutcomes` / count query, admin-plane
+   read) to `GROUP BY triage_class` and return per-class `{ delivered, dismissed }`,
+   plus a tally by `feedback_outcome` value. Keep the `deliveredAt IS NOT NULL AND
+   >= since` window.
+2. In `apps/api/src/modules/admin/exit-gate.ts`, add `dismissalByClass` (a map of
+   class → rate) and an `outcomeBreakdown` to `ExitGateInputs`/`ExitGateStats`; add
+   a pure `dismissalRateByClass()` next to `dismissalRate()`. Keep the overall
+   `dismissalRate30d` unchanged. Make the outcome tally count a `snoozed` bucket
+   (0 until the snooze ticket lands) so it is forward-compatible.
+3. Wire the new aggregates into `buildExitGateStats` and `admin.service.ts`
+   (`getStats`). Keep all math pure and clock-free — the window boundary comes from
+   an injected `now` (invariant §2.6).
+4. Delete/rewrite the now-false caveat at `exit-gate.ts:129`.
+
+## Acceptance criteria
+- [ ] `GET /admin/stats` returns `exitGate.dismissalByClass` with a rate for each of INTERRUPT/TIMELY/DIGEST (integration test seeds mixed-class delivered+dismissed rows and asserts each per-class rate).
+- [ ] Overall `dismissalRate30d` is byte-for-byte unchanged for existing data (regression test).
+- [ ] `outcomeBreakdown` reports a `snoozed` bucket (0 until the snooze outcome exists) distinct from `dismissed`.
+- [ ] The "per-class breakdown is not recorded" caveat is removed and no test asserts its presence; any remaining caveat is still true.
+- [ ] Per-class derivations are unit-tested over `buildExitGateStats` with a frozen `now`; no `new Date()` in the math.
+
+## Open question to resolve before build
+- A row can have both `dismissed_at` set (swipe) and `feedback_outcome='not-useful'` (rating). Decide whether these de-dupe in the dismissed count to avoid double-counting the dismissal rate; state the choice in the PR.
+"""
+
+[[issues]]
+key = "exit-gate-glad-count"
+title = 'feat(admin): count "glad it told me" ratings per week in exit-gate telemetry'
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: admin", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** Surface the count of proactive surfacings the user rated "glad it told
+me" in the trailing 7 days — the exact #204 "≥1 useful surfacing/week" signal —
+turning that criterion from a proxy into a direct measurement.
+
+**Why now:** Part of epic #18 (§07). `apps/api/src/modules/admin/exit-gate.ts`
+(line 130) caveats that the "glad it told me" rating "is not captured yet —
+`insightsSurfacedLast7d` is the count fired, not the count rated useful." But it
+IS captured: the `notifications` table already stores `feedback_outcome`
+(`'engaged' | 'glad' | 'not-useful'`) and `feedback_at` (from the #258 inform
+feed), and the schema comment notes a `glad` outcome is the #204 exit-gate rating
+event. Only the telemetry aggregate is missing — a one-query, no-schema-change,
+no-new-write-path ticket. Independent of the other tranche tickets.
+
+## How to do it
+1. Add a repository aggregate `gladRatedLast7d(since)` in
+   `apps/api/src/modules/admin/admin.repository.ts` — a `count()` of notifications
+   where `feedback_outcome = 'glad'` and `feedback_at >= since`.
+2. Add `gladRatedLast7d` to `ExitGateInputs` / `ExitGateStats` and
+   `buildExitGateStats` in `apps/api/src/modules/admin/exit-gate.ts`; keep
+   `insightsSurfacedLast7d` (the denominator). Wire the aggregate in
+   `admin.service.ts` (`getStats`).
+3. Compute the 7-day window from an injected `now` (invariant §2.6), not
+   `Date.now()`.
+4. Remove/soften the "glad rating is not captured yet" caveat at `exit-gate.ts:130`.
+
+## Acceptance criteria
+- [ ] `GET /admin/stats` returns `exitGate.gladRatedLast7d` = count of `glad`-rated notifications with `feedback_at` inside the trailing 7 days (unit test over `buildExitGateStats` with a frozen `now`; a `glad` rated 8 days ago is excluded).
+- [ ] A `not-useful` or `engaged` rating does NOT increment `gladRatedLast7d`.
+- [ ] The "glad rating not captured" caveat is removed and no test still asserts it.
+- [ ] The window boundary is derived from an injected `now`; a wall-clock test flake is impossible (invariant §2.6 / M10).
+"""
+
+[[issues]]
+key = "notif-snoozed-outcome"
+title = "feat(notifications): 'snoozed' as a first-class delivery outcome (§07.7)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P2", "size: M", "scope: backend", "module: notifications", "type: feature"]
+blocked_by = ["notif-persist-class"]
+body = """
+**Goal:** Add `snoozed` — a "remind me later" outcome that re-defers a
+notification instead of dismissing it — so a deferred-but-wanted ping stops being
+miscounted as a rejection and instead feeds the §07.7 neutral/positive signal.
+
+**Why now:** Part of epic #18 (§07). Today the only "not now" signal is
+`dismissedAt`, which the dismissal rate counts against the <20% gate — so any
+future snooze affordance would inflate the dismissal metric and could fail #204's
+criterion for the wrong reason. The feedback vocabulary in
+`apps/api/src/modules/notifications/feedback.ts` is binary `engaged | dismissed`;
+§07.7 gives snooze a distinct (small positive) delta. Sequenced after the
+class-persist ticket to avoid a second `verbs.ts` / notifications-row churn
+collision; the per-class exit-gate ticket already counts the `snoozed` bucket
+generically once this value exists.
+
+## How to do it
+1. Add `'snoozed'` to the notification feedback-outcome vocabulary in
+   `packages/types/src/verbs.ts` (shared-types change — run the full gate).
+2. In `apps/api/src/modules/notifications/feedback.ts`: add `'snoozed'` to
+   `FeedbackOutcome`, a `SNOOZED_SALIENCE_DELTA` (small positive, §07.7), and a
+   reducer branch so a snooze does **not** increment the dismissal streak (never
+   contributes to the 3-dismissal mute).
+3. In `apps/api/src/modules/notifications/feedback-service.ts`, map `snoozed` to a
+   non-dismiss loop branch and, on snooze, re-arm one future delivery at the next
+   morning slot via the existing held-release / reminders-queue delayed path
+   (reusing the idempotent delivery key). A snooze must NOT set `dismissed_at`.
+   Use an injected `now`.
+4. Add a "remind me later" affordance to the mobile inform feed (`apps/mobile`)
+   posting `outcome: 'snoozed'` to the existing feedback route. If this balloons,
+   stack it as a follow-on PR and say so.
+
+## Acceptance criteria
+- [ ] `POST /notifications/:id/feedback {outcome:'snoozed'}` sets `feedback_outcome='snoozed'`, leaves `dismissed_at` NULL, and applies the §07.7 delta (unit + integration test).
+- [ ] A snooze re-delivers the notification at the next morning slot exactly once with a frozen `now` (asserts no double-send via the idempotent delivery key).
+- [ ] `reduceTopicFeedback(state, 'snoozed')` does not increment the dismissal count and never proposes a mute.
+- [ ] The exit-gate `outcomeBreakdown` counts the snoozed row and excludes it from `dismissalRate30d`.
+- [ ] `pnpm type-check` is green across api/mobile/shared (shared-type change).
+- [ ] The snooze route is `requireAuth` + `userId`-scoped; snoozing another user's notification returns not-found (invariant §2.1).
+
+## Open question to resolve before build
+- Snooze re-defer target: fixed "next morning slot" (matches the digest slot, no new UI state) vs a user-chosen interval. Default to the fixed morning slot for this PR unless decided otherwise.
+"""

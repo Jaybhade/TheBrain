@@ -1,0 +1,22 @@
+{
+  "notif-persist-class": {
+    "number": 297,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/297",
+    "title": "feat(notifications): persist triage class on the notifications row"
+  },
+  "exit-gate-per-class": {
+    "number": 298,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/298",
+    "title": "feat(admin): per-class + outcome-typed exit-gate dismissal breakdown for #204"
+  },
+  "exit-gate-glad-count": {
+    "number": 299,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/299",
+    "title": "feat(admin): count \"glad it told me\" ratings per week in exit-gate telemetry"
+  },
+  "notif-snoozed-outcome": {
+    "number": 300,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/300",
+    "title": "feat(notifications): 'snoozed' as a first-class delivery outcome (\u00a707.7)"
+  }
+}
