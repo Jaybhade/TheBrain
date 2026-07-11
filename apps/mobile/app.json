@@ -9,7 +9,7 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.thebrain.app"
+      "bundleIdentifier": "com.jayeshbhade.thebrain"
     },
     "android": {
       "package": "com.thebrain.app"
