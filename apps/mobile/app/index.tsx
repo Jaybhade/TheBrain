@@ -82,6 +82,15 @@ export default function CaptureScreen() {
     setTimeout(() => setToast(null), ms);
   }, []);
 
+  // TEMP diagnostics — an on-screen trace of the last mic attempt so a stuck hold
+  // is debuggable on a real device. Remove once the mic path is confirmed working.
+  const [dbg, setDbg] = useState('ready');
+  const traceRef = useRef('');
+  const trace = useCallback((step: string, reset = false) => {
+    traceRef.current = reset ? step : `${traceRef.current} › ${step}`;
+    setDbg(traceRef.current.slice(-140));
+  }, []);
+
   const showAck = useCallback(() => {
     setPhase('ack');
     ackScale.value = withSequence(
@@ -94,30 +103,38 @@ export default function CaptureScreen() {
   // ── recording lifecycle ────────────────────────────────────────────────
   const startRecording = useCallback(async () => {
     if (recordingRef.current) return;
+    trace('start');
     try {
       const perm = await requestRecordingPermissionsAsync();
+      trace(`perm=${perm.granted}`);
       if (!perm.granted) {
         flash('Microphone access denied');
         return;
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      // Prepare ONLY if the recorder isn't already prepared: re-preparing throws
-      // "Audio recorder has already been prepared". A previous hold (or a completed
-      // stop) leaves it prepared, so we check `canRecord` and re-prepare only when
-      // it can't record or the media services were reset.
-      const status = recorder.getStatus();
-      if (!status.canRecord || status.mediaServicesDidReset) {
+      trace('mode');
+      // Always prepare, but tolerate an already-prepared recorder: a prior hold (or
+      // a completed stop) leaves it prepared and re-preparing throws "Audio recorder
+      // has already been prepared" — which just means it's ready, so we record.
+      try {
         await recorder.prepareToRecordAsync();
+        trace('prepped');
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!/already.*prepared/i.test(msg)) throw e;
+        trace('already-prepped');
       }
       // The finger was released (or the permission prompt stole the gesture) while
       // we were preparing — don't start a recording nothing can stop.
       if (!heldRef.current) {
+        trace('released-early');
         setPhase('idle');
         return;
       }
       recorder.record();
       recordingRef.current = true;
       setPhase('recording');
+      trace('REC');
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       // listening pulse
       pulse.value = withRepeat(
@@ -131,12 +148,16 @@ export default function CaptureScreen() {
       setPhase('idle');
       // Surface the real failure so a mic problem is diagnosable, not a mystery.
       const detail = e instanceof Error ? e.message : String(e);
+      trace(`ERR:${detail}`);
       flash(`Mic error: ${detail}`, 5000);
     }
-  }, [recorder, flash, pulse]);
+  }, [recorder, flash, pulse, trace]);
 
   const stopAndUpload = useCallback(async () => {
-    if (!recordingRef.current) return;
+    if (!recordingRef.current) {
+      trace('stop:not-recording');
+      return;
+    }
     recordingRef.current = false;
     cancelAnimation(pulse);
     pulse.value = withTiming(0, { duration: 200 });
@@ -144,6 +165,7 @@ export default function CaptureScreen() {
     try {
       await recorder.stop();
       const uri = recorder.uri;
+      trace(`stopped uri=${uri ? 'yes' : 'no'}`);
       if (!uri) {
         setPhase('idle');
         flash('Nothing recorded');
@@ -154,13 +176,15 @@ export default function CaptureScreen() {
       await api.captureVoice({ uri, mimeType: 'audio/m4a', name: 'capture.m4a' }, randomUUID(), isPrivate);
       setIsPrivate(false); // per-capture: privacy disarms after each send
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      trace('sent');
       showAck();
-    } catch {
+    } catch (e) {
       setPhase('error');
+      trace(`upErr:${e instanceof Error ? e.message : String(e)}`);
       flash('Upload failed — try again');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [recorder, pulse, flash, showAck, isPrivate]);
+  }, [recorder, pulse, flash, showAck, isPrivate, trace]);
 
   // Clean up on unmount: stop the pulse and any recording still in flight so it
   // can never outlive the screen.
@@ -238,14 +262,16 @@ export default function CaptureScreen() {
   // Mark held + start / clear held + stop on the JS thread (refs aren't reachable
   // from the UI-thread gesture worklets, so both hop across via runOnJS).
   const onHoldStart = useCallback(() => {
+    trace('↓down');
     heldRef.current = true;
     void startRecording();
-  }, [startRecording]);
+  }, [startRecording, trace]);
 
   const onHoldEnd = useCallback(() => {
+    trace('↑up');
     heldRef.current = false;
     void stopAndUpload();
-  }, [stopAndUpload]);
+  }, [stopAndUpload, trace]);
 
   // Hold the mic → record; release → stop + upload. `onFinalize` (not `onEnd`)
   // guarantees the stop path runs on every termination — release, cancel, or a
@@ -253,6 +279,9 @@ export default function CaptureScreen() {
   const hold = Gesture.LongPress()
     .minDuration(180)
     .maxDistance(10_000) // don't cancel if the finger drifts a little
+    .onBegin(() => {
+      runOnJS(trace)('touch', true);
+    })
     .onStart(() => {
       runOnJS(onHoldStart)();
     })
@@ -315,6 +344,11 @@ export default function CaptureScreen() {
 
   return (
     <View style={styles.container}>
+      {/* TEMP mic diagnostics — remove once the mic path is confirmed. */}
+      <Text style={styles.debug} pointerEvents="none">
+        {dbg}
+      </Text>
+
       {/* Log out — a quiet top-left link mirroring the inform link. Signing out
           flips auth state and the AuthGate replaces this screen with login. Hidden
           while recording/composing. */}
@@ -462,6 +496,16 @@ const styles = StyleSheet.create({
     zIndex: 10,
     paddingVertical: 6,
     paddingHorizontal: 8,
+  },
+  debug: {
+    position: 'absolute',
+    top: 96,
+    left: theme.spacing.lg,
+    right: theme.spacing.lg,
+    zIndex: 20,
+    color: theme.colors.accent,
+    fontSize: 11,
+    textAlign: 'center',
   },
   feedLinkText: {
     color: theme.colors.inkMuted,
