@@ -75,6 +75,9 @@ export default function CaptureScreen() {
   // recorder is ready, we abort instead of leaving a recording running forever.
   const heldRef = useRef(false);
   const inputRef = useRef<TextInput>(null);
+  // Hold-vs-tap/slide disambiguation for the single Pan gesture below.
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const slidingRef = useRef(false);
 
   // Flash a transient toast (errors / ACK copy) without blocking the UI.
   const flash = useCallback((msg: string, ms = 1600) => {
@@ -191,6 +194,7 @@ export default function CaptureScreen() {
   useEffect(
     () => () => {
       cancelAnimation(pulse);
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
       if (recordingRef.current) {
         recordingRef.current = false;
         void recorderRef.current.stop();
@@ -259,43 +263,53 @@ export default function CaptureScreen() {
   }, [draft, closeComposer, showAck, flash, isPrivate]);
 
   // ── gestures ────────────────────────────────────────────────────────────
-  // Mark held + start / clear held + stop on the JS thread (refs aren't reachable
-  // from the UI-thread gesture worklets, so both hop across via runOnJS).
-  const onHoldStart = useCallback(() => {
-    trace('↓down');
+  // A single Pan drives BOTH hold-to-talk and slide-up-to-type. Pan's onBegin /
+  // onFinalize reliably bracket finger-down → finger-up (LongPress finalizes the
+  // instant it activates, which stopped recordings dead — see trace touch→down→up).
+  const beginHold = useCallback(() => {
+    trace('touch', true);
+    slidingRef.current = false;
     heldRef.current = true;
-    void startRecording();
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    // Record only on a deliberate hold: the finger must stay put ~180ms without
+    // sliding up. A quick tap or an upward drag never starts a recording.
+    holdTimerRef.current = setTimeout(() => {
+      if (heldRef.current && !slidingRef.current) {
+        trace('↓hold');
+        void startRecording();
+      } else {
+        trace('tap/slide');
+      }
+    }, 180);
   }, [startRecording, trace]);
 
-  const onHoldEnd = useCallback(() => {
+  const endHold = useCallback(() => {
     trace('↑up');
     heldRef.current = false;
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
     void stopAndUpload();
   }, [stopAndUpload, trace]);
 
-  // Hold the mic → record; release → stop + upload. `onFinalize` (not `onEnd`)
-  // guarantees the stop path runs on every termination — release, cancel, or a
-  // gesture the system interrupts — so a recording can never get stuck listening.
-  const hold = Gesture.LongPress()
-    .minDuration(180)
-    .maxDistance(10_000) // don't cancel if the finger drifts a little
-    .onBegin(() => {
-      runOnJS(trace)('touch', true);
-    })
-    .onStart(() => {
-      runOnJS(onHoldStart)();
-    })
-    .onFinalize(() => {
-      runOnJS(onHoldEnd)();
-    });
+  const markSliding = useCallback(() => {
+    slidingRef.current = true;
+  }, []);
 
-  // Slide the mic up → reveal the text composer.
-  const slide = Gesture.Pan()
-    .activeOffsetY(-12)
-    .failOffsetY(12)
+  // onBegin → start the hold timer; onUpdate → track the upward drag (and mark it
+  // a slide so the timer won't record); onEnd → open the composer if dragged far
+  // enough; onFinalize → always stop (release, cancel, or interruption).
+  const gesture = Gesture.Pan()
+    .activeOffsetY(-12) // only activates (slides) on upward movement; a still hold never activates
+    .onBegin(() => {
+      runOnJS(beginHold)();
+    })
     .onUpdate((e) => {
-      // Only track upward movement; clamp so it can't be dragged off-screen.
       dragY.value = Math.max(e.translationY, -160);
+      if (e.translationY <= -12) {
+        runOnJS(markSliding)();
+      }
     })
     .onEnd((e) => {
       if (e.translationY <= SLIDE_THRESHOLD) {
@@ -304,11 +318,10 @@ export default function CaptureScreen() {
       } else {
         dragY.value = withSpring(0, { damping: 18, stiffness: 200 });
       }
+    })
+    .onFinalize(() => {
+      runOnJS(endHold)();
     });
-
-  // A long-press records; a deliberate upward drag reveals text. Exclusive so
-  // the two never fight — whichever recognizes first wins.
-  const gesture = Gesture.Exclusive(slide, hold);
 
   // ── animated styles ──────────────────────────────────────────────────────
   const micStyle = useAnimatedStyle(() => {
