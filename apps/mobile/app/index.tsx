@@ -101,7 +101,14 @@ export default function CaptureScreen() {
         return;
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await recorder.prepareToRecordAsync();
+      // Prepare ONLY if the recorder isn't already prepared: re-preparing throws
+      // "Audio recorder has already been prepared". A previous hold (or a completed
+      // stop) leaves it prepared, so we check `canRecord` and re-prepare only when
+      // it can't record or the media services were reset.
+      const status = recorder.getStatus();
+      if (!status.canRecord || status.mediaServicesDidReset) {
+        await recorder.prepareToRecordAsync();
+      }
       // The finger was released (or the permission prompt stole the gesture) while
       // we were preparing — don't start a recording nothing can stop.
       if (!heldRef.current) {
