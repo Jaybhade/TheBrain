@@ -40,7 +40,7 @@ export default function LoginScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={styles.inner}>
-        <Text style={styles.mark}>the brain</Text>
+        <Text style={styles.mark}>TheBrain</Text>
         <Text style={styles.sub}>Sign in to capture.</Text>
 
         <TextInput
