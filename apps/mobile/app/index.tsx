@@ -516,7 +516,10 @@ export default function CaptureScreen() {
         <Animated.View
           style={[
             styles.composer,
-            { paddingBottom: (keyboardHeight > 0 ? keyboardHeight : 0) + theme.spacing.md },
+            {
+              // Sit well above the keyboard so the input + actions have breathing room.
+              paddingBottom: (keyboardHeight > 0 ? keyboardHeight : 0) + theme.spacing.xl + theme.spacing.lg,
+            },
             composerStyle,
           ]}
         >
