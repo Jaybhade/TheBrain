@@ -42,6 +42,25 @@ import { useAuth } from '../src/auth/AuthContext';
 /** How far up the user must drag the mic to reveal the text composer. */
 const SLIDE_THRESHOLD = -90;
 
+/** Record with input metering on so the waves can react to the live voice level. */
+const RECORDING_OPTIONS = { ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true };
+
+/** How often (ms) we sample the input level to drive the waves. */
+const METER_INTERVAL_MS = 70;
+
+/**
+ * Map a metering reading (dBFS, roughly -60 silence … 0 loudest) to a 0…1
+ * amplitude for the wave animation. The floor/ceil are picked for speech so a
+ * normal talking voice spans most of the range; clamped so it never overshoots.
+ */
+const METER_FLOOR_DB = -52;
+const METER_CEIL_DB = -8;
+function normalizeMeter(db?: number): number {
+  if (db == null || !Number.isFinite(db)) return 0;
+  const n = (db - METER_FLOOR_DB) / (METER_CEIL_DB - METER_FLOOR_DB);
+  return Math.max(0, Math.min(1, n));
+}
+
 type Phase = 'idle' | 'recording' | 'sending' | 'ack' | 'error';
 
 export default function CaptureScreen() {
@@ -49,7 +68,8 @@ export default function CaptureScreen() {
   const { signOut } = useAuth();
   // ── animation drivers (UI thread) ──────────────────────────────────────
   const dragY = useSharedValue(0); // live vertical drag offset
-  const pulse = useSharedValue(0); // 0→1 listening pulse while recording
+  const pulse = useSharedValue(0); // 0→1 idle listening breath while recording
+  const level = useSharedValue(0); // 0→1 live voice amplitude (input metering)
   const ackScale = useSharedValue(0); // ACK badge pop
   const textMode = useSharedValue(0); // 0 mic ⇄ 1 text composer
 
@@ -67,12 +87,14 @@ export default function CaptureScreen() {
   // can see what was captured.
   const [saidText, setSaidText] = useState<string | null>(null);
 
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorder = useAudioRecorder(RECORDING_OPTIONS);
   // Latest recorder in a ref so the unmount cleanup reaches it without re-running
   // (and tearing down a live recording) whenever the recorder object changes.
   const recorderRef = useRef(recorder);
   recorderRef.current = recorder;
   const recordingRef = useRef(false);
+  // Interval sampling the input level while recording, to drive the waves.
+  const meterIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // True between finger-down and finger-up on the mic. Guards the async start
   // path: if the finger lifts (or the permission dialog steals it) before the
   // recorder is ready, we abort instead of leaving a recording running forever.
@@ -119,6 +141,15 @@ export default function CaptureScreen() {
     setTimeout(() => setPhase('idle'), 900);
   }, [ackScale]);
 
+  // Stop sampling the input level and settle the waves back to rest.
+  const stopMetering = useCallback(() => {
+    if (meterIntervalRef.current) {
+      clearInterval(meterIntervalRef.current);
+      meterIntervalRef.current = null;
+    }
+    level.value = withTiming(0, { duration: 260 });
+  }, [level]);
+
   // ── recording lifecycle ────────────────────────────────────────────────
   const startRecording = useCallback(async () => {
     if (recordingRef.current) return;
@@ -148,27 +179,35 @@ export default function CaptureScreen() {
       recordingRef.current = true;
       setPhase('recording');
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      // listening pulse
+      // A gentle idle breath under the voice-reactive waves.
       pulse.value = withRepeat(
         withTiming(1, { duration: 850, easing: Easing.inOut(Easing.ease) }),
         -1,
         true,
       );
+      // Sample the live input level and feed it to the waves in real time.
+      if (meterIntervalRef.current) clearInterval(meterIntervalRef.current);
+      meterIntervalRef.current = setInterval(() => {
+        const amp = normalizeMeter(recorder.getStatus().metering);
+        level.value = withTiming(amp, { duration: METER_INTERVAL_MS + 20 });
+      }, METER_INTERVAL_MS);
     } catch (e) {
       recordingRef.current = false;
       heldRef.current = false;
       setPhase('idle');
+      stopMetering();
       // Surface the real failure so a mic problem is diagnosable, not a mystery.
       const detail = e instanceof Error ? e.message : String(e);
       flash(`Mic error: ${detail}`, 5000);
     }
-  }, [recorder, flash, pulse]);
+  }, [recorder, flash, pulse, level, stopMetering]);
 
   const stopAndUpload = useCallback(async () => {
     if (!recordingRef.current) return;
     recordingRef.current = false;
     cancelAnimation(pulse);
     pulse.value = withTiming(0, { duration: 200 });
+    stopMetering();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
       await recorder.stop();
@@ -197,7 +236,7 @@ export default function CaptureScreen() {
       flash('Upload failed — try again');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [recorder, pulse, flash, showAck, isPrivate, pollTranscript, showSaid]);
+  }, [recorder, pulse, flash, showAck, isPrivate, pollTranscript, showSaid, stopMetering]);
 
   // Clean up on unmount: stop the pulse and any recording still in flight so it
   // can never outlive the screen.
@@ -205,6 +244,7 @@ export default function CaptureScreen() {
     () => () => {
       cancelAnimation(pulse);
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+      if (meterIntervalRef.current) clearInterval(meterIntervalRef.current);
       if (recordingRef.current) {
         recordingRef.current = false;
         void recorderRef.current.stop();
@@ -331,8 +371,8 @@ export default function CaptureScreen() {
 
   // ── animated styles ──────────────────────────────────────────────────────
   const micStyle = useAnimatedStyle(() => {
-    const recording = pulse.value;
-    const scale = 1 + recording * 0.12;
+    // The mic itself swells a touch with the voice.
+    const scale = 1 + level.value * 0.16;
     return {
       transform: [{ translateY: dragY.value }, { scale }],
       // Fade the mic out as the composer takes over.
@@ -340,9 +380,17 @@ export default function CaptureScreen() {
     };
   });
 
+  // Two concentric waves that ride the live voice level (`level`) over a faint
+  // idle breath (`pulse`) so the mic never looks dead in silence. Louder voice →
+  // bigger, brighter rings, in real time.
   const ringStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(pulse.value, [0, 1], [0.15, 0.45]),
-    transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 1.6]) }],
+    opacity: 0.14 + level.value * 0.42,
+    transform: [{ scale: 1 + pulse.value * 0.08 + level.value * 1.0 }],
+  }));
+
+  const ring2Style = useAnimatedStyle(() => ({
+    opacity: 0.06 + level.value * 0.3,
+    transform: [{ scale: 1.12 + pulse.value * 0.1 + level.value * 1.75 }],
   }));
 
   const ackStyle = useAnimatedStyle(() => ({
@@ -398,6 +446,7 @@ export default function CaptureScreen() {
       {/* The mic — the whole reason this screen exists. */}
       <View style={styles.center} pointerEvents={composing ? 'none' : 'auto'}>
         <View style={styles.micWrap}>
+          <Animated.View style={[styles.ring, ring2Style]} pointerEvents="none" />
           <Animated.View style={[styles.ring, ringStyle]} pointerEvents="none" />
           <GestureDetector gesture={gesture}>
             <Animated.View
