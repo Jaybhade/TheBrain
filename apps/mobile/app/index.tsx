@@ -61,11 +61,14 @@ export default function CaptureScreen() {
   // Per-capture privacy (#207): armed by a deliberate tap, NOT sticky — it resets
   // after every send so nothing becomes accidentally-everything-private.
   const [isPrivate, setIsPrivate] = useState(false);
-  // iOS doesn't resize the window for the keyboard, so we lift the composer by the
-  // keyboard's height ourselves. Android uses native adjustResize (see the effect).
+  // The keyboard's height, so we can lift the composer above it (see the effect).
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  // Latest recorder in a ref so the unmount cleanup reaches it without re-running
+  // (and tearing down a live recording) whenever the recorder object changes.
+  const recorderRef = useRef(recorder);
+  recorderRef.current = recorder;
   const recordingRef = useRef(false);
   // True between finger-down and finger-up on the mic. Guards the async start
   // path: if the finger lifts (or the permission dialog steals it) before the
@@ -115,10 +118,13 @@ export default function CaptureScreen() {
         -1,
         true,
       );
-    } catch {
+    } catch (e) {
       recordingRef.current = false;
+      heldRef.current = false;
       setPhase('idle');
-      flash('Could not start recording');
+      // Surface the real failure so a mic problem is diagnosable, not a mystery.
+      const detail = e instanceof Error ? e.message : String(e);
+      flash(`Mic error: ${detail}`, 5000);
     }
   }, [recorder, flash, pulse]);
 
@@ -156,20 +162,24 @@ export default function CaptureScreen() {
       cancelAnimation(pulse);
       if (recordingRef.current) {
         recordingRef.current = false;
-        void recorder.stop();
+        void recorderRef.current.stop();
       }
     },
-    [pulse, recorder],
+    [pulse],
   );
 
-  // Track the keyboard height on iOS so the composer sits just above it. Android
-  // relies on native window resizing (adjustResize), so we skip it there.
+  // Track the keyboard height and lift the composer above it. We do this on BOTH
+  // platforms: Android is edge-to-edge (SDK 52+), so the window no longer
+  // auto-resizes for the keyboard — the composer would otherwise sit behind it.
+  // iOS uses the `will` events (smoother), Android the `did` events (the only
+  // ones it fires). No double-count risk since neither platform resizes here.
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-    const show = Keyboard.addListener('keyboardWillShow', (e) =>
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvent, (e) =>
       setKeyboardHeight(e.endCoordinates.height),
     );
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
+    const hide = Keyboard.addListener(hideEvent, () => setKeyboardHeight(0));
     return () => {
       show.remove();
       hide.remove();
