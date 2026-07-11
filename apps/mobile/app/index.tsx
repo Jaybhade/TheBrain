@@ -46,7 +46,14 @@ const SLIDE_THRESHOLD = -90;
 const RECORDING_OPTIONS = { ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true };
 
 /** How often (ms) we sample the input level to drive the waves. */
-const METER_INTERVAL_MS = 70;
+const METER_INTERVAL_MS = 55;
+
+/**
+ * Low-pass factor for the sampled level (0…1): each sample only moves the value a
+ * fraction of the way toward the raw reading, so noisy metering doesn't make the
+ * waves jitter. Lower = smoother/laggier, higher = snappier.
+ */
+const METER_SMOOTHING = 0.22;
 
 /**
  * Map a metering reading (dBFS, roughly -60 silence … 0 loudest) to a 0…1
@@ -95,6 +102,8 @@ export default function CaptureScreen() {
   const recordingRef = useRef(false);
   // Interval sampling the input level while recording, to drive the waves.
   const meterIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Low-pass-filtered level, carried across samples so the waves glide.
+  const meterSmoothRef = useRef(0);
   // True between finger-down and finger-up on the mic. Guards the async start
   // path: if the finger lifts (or the permission dialog steals it) before the
   // recorder is ready, we abort instead of leaving a recording running forever.
@@ -185,11 +194,19 @@ export default function CaptureScreen() {
         -1,
         true,
       );
-      // Sample the live input level and feed it to the waves in real time.
+      // Sample the live input level and feed it to the waves in real time. The raw
+      // reading is low-pass filtered (EMA) and the shared value springs toward it,
+      // so the waves flow smoothly instead of stepping with each sample.
+      meterSmoothRef.current = 0;
       if (meterIntervalRef.current) clearInterval(meterIntervalRef.current);
       meterIntervalRef.current = setInterval(() => {
         const amp = normalizeMeter(recorder.getStatus().metering);
-        level.value = withTiming(amp, { duration: METER_INTERVAL_MS + 20 });
+        meterSmoothRef.current += (amp - meterSmoothRef.current) * METER_SMOOTHING;
+        level.value = withSpring(meterSmoothRef.current, {
+          damping: 18,
+          stiffness: 120,
+          mass: 0.5,
+        });
       }, METER_INTERVAL_MS);
     } catch (e) {
       recordingRef.current = false;
