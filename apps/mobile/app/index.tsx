@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -37,6 +37,7 @@ import type { CaptureRequest } from '@thebrain/types';
 import { api } from '../src/lib/api';
 import { randomUUID } from '../src/capture/uuid';
 import { theme } from '../src/theme';
+import { useAuth } from '../src/auth/AuthContext';
 
 /** How far up the user must drag the mic to reveal the text composer. */
 const SLIDE_THRESHOLD = -90;
@@ -45,6 +46,7 @@ type Phase = 'idle' | 'recording' | 'sending' | 'ack' | 'error';
 
 export default function CaptureScreen() {
   const router = useRouter();
+  const { signOut } = useAuth();
   // ── animation drivers (UI thread) ──────────────────────────────────────
   const dragY = useSharedValue(0); // live vertical drag offset
   const pulse = useSharedValue(0); // 0→1 listening pulse while recording
@@ -59,9 +61,17 @@ export default function CaptureScreen() {
   // Per-capture privacy (#207): armed by a deliberate tap, NOT sticky — it resets
   // after every send so nothing becomes accidentally-everything-private.
   const [isPrivate, setIsPrivate] = useState(false);
+  // iOS doesn't resize the window for the keyboard, so we lift the composer by the
+  // keyboard's height ourselves. Android uses native adjustResize (see the effect).
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recordingRef = useRef(false);
+  // True between finger-down and finger-up on the mic. Guards the async start
+  // path: if the finger lifts (or the permission dialog steals it) before the
+  // recorder is ready, we abort instead of leaving a recording running forever.
+  const heldRef = useRef(false);
+  const inputRef = useRef<TextInput>(null);
 
   // Flash a transient toast (errors / ACK copy) without blocking the UI.
   const flash = useCallback((msg: string, ms = 1600) => {
@@ -89,6 +99,12 @@ export default function CaptureScreen() {
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
+      // The finger was released (or the permission prompt stole the gesture) while
+      // we were preparing — don't start a recording nothing can stop.
+      if (!heldRef.current) {
+        setPhase('idle');
+        return;
+      }
       recorder.record();
       recordingRef.current = true;
       setPhase('recording');
@@ -133,16 +149,45 @@ export default function CaptureScreen() {
     }
   }, [recorder, pulse, flash, showAck, isPrivate]);
 
-  // Clean up any in-flight pulse animation on unmount.
-  useEffect(() => () => cancelAnimation(pulse), [pulse]);
+  // Clean up on unmount: stop the pulse and any recording still in flight so it
+  // can never outlive the screen.
+  useEffect(
+    () => () => {
+      cancelAnimation(pulse);
+      if (recordingRef.current) {
+        recordingRef.current = false;
+        void recorder.stop();
+      }
+    },
+    [pulse, recorder],
+  );
+
+  // Track the keyboard height on iOS so the composer sits just above it. Android
+  // relies on native window resizing (adjustResize), so we skip it there.
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const show = Keyboard.addListener('keyboardWillShow', (e) =>
+      setKeyboardHeight(e.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   // ── text capture ────────────────────────────────────────────────────────
   const openComposer = useCallback(() => {
     setComposing(true);
     textMode.value = withSpring(1, { damping: 18, stiffness: 160 });
+    // The TextInput is always mounted, so `autoFocus` never fires — focus it
+    // imperatively to raise the keyboard the moment the composer opens.
+    inputRef.current?.focus();
   }, [textMode]);
 
   const closeComposer = useCallback(() => {
+    inputRef.current?.blur();
+    Keyboard.dismiss();
     textMode.value = withSpring(0, { damping: 18, stiffness: 160 });
     dragY.value = withSpring(0);
     setComposing(false);
@@ -173,15 +218,29 @@ export default function CaptureScreen() {
   }, [draft, closeComposer, showAck, flash, isPrivate]);
 
   // ── gestures ────────────────────────────────────────────────────────────
-  // Hold the mic → record; release → stop + upload.
+  // Mark held + start / clear held + stop on the JS thread (refs aren't reachable
+  // from the UI-thread gesture worklets, so both hop across via runOnJS).
+  const onHoldStart = useCallback(() => {
+    heldRef.current = true;
+    void startRecording();
+  }, [startRecording]);
+
+  const onHoldEnd = useCallback(() => {
+    heldRef.current = false;
+    void stopAndUpload();
+  }, [stopAndUpload]);
+
+  // Hold the mic → record; release → stop + upload. `onFinalize` (not `onEnd`)
+  // guarantees the stop path runs on every termination — release, cancel, or a
+  // gesture the system interrupts — so a recording can never get stuck listening.
   const hold = Gesture.LongPress()
     .minDuration(180)
     .maxDistance(10_000) // don't cancel if the finger drifts a little
     .onStart(() => {
-      runOnJS(startRecording)();
+      runOnJS(onHoldStart)();
     })
-    .onEnd(() => {
-      runOnJS(stopAndUpload)();
+    .onFinalize(() => {
+      runOnJS(onHoldEnd)();
     });
 
   // Slide the mic up → reveal the text composer.
@@ -238,10 +297,24 @@ export default function CaptureScreen() {
   const recording = phase === 'recording';
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={styles.container}>
+      {/* Log out — a quiet top-left link mirroring the inform link. Signing out
+          flips auth state and the AuthGate replaces this screen with login. Hidden
+          while recording/composing. */}
+      {!recording && !composing ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Log out"
+          onPress={() => {
+            void signOut();
+          }}
+          hitSlop={12}
+          style={styles.logoutLink}
+        >
+          <Text style={styles.feedLinkText}>log out</Text>
+        </Pressable>
+      ) : null}
+
       {/* INFORM feed affordance (#258) — a quiet top-right link, deliberately
           understated so it never competes with the mic (ui-spec M2). Hidden while
           recording/composing. */}
@@ -311,19 +384,23 @@ export default function CaptureScreen() {
         </View>
       ) : null}
 
-      {/* Text composer — slides up over the mic. */}
+      {/* Text composer — slides up over the mic and sits above the keyboard. */}
       <Animated.View
-        style={[styles.composer, composerStyle]}
+        style={[
+          styles.composer,
+          { bottom: keyboardHeight > 0 ? keyboardHeight + theme.spacing.sm : theme.spacing.xl },
+          composerStyle,
+        ]}
         pointerEvents={composing ? 'auto' : 'none'}
       >
         <TextInput
+          ref={inputRef}
           style={styles.input}
           placeholder="type a thought…"
           placeholderTextColor={theme.colors.inkMuted}
           value={draft}
           onChangeText={setDraft}
           multiline
-          autoFocus={composing}
         />
         <View style={styles.composerRow}>
           <Pressable accessibilityRole="button" onPress={closeComposer} hitSlop={12}>
@@ -345,7 +422,7 @@ export default function CaptureScreen() {
           <Text style={styles.toastText}>{toast}</Text>
         </View>
       ) : null}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -357,6 +434,14 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 60,
     right: theme.spacing.lg,
+    zIndex: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+  },
+  logoutLink: {
+    position: 'absolute',
+    top: 60,
+    left: theme.spacing.lg,
     zIndex: 10,
     paddingVertical: 6,
     paddingHorizontal: 8,
