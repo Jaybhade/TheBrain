@@ -398,9 +398,10 @@ export default function CaptureScreen() {
     transform: [{ scale: interpolate(ackScale.value, [0, 1], [0.6, 1]) }],
   }));
 
+  // The composing overlay fades in; the dock inside it slides up a touch.
+  const overlayStyle = useAnimatedStyle(() => ({ opacity: textMode.value }));
   const composerStyle = useAnimatedStyle(() => ({
-    opacity: textMode.value,
-    transform: [{ translateY: interpolate(textMode.value, [0, 1], [40, 0]) }],
+    transform: [{ translateY: interpolate(textMode.value, [0, 1], [30, 0]) }],
   }));
 
   const hintStyle = useAnimatedStyle(() => ({
@@ -498,37 +499,50 @@ export default function CaptureScreen() {
         </View>
       ) : null}
 
-      {/* Text composer — slides up over the mic and sits above the keyboard. */}
+      {/* Text composer — a full-screen overlay: tapping anywhere outside the input
+          and its actions dismisses it; the dock is padded above the keyboard so the
+          save/cancel actions are never covered. */}
       <Animated.View
-        style={[
-          styles.composer,
-          { bottom: keyboardHeight > 0 ? keyboardHeight + theme.spacing.sm : theme.spacing.xl },
-          composerStyle,
-        ]}
+        style={[styles.overlay, overlayStyle]}
         pointerEvents={composing ? 'auto' : 'none'}
       >
-        <TextInput
-          ref={inputRef}
-          style={styles.input}
-          placeholder="type a thought…"
-          placeholderTextColor={theme.colors.inkMuted}
-          value={draft}
-          onChangeText={setDraft}
-          multiline
+        {/* Backdrop — tap outside the dock to cancel. */}
+        <Pressable
+          style={styles.backdrop}
+          onPress={closeComposer}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss text input"
         />
-        <View style={styles.composerRow}>
-          <Pressable accessibilityRole="button" onPress={closeComposer} hitSlop={12}>
-            <Text style={styles.cancel}>cancel</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            style={[styles.send, !draft.trim() && styles.sendDisabled]}
-            disabled={!draft.trim()}
-            onPress={sendText}
-          >
-            <Text style={styles.sendText}>send</Text>
-          </Pressable>
-        </View>
+        <Animated.View
+          style={[
+            styles.composer,
+            { paddingBottom: (keyboardHeight > 0 ? keyboardHeight : 0) + theme.spacing.md },
+            composerStyle,
+          ]}
+        >
+          <TextInput
+            ref={inputRef}
+            style={styles.input}
+            placeholder="type a thought…"
+            placeholderTextColor={theme.colors.inkMuted}
+            value={draft}
+            onChangeText={setDraft}
+            multiline
+          />
+          <View style={styles.composerRow}>
+            <Pressable accessibilityRole="button" onPress={closeComposer} hitSlop={12}>
+              <Text style={styles.cancel}>cancel</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.send, !draft.trim() && styles.sendDisabled]}
+              disabled={!draft.trim()}
+              onPress={sendText}
+            >
+              <Text style={styles.sendText}>save</Text>
+            </Pressable>
+          </View>
+        </Animated.View>
       </Animated.View>
 
       {/* What you just said — the transcript, shown briefly after a voice capture. */}
@@ -673,11 +687,26 @@ const styles = StyleSheet.create({
   },
   ackText: { color: theme.colors.onAccent, fontWeight: '700', fontSize: 15 },
   sending: { position: 'absolute', bottom: 72, alignSelf: 'center' },
-  composer: {
+  overlay: {
     position: 'absolute',
-    left: theme.spacing.lg,
-    right: theme.spacing.lg,
-    bottom: theme.spacing.xl,
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'flex-end',
+    zIndex: 30,
+  },
+  backdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    // A soft dim so text mode reads as focused; fades in with the overlay.
+    backgroundColor: 'rgba(0,0,0,0.55)',
+  },
+  composer: {
+    paddingHorizontal: theme.spacing.lg,
     gap: theme.spacing.sm,
   },
   input: {
