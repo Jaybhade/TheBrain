@@ -1,3 +1,4 @@
+import { File, UploadType } from 'expo-file-system';
 import type {
   ApiResponse,
   AuthResult,
@@ -5,6 +6,7 @@ import type {
   CaptureResponse,
   ClientConfigResponse,
   LoginRequest,
+  Memory,
   Notification,
   NotificationFeedbackOutcome,
   RegisterTokenRequest,
@@ -112,27 +114,30 @@ export const api = {
    * field. The server runs STT + encode asynchronously and ACKs 202. We send
    * the idempotencyKey as a text field so retries never double-write. `isPrivate`
    * (#207) rides along as a text field so the privacy fence applies to voice too.
+   *
+   * Uploaded via expo-file-system's native multipart task (`File.upload`) — the
+   * global `fetch` here is Expo's WinterCG fetch, whose FormData does NOT accept
+   * React Native's `{ uri }` file part ("Unsupported FormDataPart implementation"),
+   * so we hand the file to the native uploader by URI instead.
    */
   async captureVoice(clip: VoiceClip, idempotencyKey: string, isPrivate = false): Promise<CaptureResponse> {
     const token = getToken();
-    const form = new FormData();
-    // React Native's FormData accepts this { uri, name, type } shape for files.
-    form.append('audio', {
-      uri: clip.uri,
-      name: clip.name ?? 'capture.m4a',
-      type: clip.mimeType ?? 'audio/m4a',
-    } as unknown as Blob);
-    form.append('idempotencyKey', idempotencyKey);
-    form.append('isPrivate', String(isPrivate));
-
-    const res = await fetch(`${BASE_URL}/memory/capture-voice`, {
-      method: 'POST',
-      // Do NOT set Content-Type — RN sets the multipart boundary for us.
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      body: form,
+    const file = new File(clip.uri);
+    const result = await file.upload(`${BASE_URL}/memory/capture-voice`, {
+      httpMethod: 'POST',
+      uploadType: UploadType.MULTIPART,
+      fieldName: 'audio',
+      mimeType: clip.mimeType ?? 'audio/m4a',
+      parameters: { idempotencyKey, isPrivate: String(isPrivate) },
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
-    const body = (await res.json()) as ApiResponse<CaptureResponse>;
+    const body = JSON.parse(result.body) as ApiResponse<CaptureResponse>;
     if (!body.ok) throw new Error(body.error.message);
     return body.data;
+  },
+
+  /** Owner-scoped memory detail (#53) — used to read back a voice capture's transcript. */
+  getMemory(id: string) {
+    return request<Memory>(`/memory/${id}`);
   },
 };

@@ -63,6 +63,9 @@ export default function CaptureScreen() {
   const [isPrivate, setIsPrivate] = useState(false);
   // The keyboard's height, so we can lift the composer above it (see the effect).
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  // The transcript / text of the most recent capture, shown briefly so the user
+  // can see what was captured.
+  const [saidText, setSaidText] = useState<string | null>(null);
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   // Latest recorder in a ref so the unmount cleanup reaches it without re-running
@@ -85,13 +88,26 @@ export default function CaptureScreen() {
     setTimeout(() => setToast(null), ms);
   }, []);
 
-  // TEMP diagnostics — an on-screen trace of the last mic attempt so a stuck hold
-  // is debuggable on a real device. Remove once the mic path is confirmed working.
-  const [dbg, setDbg] = useState('ready');
-  const traceRef = useRef('');
-  const trace = useCallback((step: string, reset = false) => {
-    traceRef.current = reset ? step : `${traceRef.current} › ${step}`;
-    setDbg(traceRef.current.slice(-140));
+  // Show what was just captured (voice transcript / typed text) for a few seconds.
+  const showSaid = useCallback((text: string) => {
+    setSaidText(text);
+    setTimeout(() => setSaidText(null), 6000);
+  }, []);
+
+  // STT runs async server-side; poll the memory a few times for its transcript.
+  const pollTranscript = useCallback(async (memoryId: string): Promise<string | null> => {
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 900);
+      });
+      try {
+        const mem = await api.getMemory(memoryId);
+        if (mem.text && mem.text.trim()) return mem.text.trim();
+      } catch {
+        // Not readable yet right after ACK — keep polling.
+      }
+    }
+    return null;
   }, []);
 
   const showAck = useCallback(() => {
@@ -106,38 +122,31 @@ export default function CaptureScreen() {
   // ── recording lifecycle ────────────────────────────────────────────────
   const startRecording = useCallback(async () => {
     if (recordingRef.current) return;
-    trace('start');
     try {
       const perm = await requestRecordingPermissionsAsync();
-      trace(`perm=${perm.granted}`);
       if (!perm.granted) {
         flash('Microphone access denied');
         return;
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      trace('mode');
       // Always prepare, but tolerate an already-prepared recorder: a prior hold (or
       // a completed stop) leaves it prepared and re-preparing throws "Audio recorder
       // has already been prepared" — which just means it's ready, so we record.
       try {
         await recorder.prepareToRecordAsync();
-        trace('prepped');
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (!/already.*prepared/i.test(msg)) throw e;
-        trace('already-prepped');
       }
       // The finger was released (or the permission prompt stole the gesture) while
       // we were preparing — don't start a recording nothing can stop.
       if (!heldRef.current) {
-        trace('released-early');
         setPhase('idle');
         return;
       }
       recorder.record();
       recordingRef.current = true;
       setPhase('recording');
-      trace('REC');
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       // listening pulse
       pulse.value = withRepeat(
@@ -151,16 +160,12 @@ export default function CaptureScreen() {
       setPhase('idle');
       // Surface the real failure so a mic problem is diagnosable, not a mystery.
       const detail = e instanceof Error ? e.message : String(e);
-      trace(`ERR:${detail}`);
       flash(`Mic error: ${detail}`, 5000);
     }
-  }, [recorder, flash, pulse, trace]);
+  }, [recorder, flash, pulse]);
 
   const stopAndUpload = useCallback(async () => {
-    if (!recordingRef.current) {
-      trace('stop:not-recording');
-      return;
-    }
+    if (!recordingRef.current) return;
     recordingRef.current = false;
     cancelAnimation(pulse);
     pulse.value = withTiming(0, { duration: 200 });
@@ -168,7 +173,6 @@ export default function CaptureScreen() {
     try {
       await recorder.stop();
       const uri = recorder.uri;
-      trace(`stopped uri=${uri ? 'yes' : 'no'}`);
       if (!uri) {
         setPhase('idle');
         flash('Nothing recorded');
@@ -176,18 +180,24 @@ export default function CaptureScreen() {
       }
       setPhase('sending');
       // ACK the instant the 202 returns — never block on processing.
-      await api.captureVoice({ uri, mimeType: 'audio/m4a', name: 'capture.m4a' }, randomUUID(), isPrivate);
+      const res = await api.captureVoice(
+        { uri, mimeType: 'audio/m4a', name: 'capture.m4a' },
+        randomUUID(),
+        isPrivate,
+      );
       setIsPrivate(false); // per-capture: privacy disarms after each send
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      trace('sent');
       showAck();
-    } catch (e) {
+      // Read the transcript back once STT finishes so the user sees what they said.
+      void pollTranscript(res.memoryId).then((text) => {
+        if (text) showSaid(text);
+      });
+    } catch {
       setPhase('error');
-      trace(`upErr:${e instanceof Error ? e.message : String(e)}`);
       flash('Upload failed — try again');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [recorder, pulse, flash, showAck, isPrivate, trace]);
+  }, [recorder, pulse, flash, showAck, isPrivate, pollTranscript, showSaid]);
 
   // Clean up on unmount: stop the pulse and any recording still in flight so it
   // can never outlive the screen.
@@ -265,9 +275,9 @@ export default function CaptureScreen() {
   // ── gestures ────────────────────────────────────────────────────────────
   // A single Pan drives BOTH hold-to-talk and slide-up-to-type. Pan's onBegin /
   // onFinalize reliably bracket finger-down → finger-up (LongPress finalizes the
-  // instant it activates, which stopped recordings dead — see trace touch→down→up).
+  // instant it activates, which fired the release path immediately and killed
+  // every recording before it started).
   const beginHold = useCallback(() => {
-    trace('touch', true);
     slidingRef.current = false;
     heldRef.current = true;
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
@@ -275,23 +285,19 @@ export default function CaptureScreen() {
     // sliding up. A quick tap or an upward drag never starts a recording.
     holdTimerRef.current = setTimeout(() => {
       if (heldRef.current && !slidingRef.current) {
-        trace('↓hold');
         void startRecording();
-      } else {
-        trace('tap/slide');
       }
     }, 180);
-  }, [startRecording, trace]);
+  }, [startRecording]);
 
   const endHold = useCallback(() => {
-    trace('↑up');
     heldRef.current = false;
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
     void stopAndUpload();
-  }, [stopAndUpload, trace]);
+  }, [stopAndUpload]);
 
   const markSliding = useCallback(() => {
     slidingRef.current = true;
@@ -357,11 +363,6 @@ export default function CaptureScreen() {
 
   return (
     <View style={styles.container}>
-      {/* TEMP mic diagnostics — remove once the mic path is confirmed. */}
-      <Text style={styles.debug} pointerEvents="none">
-        {dbg}
-      </Text>
-
       {/* Log out — a quiet top-left link mirroring the inform link. Signing out
           flips auth state and the AuthGate replaces this screen with login. Hidden
           while recording/composing. */}
@@ -419,22 +420,22 @@ export default function CaptureScreen() {
         </Animated.Text>
 
         {/* Per-capture privacy toggle (#207) — arm before capturing (voice or text).
-            Monochrome, existing tokens only; hidden while recording. */}
-        {!recording ? (
-          <Pressable
-            accessibilityRole="switch"
-            accessibilityState={{ checked: isPrivate }}
-            accessibilityLabel="Private capture — keep this memory on-device"
-            onPress={() => setIsPrivate((p) => !p)}
-            hitSlop={12}
-            style={styles.privateToggle}
-          >
-            <View style={[styles.privateDot, isPrivate && styles.privateDotOn]} />
-            <Text style={[styles.privateLabel, isPrivate && styles.privateLabelOn]}>
-              {isPrivate ? 'private' : 'make private'}
-            </Text>
-          </Pressable>
-        ) : null}
+            Kept mounted while recording (faded + disabled) so the mic doesn't shift
+            when it hides. Monochrome, existing tokens only. */}
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityState={{ checked: isPrivate }}
+          accessibilityLabel="Private capture — keep this memory on-device"
+          onPress={() => setIsPrivate((p) => !p)}
+          disabled={recording}
+          hitSlop={12}
+          style={[styles.privateToggle, recording && styles.hiddenWhileRecording]}
+        >
+          <View style={[styles.privateDot, isPrivate && styles.privateDotOn]} />
+          <Text style={[styles.privateLabel, isPrivate && styles.privateLabelOn]}>
+            {isPrivate ? 'private' : 'make private'}
+          </Text>
+        </Pressable>
       </View>
 
       {/* ACK badge — pops the instant the 202 lands. */}
@@ -481,6 +482,14 @@ export default function CaptureScreen() {
         </View>
       </Animated.View>
 
+      {/* What you just said — the transcript, shown briefly after a voice capture. */}
+      {saidText && !composing ? (
+        <View style={styles.said} pointerEvents="none">
+          <Text style={styles.saidLabel}>you said</Text>
+          <Text style={styles.saidBody}>{saidText}</Text>
+        </View>
+      ) : null}
+
       {toast ? (
         <View style={styles.toast} pointerEvents="none">
           <Text style={styles.toastText}>{toast}</Text>
@@ -509,16 +518,6 @@ const styles = StyleSheet.create({
     zIndex: 10,
     paddingVertical: 6,
     paddingHorizontal: 8,
-  },
-  debug: {
-    position: 'absolute',
-    top: 96,
-    left: theme.spacing.lg,
-    right: theme.spacing.lg,
-    zIndex: 20,
-    color: theme.colors.accent,
-    fontSize: 11,
-    textAlign: 'center',
   },
   feedLinkText: {
     color: theme.colors.inkMuted,
@@ -594,6 +593,26 @@ const styles = StyleSheet.create({
   privateLabelOn: {
     color: theme.colors.accent,
   },
+  hiddenWhileRecording: { opacity: 0 },
+  said: {
+    position: 'absolute',
+    left: theme.spacing.lg,
+    right: theme.spacing.lg,
+    bottom: 96,
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+    gap: 4,
+  },
+  saidLabel: {
+    color: theme.colors.inkMuted,
+    fontSize: 11,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
+  saidBody: { color: theme.colors.ink, fontSize: 15, lineHeight: 21 },
   ack: {
     position: 'absolute',
     alignSelf: 'center',
