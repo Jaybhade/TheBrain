@@ -178,7 +178,8 @@ describe('exit-gate: buildExitGateStats', () => {
         { outcome: 'engaged', count: 7 },
         { outcome: 'glad', count: 3 },
         { outcome: 'not-useful', count: 2 },
-        { outcome: null, count: 38 },
+        { outcome: 'snoozed', count: 5 },
+        { outcome: null, count: 33 },
       ],
       insightsSurfacedLast7d: 2,
       gladRatedLast7d: 4,
@@ -197,7 +198,8 @@ describe('exit-gate: buildExitGateStats', () => {
     expect(stats.outcomeBreakdown.engaged).toBe(7);
     expect(stats.outcomeBreakdown.glad).toBe(3);
     expect(stats.outcomeBreakdown.notUseful).toBe(2);
-    expect(stats.outcomeBreakdown.snoozed).toBe(0);
+    // #300: snoozed re-defers are counted (from the tally), not hardcoded 0.
+    expect(stats.outcomeBreakdown.snoozed).toBe(5);
     expect(stats.consolidationStreakNights).toBe(3);
     expect(stats.insightsSurfacedLast7d).toBe(2);
     // #299: the direct "glad it told me" weekly count, passed through.

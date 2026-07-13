@@ -2,17 +2,33 @@ import { computeHeat, tierForHeat } from '@thebrain/core';
 import type { Notification, NotificationFeedbackOutcome } from '@thebrain/types';
 import { logger } from '../../shared/logger.js';
 import { memoryRepository } from '../memory/memory.repository.js';
+import { armDigestFlush } from './digest-flush-queue.js';
+import { enqueueDigest, type DigestJob } from './digest-queue.js';
 import { notificationsRepository } from './notifications.repository.js';
 import { type FeedbackOutcome, applySalienceDelta, reduceTopicFeedback } from './feedback.js';
 
 /**
- * Map an in-app feed rating (#258) onto the #120 loop's binary signal: both
- * `glad` and `engaged` are positive (ENGAGED), `not-useful` is negative
- * (DISMISSED). `glad` additionally persists as the #204 exit-gate rating event
- * on the notification row itself (see {@link recordNotificationFeedback}).
+ * Map an in-app feed rating (#258) onto the #120 loop's signal: `glad`/`engaged`
+ * are positive (ENGAGED), `not-useful` is negative (DISMISSED), `snoozed` is its
+ * own neutral/positive re-defer (SNOOZED — never grows the dismissal streak,
+ * §07.7 #300). `glad` additionally persists as the #204 exit-gate rating event on
+ * the notification row itself (see {@link recordNotificationFeedback}).
  */
 export function loopOutcomeFor(outcome: NotificationFeedbackOutcome): FeedbackOutcome {
-  return outcome === 'not-useful' ? 'dismissed' : 'engaged';
+  if (outcome === 'not-useful') return 'dismissed';
+  if (outcome === 'snoozed') return 'snoozed';
+  return 'engaged';
+}
+
+/**
+ * Injectable seams for the snooze re-defer so the feedback service is hermetic in
+ * tests (frozen clock + fake sink/flush, no real pg-boss). All default to the real
+ * implementations — the same digest morning-slot machinery a #117 overflow uses.
+ */
+export interface FeedbackDeps {
+  tzForUser?: (userId: string) => Promise<string>;
+  enqueueDigest?: (job: DigestJob) => void;
+  armDigestFlush?: (userId: string, tz: string, now: Date) => void;
 }
 
 /**
@@ -82,21 +98,49 @@ export interface FeedbackResult {
 }
 
 /**
- * Record an in-app feed rating (#258), owner-scoped. Two effects, in order:
+ * Record an in-app feed rating (#258), owner-scoped. Effects, in order:
  *   1. persist the rating on the notification row (`feedback_outcome`/`feedback_at`)
- *      so a `glad` is countable for the #204 exit gate;
- *   2. feed the #120 loop (salience delta + per-topic multiplier) when the
+ *      so a `glad` is countable for the #204 exit gate — this NEVER sets
+ *      `dismissed_at`, so a `snoozed` is not a dismissal;
+ *   2. on `snoozed` (§07.7, #300), re-arm ONE re-delivery at the next morning slot
+ *      by routing the notification into the durable digest sink + arming the flush
+ *      (the same 08:30-local machinery #117/#118 use — "matches the digest slot");
+ *   3. feed the #120 loop (salience delta + per-topic multiplier) when the
  *      notification points at a memory — `glad`/`engaged` → ENGAGED, `not-useful`
- *      → DISMISSED. A missing/foreign notification returns `null` (invariant §2.1).
+ *      → DISMISSED, `snoozed` → SNOOZED. A missing/foreign notification returns
+ *      `null` (invariant §2.1).
  */
 export async function recordNotificationFeedback(
   userId: string,
   notificationId: string,
   outcome: NotificationFeedbackOutcome,
   now: Date = new Date(),
+  deps: FeedbackDeps = {},
 ): Promise<FeedbackResult | null> {
   const notification = await notificationsRepository.recordFeedback(userId, notificationId, outcome, now);
   if (!notification) return null;
+
+  // "Remind me later" → re-defer, not reject. Re-arm one morning-slot re-delivery
+  // through the digest sink: a snooze-scoped delivery key (`snooze:{id}`) makes
+  // repeated snoozes of the same notification collapse to one pending item, and
+  // the flush's own `digest:{user}:{day}` key guarantees exactly-once (no
+  // double-send). `dismissed_at` stays NULL (step 1 never touches it).
+  if (outcome === 'snoozed') {
+    const tzForUser = deps.tzForUser ?? ((id: string) => notificationsRepository.tzForUser(id));
+    const enqueue = deps.enqueueDigest ?? enqueueDigest;
+    const arm = deps.armDigestFlush ?? armDigestFlush;
+    const tz = await tzForUser(userId);
+    enqueue({
+      userId,
+      deliveryKey: `snooze:${notification.id}`,
+      notificationId: notification.id,
+      trigger: notification.trigger,
+      title: notification.title,
+      body: notification.body,
+      memoryId: notification.memoryId,
+    });
+    arm(userId, tz, now);
+  }
 
   let loop: OutcomeResult | null = null;
   if (notification.memoryId) {

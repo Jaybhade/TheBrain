@@ -14,12 +14,19 @@
  * ({@link recordNotificationOutcome}) applies it to the DB. No clock/DB/network here.
  */
 
-/** A delivery outcome fed back from the client (push action) or admin feed. */
-export type FeedbackOutcome = 'engaged' | 'dismissed';
+/**
+ * A delivery outcome fed back from the client (push action) or admin feed.
+ * `snoozed` is "remind me later" (§07.7, #300): a neutral/positive re-defer, NOT a
+ * dismissal — it never grows the dismissal streak and carries a small positive
+ * salience delta.
+ */
+export type FeedbackOutcome = 'engaged' | 'dismissed' | 'snoozed';
 
 /** Salience deltas (ADR-0004 §07). Asymmetric: a dismissal costs more than an engage earns. */
 export const ENGAGED_SALIENCE_DELTA = 0.15;
 export const DISMISSED_SALIENCE_DELTA = -0.18;
+/** A snooze is a mild positive signal (§07.7): smaller than a full engagement. */
+export const SNOOZED_SALIENCE_DELTA = 0.05;
 
 /** The per-topic triage multiplier is clamped to this band (ADR-0004 §07). */
 export const MULTIPLIER_MIN = 0.4;
@@ -34,7 +41,14 @@ function clamp(n: number, lo: number, hi: number): number {
 
 /** The salience delta for an outcome. */
 export function salienceDelta(outcome: FeedbackOutcome): number {
-  return outcome === 'engaged' ? ENGAGED_SALIENCE_DELTA : DISMISSED_SALIENCE_DELTA;
+  switch (outcome) {
+    case 'engaged':
+      return ENGAGED_SALIENCE_DELTA;
+    case 'snoozed':
+      return SNOOZED_SALIENCE_DELTA;
+    case 'dismissed':
+      return DISMISSED_SALIENCE_DELTA;
+  }
 }
 
 /** Apply an outcome's salience delta to `salience`, clamped to [0, 1]. */
@@ -62,11 +76,14 @@ export const INITIAL_TOPIC_FEEDBACK: TopicFeedbackState = {
 /**
  * Fold one outcome into a topic's feedback state (pure). ENGAGED nudges the
  * multiplier up and RESETS the dismissal streak (a single act of interest breaks
- * a run of dismissals). DISMISSED nudges the multiplier down and increments the
- * streak; when the streak reaches {@link MUTE_DISMISSAL_THRESHOLD} and the topic
- * isn't already muted, we PROPOSE a mute (the user, not the system, confirms it).
- * The multiplier is clamped to [0.4, 1.6]. Returns the next state + whether to
- * propose a mute this step.
+ * a run of dismissals). SNOOZED (§07.7, #300) nudges the multiplier up by its
+ * small positive delta but leaves the dismissal streak UNTOUCHED — a "remind me
+ * later" is neither a rejection (so it never grows the streak toward a mute) nor
+ * a full act of interest (so it does not absolve a prior run); it never proposes a
+ * mute. DISMISSED nudges the multiplier down and increments the streak; when the
+ * streak reaches {@link MUTE_DISMISSAL_THRESHOLD} and the topic isn't already
+ * muted, we PROPOSE a mute (the user, not the system, confirms it). The multiplier
+ * is clamped to [0.4, 1.6]. Returns the next state + whether to propose a mute.
  */
 export function reduceTopicFeedback(
   state: TopicFeedbackState,
@@ -76,6 +93,12 @@ export function reduceTopicFeedback(
 
   if (outcome === 'engaged') {
     return { state: { ...state, multiplier, dismissalCount: 0 }, proposeMute: false };
+  }
+
+  if (outcome === 'snoozed') {
+    // Neutral for the streak: a re-defer never counts toward the 3-dismissal mute,
+    // and never resets a genuine run of dismissals either.
+    return { state: { ...state, multiplier }, proposeMute: false };
   }
 
   const dismissalCount = state.dismissalCount + 1;

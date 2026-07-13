@@ -15,8 +15,8 @@ import { TIERS } from '@thebrain/types';
  *                           ratio split per triage class (INTERRUPT/TIMELY/DIGEST,
  *                           #298) so a single noisy class is diagnosable — and an
  *                           `outcomeBreakdown` splitting delivered notifications by
- *                           outcome type (dismissed/engaged/glad/not-useful, plus a
- *                           forward-compat `snoozed` bucket that is 0 until #300).
+ *                           outcome type (dismissed/engaged/glad/not-useful/snoozed
+ *                           — the last a §07.7 re-defer, excluded from the rate).
  *   - `insightsSurfacedLast7d` — DERIVED count of delivered `trigger='insight'`
  *                           notifications in the trailing 7 days: the DENOMINATOR
  *                           for "≥1 useful surfacing/week".
@@ -109,7 +109,8 @@ export function dismissalRateByClass(
  * swipe-dismiss count (the dismissal-rate numerator); `engaged`/`glad`/`notUseful`
  * are `feedback_outcome` ratings (independent signals — a swiped row may also be
  * rated, so these can overlap `dismissed` and are NOT summed into the rate).
- * `snoozed` is a forward-compat bucket, 0 until the snooze outcome lands (#300).
+ * `snoozed` counts "remind me later" re-defers (§07.7, #300) — excluded from the
+ * dismissal rate, so a re-defer never reads as a rejection.
  */
 export interface OutcomeBreakdown {
   delivered: number;
@@ -120,15 +121,16 @@ export interface OutcomeBreakdown {
   snoozed: number;
 }
 
-/** Fold a `feedback_outcome` tally into named buckets (#298); null/unknown ignored. */
+/** Fold a `feedback_outcome` tally into named buckets (#298/#300); null/unknown ignored. */
 function tallyOutcomes(
   rows: readonly { outcome: string | null; count: number }[],
-): { engaged: number; glad: number; notUseful: number } {
-  const t = { engaged: 0, glad: 0, notUseful: 0 };
+): { engaged: number; glad: number; notUseful: number; snoozed: number } {
+  const t = { engaged: 0, glad: 0, notUseful: 0, snoozed: 0 };
   for (const { outcome, count } of rows) {
     if (outcome === 'engaged') t.engaged = count;
     else if (outcome === 'glad') t.glad = count;
     else if (outcome === 'not-useful') t.notUseful = count;
+    else if (outcome === 'snoozed') t.snoozed = count;
   }
   return t;
 }
@@ -222,10 +224,10 @@ export function buildExitGateStats(inputs: ExitGateInputs): ExitGateStats {
       engaged: tally.engaged,
       glad: tally.glad,
       notUseful: tally.notUseful,
-      // Forward-compat: 'snoozed' is not a delivery outcome yet (#300 wires §07.7);
-      // the bucket exists at 0 so the readout is stable — and distinct from
-      // `dismissed` — the moment it lands.
-      snoozed: 0,
+      // Snoozed re-defers (§07.7, #300) — a neutral/positive outcome, counted here
+      // but EXCLUDED from `dismissalRate30d` (which counts `dismissed_at` only), so
+      // a "remind me later" never inflates the <20% dismissal gate.
+      snoozed: tally.snoozed,
     },
     consolidationStreakNights: consecutiveNightStreak(inputs.completedConsolidationNights),
     insightsSurfacedLast7d: inputs.insightsSurfacedLast7d,
