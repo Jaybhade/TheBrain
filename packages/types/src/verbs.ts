@@ -121,6 +121,9 @@ export const notificationSchema = z.object({
   dismissedAt: isoDateTime.nullable().default(null),
   feedbackOutcome: notificationFeedbackOutcomeSchema.nullable().default(null),
   feedbackAt: isoDateTime.nullable().default(null),
+  // The triage class the scorer assigned (#297). Nullable so a legacy row that
+  // pre-dates the column (persisted NULL) maps to `null`.
+  triageClass: notificationClassSchema.nullable().default(null),
 });
 export type Notification = z.infer<typeof notificationSchema>;
 

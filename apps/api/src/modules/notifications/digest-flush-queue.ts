@@ -160,6 +160,8 @@ export async function flushUserDigest(
         ...input,
         trigger: 'time',
         memoryId: null,
+        // The coalesced morning ping IS the digest, so it persists as DIGEST (#297).
+        triageClass: 'DIGEST',
       }));
   const tokensForUser =
     deps.tokensForUser ?? ((id: string) => notificationsRepository.tokensForUser(id));

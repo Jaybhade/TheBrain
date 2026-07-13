@@ -479,6 +479,14 @@ export const notifications = pgTable(
     // When that rating was recorded — lets the exit-gate telemetry count
     // glad-it-told-me events per week without touching the feedback-loop tables.
     feedbackAt: timestamp('feedback_at', { withTimezone: true }),
+    // The triage CLASS the scorer assigned this surface (#297, ADR-0004):
+    // 'INTERRUPT' | 'TIMELY' | 'DIGEST' | 'SILENT'. The class already flows
+    // through the delivery gate as an INPUT (#116 quiet hours, #117 bucket) but
+    // was thrown away at write time — persisting it makes every delivery outcome
+    // attributable per class, which is what the #204 exit-gate metrics (#298
+    // per-class dismissal breakdown) depend on. Nullable: pre-#297 rows migrate
+    // as NULL (the class simply wasn't recorded for them).
+    triageClass: text('triage_class'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
