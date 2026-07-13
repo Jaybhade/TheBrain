@@ -155,6 +155,21 @@ class AdminRepository {
   }
 
   /**
+   * Count of surfacings the user rated "glad it told me" (`feedback_outcome='glad'`,
+   * the #204 exit-gate rating event from the #258 inform feed) with `feedback_at`
+   * on/after `since` — the DIRECT §13.2 "≥1 useful surfacing/week" signal (#299),
+   * not the fired-count proxy. Windowed on `feedback_at` (when the rating happened),
+   * so re-rating an old surfacing this week counts this week. Admin-plane aggregate.
+   */
+  async gladRatedSince(since: Date): Promise<number> {
+    const [row] = await db
+      .select({ c: count() })
+      .from(notifications)
+      .where(and(eq(notifications.feedbackOutcome, 'glad'), gte(notifications.feedbackAt, since)));
+    return Number(row?.c ?? 0);
+  }
+
+  /**
    * The distinct set of consolidation nights (user-LOCAL `YYYY-MM-DD`) that
    * reached the completion sentinel (`last_completed_job = 'complete'`). A night
    * is "completed" once ANY user finished it (quiet-day short-circuits count as

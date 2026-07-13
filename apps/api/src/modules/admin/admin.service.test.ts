@@ -181,6 +181,7 @@ describe('exit-gate: buildExitGateStats', () => {
         { outcome: null, count: 38 },
       ],
       insightsSurfacedLast7d: 2,
+      gladRatedLast7d: 4,
       completedConsolidationNights: ['2026-07-04', '2026-07-05', '2026-07-06'],
     });
     expect(stats.pctWarmOrCooler).toBe(90);
@@ -199,11 +200,15 @@ describe('exit-gate: buildExitGateStats', () => {
     expect(stats.outcomeBreakdown.snoozed).toBe(0);
     expect(stats.consolidationStreakNights).toBe(3);
     expect(stats.insightsSurfacedLast7d).toBe(2);
+    // #299: the direct "glad it told me" weekly count, passed through.
+    expect(stats.gladRatedLast7d).toBe(4);
     expect(stats.targets).toEqual(EXIT_GATE_TARGETS);
     // Honest labelling of the non-derivable criteria, never a fabricated number.
     expect(stats.caveats.length).toBeGreaterThan(0);
-    // AC4: the "per-class breakdown is not recorded" caveat is gone — it is now recorded.
+    // AC4 (#298): the "per-class breakdown is not recorded" caveat is gone.
     expect(stats.caveats.some((c) => /per-class|breakdown are not recorded/i.test(c))).toBe(false);
+    // AC3 (#299): the "glad rating not captured" caveat is gone — it is now recorded.
+    expect(stats.caveats.some((c) => /glad it told me|not captured/i.test(c))).toBe(false);
   });
 
   it('reports dismissalRate30d as null when no notifications were delivered', () => {
@@ -214,6 +219,7 @@ describe('exit-gate: buildExitGateStats', () => {
       notificationOutcomesByClass: [],
       notificationOutcomeTally: [],
       insightsSurfacedLast7d: 0,
+      gladRatedLast7d: 0,
       completedConsolidationNights: [],
     });
     expect(stats.dismissalRate30d).toBeNull();
