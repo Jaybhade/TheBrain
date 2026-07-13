@@ -18,10 +18,12 @@ import { TIERS } from '@thebrain/types';
  *                           outcome type (dismissed/engaged/glad/not-useful, plus a
  *                           forward-compat `snoozed` bucket that is 0 until #300).
  *   - `insightsSurfacedLast7d` — DERIVED count of delivered `trigger='insight'`
- *                           notifications in the trailing 7 days. This is the
- *                           denominator for "≥1 useful surfacing/week"; the
- *                           "glad it told me" RATING is a separate affordance the
- *                           system does not capture yet (see `caveats`).
+ *                           notifications in the trailing 7 days: the DENOMINATOR
+ *                           for "≥1 useful surfacing/week".
+ *   - `gladRatedLast7d`   — DERIVED count of surfacings the user rated "glad it
+ *                           told me" (`feedback_outcome='glad'`, #258) in the
+ *                           trailing 7 days (#299): the DIRECT §13.2 "≥1 useful
+ *                           surfacing/week" signal, not a fired-count proxy.
  *   - `consolidationStreakNights` — DERIVED consecutive completed nights up to the
  *                           most recent completed night (14-night target).
  */
@@ -177,8 +179,10 @@ export interface ExitGateStats {
   outcomeBreakdown: OutcomeBreakdown;
   /** Consecutive completed consolidation nights up to the latest (14-night target). */
   consolidationStreakNights: number;
-  /** Delivered `insight`-triggered notifications in the trailing 7 days (≥1/week target). */
+  /** Delivered `insight`-triggered notifications in the trailing 7 days (the fired-count denominator). */
   insightsSurfacedLast7d: number;
+  /** Surfacings rated "glad it told me" in the trailing 7 days (#299): the direct ≥1/week signal. */
+  gladRatedLast7d: number;
   /** The §13.2 thresholds each metric is judged against, so the UI needn't hardcode them. */
   targets: typeof EXIT_GATE_TARGETS;
   /** Honest notes on the §13.2 criteria that are NOT machine-derivable from current data. */
@@ -195,12 +199,13 @@ export interface ExitGateInputs {
   /** Feedback-rating tally over delivered-in-window notifications (#298). */
   notificationOutcomeTally: readonly { outcome: string | null; count: number }[];
   insightsSurfacedLast7d: number;
+  /** Count of `glad`-rated surfacings in the trailing 7 days (#299). */
+  gladRatedLast7d: number;
   completedConsolidationNights: readonly string[];
 }
 
 /** §13.2 criteria that current instrumentation cannot measure — surfaced, not faked. */
 const EXIT_GATE_CAVEATS: readonly string[] = [
-  'The "glad it told me" rating on a proactive surfacing is not captured yet — insightsSurfacedLast7d is the count fired, not the count rated useful.',
   'Graph-walk-vs-vector recall quality and HOT sub-200ms latency are eval/perf criteria, measured outside /admin/stats.',
 ];
 
@@ -224,6 +229,7 @@ export function buildExitGateStats(inputs: ExitGateInputs): ExitGateStats {
     },
     consolidationStreakNights: consecutiveNightStreak(inputs.completedConsolidationNights),
     insightsSurfacedLast7d: inputs.insightsSurfacedLast7d,
+    gladRatedLast7d: inputs.gladRatedLast7d,
     targets: EXIT_GATE_TARGETS,
     caveats: [...EXIT_GATE_CAVEATS],
   };
