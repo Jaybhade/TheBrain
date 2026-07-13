@@ -102,10 +102,13 @@ export type NotificationClass = z.infer<typeof notificationClassSchema>;
 /**
  * A rating the user gives a surfaced notification from the in-app inform feed
  * (#258). `engaged` = acted on it, `glad` = "glad it told me" (the #204 exit-gate
- * rating event), `not-useful` = a thumbs-down. Both `glad` and `engaged` map onto
- * the #120 feedback loop's ENGAGED signal; `not-useful` maps onto DISMISSED.
+ * rating event), `not-useful` = a thumbs-down, `snoozed` = "remind me later" — a
+ * re-defer, NOT a rejection (§07.7, #300). Both `glad` and `engaged` map onto the
+ * #120 feedback loop's ENGAGED signal; `not-useful` maps onto DISMISSED; `snoozed`
+ * is its own neutral/positive signal that re-arms one morning-slot re-delivery and
+ * never counts against the dismissal gate.
  */
-export const NOTIFICATION_FEEDBACK_OUTCOMES = ['engaged', 'glad', 'not-useful'] as const;
+export const NOTIFICATION_FEEDBACK_OUTCOMES = ['engaged', 'glad', 'not-useful', 'snoozed'] as const;
 export const notificationFeedbackOutcomeSchema = z.enum(NOTIFICATION_FEEDBACK_OUTCOMES);
 export type NotificationFeedbackOutcome = z.infer<typeof notificationFeedbackOutcomeSchema>;
 

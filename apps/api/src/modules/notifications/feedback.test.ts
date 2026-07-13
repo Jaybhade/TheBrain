@@ -5,6 +5,7 @@ import {
   MULTIPLIER_MAX,
   MULTIPLIER_MIN,
   MUTE_DISMISSAL_THRESHOLD,
+  SNOOZED_SALIENCE_DELTA,
   type TopicFeedbackState,
   applySalienceDelta,
   reduceTopicFeedback,
@@ -24,6 +25,9 @@ describe('constants (ADR-0004 §07)', () => {
     expect(MULTIPLIER_MIN).toBe(0.4);
     expect(MULTIPLIER_MAX).toBe(1.6);
     expect(MUTE_DISMISSAL_THRESHOLD).toBe(3);
+    // §07.7 (#300): a snooze is a small positive signal, weaker than a full engage.
+    expect(SNOOZED_SALIENCE_DELTA).toBeGreaterThan(0);
+    expect(SNOOZED_SALIENCE_DELTA).toBeLessThan(ENGAGED_SALIENCE_DELTA);
   });
 });
 
@@ -83,5 +87,25 @@ describe('reduceTopicFeedback', () => {
   it('does not re-propose once already muted', () => {
     const muted: TopicFeedbackState = { multiplier: 0.4, dismissalCount: 3, muted: true };
     expect(reduceTopicFeedback(muted, 'dismissed').proposeMute).toBe(false);
+  });
+
+  // AC3 (#300): a snooze is neutral for the streak — never increments, never mutes.
+  it('snooze raises the multiplier but leaves the dismissal streak untouched', () => {
+    const dismissedTwice: TopicFeedbackState = { multiplier: 0.7, dismissalCount: 2, muted: false };
+    const { state, proposeMute } = reduceTopicFeedback(dismissedTwice, 'snoozed');
+    expect(state.multiplier).toBeCloseTo(0.75, 10); // 0.7 + 0.05
+    expect(state.dismissalCount).toBe(2); // unchanged — neither grows nor resets
+    expect(proposeMute).toBe(false);
+  });
+
+  it('a snooze at the mute threshold never proposes a mute', () => {
+    const atThreshold: TopicFeedbackState = { multiplier: 0.5, dismissalCount: 2, muted: false };
+    // A dismissal here WOULD propose a mute; a snooze must not.
+    expect(reduceTopicFeedback(atThreshold, 'snoozed').proposeMute).toBe(false);
+    expect(reduceTopicFeedback(atThreshold, 'snoozed').state.dismissalCount).toBe(2);
+  });
+
+  it('applySalienceDelta raises salience by the small snooze delta', () => {
+    expect(applySalienceDelta(0.5, 'snoozed')).toBeCloseTo(0.55, 10);
   });
 });

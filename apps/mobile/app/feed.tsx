@@ -190,15 +190,29 @@ export default function FeedScreen() {
                   <View style={styles.headerSpacer} />
                 )}
 
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Dismiss"
-                  hitSlop={8}
-                  onPress={() => dismiss(item.id)}
-                  style={styles.dismiss}
-                >
-                  <Text style={styles.dismissText}>dismiss</Text>
-                </Pressable>
+                <View style={styles.trailingActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Remind me later"
+                    accessibilityState={{ selected: chosen === 'snoozed' }}
+                    hitSlop={8}
+                    onPress={() => rate(item.id, 'snoozed')}
+                    style={[styles.rate, chosen === 'snoozed' && styles.rateOn]}
+                  >
+                    <Text style={[styles.rateText, chosen === 'snoozed' && styles.rateTextOn]}>
+                      remind me later
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss"
+                    hitSlop={8}
+                    onPress={() => dismiss(item.id)}
+                    style={styles.dismiss}
+                  >
+                    <Text style={styles.dismissText}>dismiss</Text>
+                  </Pressable>
+                </View>
               </View>
             </View>
           );
@@ -265,6 +279,7 @@ const styles = StyleSheet.create({
     gap: theme.spacing.sm,
   },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs, flexShrink: 1 },
+  trailingActions: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs },
   rate: {
     borderColor: theme.colors.border,
     borderWidth: 1,
