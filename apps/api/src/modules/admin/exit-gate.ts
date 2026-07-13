@@ -11,10 +11,12 @@ import { TIERS } from '@thebrain/types';
  * than fabricate a number:
  *   - `pctWarmOrCooler`   — DERIVED from the tier histogram (>70% target).
  *   - `dismissalRate30d`  — DERIVED as dismissed / delivered over a 30-day window
- *                           (<20% target). The §13.2 "engaged/snoozed" split and
- *                           per-class (INTERRUPT/TIMELY/DIGEST) breakdown are NOT
- *                           recorded on `notifications` yet, so we compute the
- *                           dismissed-over-delivered ratio that IS available.
+ *                           (<20% target), plus `dismissalByClass` — the same
+ *                           ratio split per triage class (INTERRUPT/TIMELY/DIGEST,
+ *                           #298) so a single noisy class is diagnosable — and an
+ *                           `outcomeBreakdown` splitting delivered notifications by
+ *                           outcome type (dismissed/engaged/glad/not-useful, plus a
+ *                           forward-compat `snoozed` bucket that is 0 until #300).
  *   - `insightsSurfacedLast7d` — DERIVED count of delivered `trigger='insight'`
  *                           notifications in the trailing 7 days. This is the
  *                           denominator for "≥1 useful surfacing/week"; the
@@ -65,6 +67,70 @@ export function dismissalRate(delivered: number, dismissed: number): number | nu
   return Math.round((dismissed / delivered) * 1000) / 10;
 }
 
+/** The triage classes that can be DELIVERED (SILENT is dropped, so never delivered). */
+const DELIVERABLE_CLASSES = ['INTERRUPT', 'TIMELY', 'DIGEST'] as const;
+
+/** Per-triage-class delivered/dismissed counts feeding {@link dismissalRateByClass}. */
+export interface PerClassOutcome {
+  triageClass: string | null;
+  delivered: number;
+  dismissed: number;
+}
+
+/**
+ * Notification dismissal rate split per triage class (§13.2, #298): the same
+ * dismissed/delivered ratio as {@link dismissalRate}, keyed by class, so a single
+ * noisy class is findable before it drags the whole proactive layer into a mute.
+ * Every deliverable class (INTERRUPT/TIMELY/DIGEST) is ALWAYS present — `null`
+ * when it had no deliveries in the window (n/a, not a misleading 0%). A pre-#297
+ * unclassified row (`triageClass` null) is bucketed under `UNCLASSIFIED` so its
+ * outcomes are surfaced, never silently dropped. Pure; no DB, no clock.
+ *
+ * The rate numerator is `dismissed` (the swipe-dismiss, `dismissed_at`) ONLY —
+ * exactly as the overall rate — so a `feedback_outcome='not-useful'` rating on the
+ * same row is NOT double-counted here (it lives in the outcome breakdown instead).
+ */
+export function dismissalRateByClass(
+  perClass: readonly PerClassOutcome[],
+): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  for (const cls of DELIVERABLE_CLASSES) out[cls] = null;
+  for (const row of perClass) {
+    const key = row.triageClass ?? 'UNCLASSIFIED';
+    out[key] = dismissalRate(row.delivered, row.dismissed);
+  }
+  return out;
+}
+
+/**
+ * The delivered-notification outcome split (§13.2, #298). `dismissed` is the
+ * swipe-dismiss count (the dismissal-rate numerator); `engaged`/`glad`/`notUseful`
+ * are `feedback_outcome` ratings (independent signals — a swiped row may also be
+ * rated, so these can overlap `dismissed` and are NOT summed into the rate).
+ * `snoozed` is a forward-compat bucket, 0 until the snooze outcome lands (#300).
+ */
+export interface OutcomeBreakdown {
+  delivered: number;
+  dismissed: number;
+  engaged: number;
+  glad: number;
+  notUseful: number;
+  snoozed: number;
+}
+
+/** Fold a `feedback_outcome` tally into named buckets (#298); null/unknown ignored. */
+function tallyOutcomes(
+  rows: readonly { outcome: string | null; count: number }[],
+): { engaged: number; glad: number; notUseful: number } {
+  const t = { engaged: 0, glad: 0, notUseful: 0 };
+  for (const { outcome, count } of rows) {
+    if (outcome === 'engaged') t.engaged = count;
+    else if (outcome === 'glad') t.glad = count;
+    else if (outcome === 'not-useful') t.notUseful = count;
+  }
+  return t;
+}
+
 /**
  * Longest run of consecutive completed consolidation nights ending at the most
  * recent completed night. Input is the set of user-LOCAL calendar dates
@@ -105,6 +171,10 @@ export interface ExitGateStats {
   pctWarmOrCooler: number;
   /** Dismissed / delivered over the trailing 30 days as a % (<20% target); null if nothing delivered. */
   dismissalRate30d: number | null;
+  /** The same rate split per triage class (#298): class → % (null when that class had no deliveries). */
+  dismissalByClass: Record<string, number | null>;
+  /** Delivered notifications split by outcome type (#298), incl. a forward-compat `snoozed` bucket. */
+  outcomeBreakdown: OutcomeBreakdown;
   /** Consecutive completed consolidation nights up to the latest (14-night target). */
   consolidationStreakNights: number;
   /** Delivered `insight`-triggered notifications in the trailing 7 days (≥1/week target). */
@@ -120,22 +190,38 @@ export interface ExitGateInputs {
   memoriesByTier: Record<string, number>;
   notificationsDelivered30d: number;
   notificationsDismissed30d: number;
+  /** Per-class delivered/dismissed over the SAME 30-day window (#298). */
+  notificationOutcomesByClass: readonly PerClassOutcome[];
+  /** Feedback-rating tally over delivered-in-window notifications (#298). */
+  notificationOutcomeTally: readonly { outcome: string | null; count: number }[];
   insightsSurfacedLast7d: number;
   completedConsolidationNights: readonly string[];
 }
 
 /** §13.2 criteria that current instrumentation cannot measure — surfaced, not faked. */
 const EXIT_GATE_CAVEATS: readonly string[] = [
-  'dismissalRate30d is dismissed/delivered; the §13.2 engaged/snoozed split and per-class (INTERRUPT/TIMELY/DIGEST) breakdown are not recorded on notifications yet.',
   'The "glad it told me" rating on a proactive surfacing is not captured yet — insightsSurfacedLast7d is the count fired, not the count rated useful.',
   'Graph-walk-vs-vector recall quality and HOT sub-200ms latency are eval/perf criteria, measured outside /admin/stats.',
 ];
 
 /** Assemble the exit-gate block from raw aggregates. Pure; no DB, no clock. */
 export function buildExitGateStats(inputs: ExitGateInputs): ExitGateStats {
+  const tally = tallyOutcomes(inputs.notificationOutcomeTally);
   return {
     pctWarmOrCooler: pctWarmOrCooler(inputs.memoriesByTier),
     dismissalRate30d: dismissalRate(inputs.notificationsDelivered30d, inputs.notificationsDismissed30d),
+    dismissalByClass: dismissalRateByClass(inputs.notificationOutcomesByClass),
+    outcomeBreakdown: {
+      delivered: inputs.notificationsDelivered30d,
+      dismissed: inputs.notificationsDismissed30d,
+      engaged: tally.engaged,
+      glad: tally.glad,
+      notUseful: tally.notUseful,
+      // Forward-compat: 'snoozed' is not a delivery outcome yet (#300 wires §07.7);
+      // the bucket exists at 0 so the readout is stable — and distinct from
+      // `dismissed` — the moment it lands.
+      snoozed: 0,
+    },
     consolidationStreakNights: consecutiveNightStreak(inputs.completedConsolidationNights),
     insightsSurfacedLast7d: inputs.insightsSurfacedLast7d,
     targets: EXIT_GATE_TARGETS,

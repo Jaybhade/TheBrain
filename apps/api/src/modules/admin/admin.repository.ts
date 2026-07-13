@@ -87,6 +87,55 @@ class AdminRepository {
   }
 
   /**
+   * Per-triage-class exit-gate outcome counts (§13.2, #298, feeds #204) over the
+   * SAME trailing window as {@link notificationOutcomeCounts} — `GROUP BY
+   * triage_class` so a single noisy class (e.g. TIMELY) is diagnosable before it
+   * drags the whole proactive layer into a mute. `triageClass` is null for
+   * pre-#297 rows that predate the column (surfaced, never dropped). Admin-plane
+   * aggregate over ALL users by design (gated at the route), mirroring the
+   * overall counts above.
+   */
+  async notificationOutcomesByClass(
+    since: Date,
+  ): Promise<Array<{ triageClass: string | null; delivered: number; dismissed: number }>> {
+    const rows = await db
+      .select({
+        triageClass: notifications.triageClass,
+        delivered: count(notifications.deliveredAt),
+        dismissed: count(notifications.dismissedAt),
+      })
+      .from(notifications)
+      .where(and(isNotNull(notifications.deliveredAt), gte(notifications.deliveredAt, since)))
+      .groupBy(notifications.triageClass);
+    return rows.map((r) => ({
+      triageClass: r.triageClass,
+      delivered: Number(r.delivered),
+      dismissed: Number(r.dismissed),
+    }));
+  }
+
+  /**
+   * Tally of delivered-in-window notifications by `feedback_outcome` rating
+   * (§13.2, #298): the engaged/glad/not-useful split, so delivered surfaces are
+   * attributable by outcome type and not only by the swipe-dismiss signal. Rows
+   * with no rating (`feedback_outcome` NULL) fall into the null bucket and are
+   * simply not folded into a named tally by the caller. Admin-plane aggregate.
+   */
+  async notificationOutcomeTally(
+    since: Date,
+  ): Promise<Array<{ outcome: string | null; count: number }>> {
+    const rows = await db
+      .select({
+        outcome: notifications.feedbackOutcome,
+        c: count(),
+      })
+      .from(notifications)
+      .where(and(isNotNull(notifications.deliveredAt), gte(notifications.deliveredAt, since)))
+      .groupBy(notifications.feedbackOutcome);
+    return rows.map((r) => ({ outcome: r.outcome, count: Number(r.c) }));
+  }
+
+  /**
    * Count of delivered `trigger='insight'` notifications (the J6 proactive-recall
    * output) delivered on/after `since` — the denominator for §13.2's "≥1 useful
    * surfacing/week". Admin-plane aggregate over all users.

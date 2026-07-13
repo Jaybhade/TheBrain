@@ -4,6 +4,7 @@ import {
   buildExitGateStats,
   consecutiveNightStreak,
   dismissalRate,
+  dismissalRateByClass,
   EXIT_GATE_TARGETS,
   pctWarmOrCooler,
 } from './exit-gate.js';
@@ -137,22 +138,72 @@ describe('exit-gate: consecutiveNightStreak (14-night target)', () => {
   });
 });
 
+describe('exit-gate: dismissalRateByClass (#298)', () => {
+  it('splits the dismissed/delivered rate per triage class', () => {
+    const byClass = dismissalRateByClass([
+      { triageClass: 'INTERRUPT', delivered: 10, dismissed: 1 }, // 10%
+      { triageClass: 'TIMELY', delivered: 20, dismissed: 9 }, // 45%
+      { triageClass: 'DIGEST', delivered: 4, dismissed: 0 }, // 0%
+    ]);
+    expect(byClass.INTERRUPT).toBe(10);
+    expect(byClass.TIMELY).toBe(45);
+    expect(byClass.DIGEST).toBe(0);
+  });
+
+  it('always includes the three deliverable classes; a class with no deliveries is null', () => {
+    const byClass = dismissalRateByClass([{ triageClass: 'TIMELY', delivered: 5, dismissed: 1 }]);
+    expect(Object.keys(byClass).sort()).toEqual(['DIGEST', 'INTERRUPT', 'TIMELY']);
+    expect(byClass.TIMELY).toBe(20);
+    expect(byClass.INTERRUPT).toBeNull();
+    expect(byClass.DIGEST).toBeNull();
+  });
+
+  it('surfaces pre-#297 unclassified rows under UNCLASSIFIED rather than dropping them', () => {
+    const byClass = dismissalRateByClass([{ triageClass: null, delivered: 8, dismissed: 2 }]);
+    expect(byClass.UNCLASSIFIED).toBe(25);
+  });
+});
+
 describe('exit-gate: buildExitGateStats', () => {
   it('assembles all derivable metrics, targets, and caveats from seeded aggregates', () => {
     const stats = buildExitGateStats({
       memoriesByTier: { hot: 1, warm: 3, cool: 6 },
       notificationsDelivered30d: 50,
       notificationsDismissed30d: 5,
+      notificationOutcomesByClass: [
+        { triageClass: 'INTERRUPT', delivered: 20, dismissed: 1 }, // 5%
+        { triageClass: 'TIMELY', delivered: 30, dismissed: 4 }, // 13.3%
+      ],
+      notificationOutcomeTally: [
+        { outcome: 'engaged', count: 7 },
+        { outcome: 'glad', count: 3 },
+        { outcome: 'not-useful', count: 2 },
+        { outcome: null, count: 38 },
+      ],
       insightsSurfacedLast7d: 2,
       completedConsolidationNights: ['2026-07-04', '2026-07-05', '2026-07-06'],
     });
     expect(stats.pctWarmOrCooler).toBe(90);
+    // Overall rate unchanged (byte-for-byte, AC2 regression): 5/50 → 10%.
     expect(stats.dismissalRate30d).toBe(10);
+    // Per-class split (AC1).
+    expect(stats.dismissalByClass.INTERRUPT).toBe(5);
+    expect(stats.dismissalByClass.TIMELY).toBeCloseTo(13.3, 5);
+    expect(stats.dismissalByClass.DIGEST).toBeNull();
+    // Outcome breakdown (AC3): a snoozed bucket at 0, distinct from dismissed.
+    expect(stats.outcomeBreakdown.delivered).toBe(50);
+    expect(stats.outcomeBreakdown.dismissed).toBe(5);
+    expect(stats.outcomeBreakdown.engaged).toBe(7);
+    expect(stats.outcomeBreakdown.glad).toBe(3);
+    expect(stats.outcomeBreakdown.notUseful).toBe(2);
+    expect(stats.outcomeBreakdown.snoozed).toBe(0);
     expect(stats.consolidationStreakNights).toBe(3);
     expect(stats.insightsSurfacedLast7d).toBe(2);
     expect(stats.targets).toEqual(EXIT_GATE_TARGETS);
     // Honest labelling of the non-derivable criteria, never a fabricated number.
     expect(stats.caveats.length).toBeGreaterThan(0);
+    // AC4: the "per-class breakdown is not recorded" caveat is gone — it is now recorded.
+    expect(stats.caveats.some((c) => /per-class|breakdown are not recorded/i.test(c))).toBe(false);
   });
 
   it('reports dismissalRate30d as null when no notifications were delivered', () => {
@@ -160,10 +211,15 @@ describe('exit-gate: buildExitGateStats', () => {
       memoriesByTier: { hot: 1 },
       notificationsDelivered30d: 0,
       notificationsDismissed30d: 0,
+      notificationOutcomesByClass: [],
+      notificationOutcomeTally: [],
       insightsSurfacedLast7d: 0,
       completedConsolidationNights: [],
     });
     expect(stats.dismissalRate30d).toBeNull();
+    // Every deliverable class is present but null when nothing was delivered.
+    expect(stats.dismissalByClass).toEqual({ INTERRUPT: null, TIMELY: null, DIGEST: null });
+    expect(stats.outcomeBreakdown.snoozed).toBe(0);
     expect(stats.consolidationStreakNights).toBe(0);
   });
 });
