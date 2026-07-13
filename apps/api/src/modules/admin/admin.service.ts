@@ -108,15 +108,20 @@ export const adminService = {
     // the repository, then derive the metrics with pure, unit-tested math.
     const dismissalSince = new Date(now.getTime() - DISMISSAL_WINDOW_DAYS * DAY_MS);
     const insightSince = new Date(now.getTime() - INSIGHT_WINDOW_DAYS * DAY_MS);
-    const [outcomes, insightsSurfacedLast7d, completedConsolidationNights] = await Promise.all([
-      adminRepository.notificationOutcomeCounts(dismissalSince),
-      adminRepository.insightsSurfacedSince(insightSince),
-      adminRepository.completedConsolidationNights(NIGHT_COMPLETE),
-    ]);
+    const [outcomes, outcomesByClass, outcomeTally, insightsSurfacedLast7d, completedConsolidationNights] =
+      await Promise.all([
+        adminRepository.notificationOutcomeCounts(dismissalSince),
+        adminRepository.notificationOutcomesByClass(dismissalSince),
+        adminRepository.notificationOutcomeTally(dismissalSince),
+        adminRepository.insightsSurfacedSince(insightSince),
+        adminRepository.completedConsolidationNights(NIGHT_COMPLETE),
+      ]);
     const exitGate = buildExitGateStats({
       memoriesByTier,
       notificationsDelivered30d: outcomes.delivered,
       notificationsDismissed30d: outcomes.dismissed,
+      notificationOutcomesByClass: outcomesByClass,
+      notificationOutcomeTally: outcomeTally,
       insightsSurfacedLast7d,
       completedConsolidationNights,
     });
