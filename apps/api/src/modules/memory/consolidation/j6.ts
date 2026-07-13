@@ -184,7 +184,10 @@ export const productionJ6Deps: J6Deps = {
     const phrased = await getLlmProvider().summarize(seed);
     return phrased.trim() || seed;
   },
-  claimInsight: (input) => notificationsRepository.claim({ ...input, trigger: 'insight' }),
+  // A proactive insight is digest-only, never a cold interrupt (§08.8) — so it
+  // persists as DIGEST class (#297).
+  claimInsight: (input) =>
+    notificationsRepository.claim({ ...input, trigger: 'insight', triageClass: 'DIGEST' }),
   routeToDigest: (notification) =>
     enqueueDigest({
       userId: notification.userId,

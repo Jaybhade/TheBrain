@@ -243,6 +243,9 @@ export async function deliverNotification(
         body: input.body,
         memoryId: input.memoryId,
         deliverAt: input.deliverAt,
+        // Persist the class even on the divert path (#297) so a diverted-to-digest
+        // row is attributable per class, not NULL.
+        triageClass: input.notificationClass,
       });
       if (!claimed) {
         logger.info(
@@ -297,6 +300,8 @@ export async function deliverNotification(
     body: input.body,
     memoryId: input.memoryId,
     deliverAt: input.deliverAt,
+    // Persist the class the delivery gate acted on (#297).
+    triageClass: input.notificationClass,
   });
 
   if (!notification) {

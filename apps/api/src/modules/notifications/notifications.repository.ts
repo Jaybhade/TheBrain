@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type {
   Notification,
+  NotificationClass,
   NotificationFeedbackOutcome,
   NotificationTrigger,
 } from '@thebrain/types';
@@ -34,6 +35,7 @@ function toNotification(row: NotificationRow): Notification {
     dismissedAt: row.dismissedAt ? row.dismissedAt.toISOString() : null,
     feedbackOutcome: (row.feedbackOutcome as NotificationFeedbackOutcome | null) ?? null,
     feedbackAt: row.feedbackAt ? row.feedbackAt.toISOString() : null,
+    triageClass: (row.triageClass as NotificationClass | null) ?? null,
   };
 }
 
@@ -46,6 +48,8 @@ class NotificationsRepository {
     body: string;
     memoryId: string | null;
     deliverAt: Date;
+    /** The triage class the scorer assigned (#297); null when unclassified. */
+    triageClass: NotificationClass | null;
   }): Promise<Notification> {
     const [row] = await db
       .insert(notifications)
@@ -56,6 +60,7 @@ class NotificationsRepository {
         body: input.body,
         memoryId: input.memoryId,
         deliverAt: input.deliverAt,
+        triageClass: input.triageClass,
       })
       .returning();
     return toNotification(row!);
@@ -77,6 +82,8 @@ class NotificationsRepository {
     body: string;
     memoryId: string | null;
     deliverAt: Date;
+    /** The triage class the scorer assigned (#297); null when unclassified. */
+    triageClass: NotificationClass | null;
   }): Promise<Notification | null> {
     const [row] = await db
       .insert(notifications)
@@ -88,6 +95,7 @@ class NotificationsRepository {
         body: input.body,
         memoryId: input.memoryId,
         deliverAt: input.deliverAt,
+        triageClass: input.triageClass,
       })
       .onConflictDoNothing({ target: notifications.deliveryKey })
       .returning();
