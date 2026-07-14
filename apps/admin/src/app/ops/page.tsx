@@ -15,11 +15,23 @@ type HealthData = {
   services: Record<string, { status: string }>;
 };
 
+type OutcomeBreakdown = {
+  delivered: number;
+  dismissed: number;
+  engaged: number;
+  glad: number;
+  notUseful: number;
+  snoozed: number;
+};
+
 type ExitGateData = {
   pctWarmOrCooler: number;
   dismissalRate30d: number | null;
+  dismissalByClass: Record<string, number | null>;
+  outcomeBreakdown: OutcomeBreakdown;
   consolidationStreakNights: number;
   insightsSurfacedLast7d: number;
+  gladRatedLast7d: number;
   targets: {
     pctWarmOrCooler: number;
     dismissalRate30d: number;
@@ -28,6 +40,9 @@ type ExitGateData = {
   };
   caveats: string[];
 };
+
+/** Triage classes that can be delivered (SILENT is dropped), in display order. */
+const DELIVERABLE_CLASSES = ['INTERRUPT', 'TIMELY', 'DIGEST'] as const;
 
 type StatsData = {
   userCount: number;
@@ -364,11 +379,47 @@ export default function OpsPage() {
                 pass={stats.exitGate.consolidationStreakNights >= stats.exitGate.targets.consolidationStreakNights}
               />
               <GateRow
-                label="Proactive surfacings (7d)"
+                label="Proactive surfacings fired (7d)"
                 value={String(stats.exitGate.insightsSurfacedLast7d)}
                 target={`≥ ${stats.exitGate.targets.insightsSurfacedLast7d}`}
                 pass={stats.exitGate.insightsSurfacedLast7d >= stats.exitGate.targets.insightsSurfacedLast7d}
               />
+              {/* The DIRECT §13.2 "≥1 useful surfacing/week" signal (#299): rated
+                  "glad it told me", not just fired. */}
+              <GateRow
+                label={'Rated “glad it told me” (7d)'}
+                value={String(stats.exitGate.gladRatedLast7d)}
+                target={`≥ ${stats.exitGate.targets.insightsSurfacedLast7d}`}
+                pass={stats.exitGate.gladRatedLast7d >= stats.exitGate.targets.insightsSurfacedLast7d}
+              />
+
+              {/* Per-class dismissal breakdown (#298): find a single noisy class
+                  before it drags the whole proactive layer past the <20% gate. */}
+              <BreakdownBlock title="Dismissal rate by class (30d)">
+                {DELIVERABLE_CLASSES.map((cls) => {
+                  const rate = stats.exitGate.dismissalByClass[cls] ?? null;
+                  return (
+                    <BreakdownStat
+                      key={cls}
+                      label={cls}
+                      value={rate === null ? 'n/a' : `${rate}%`}
+                      warn={rate !== null && rate >= stats.exitGate.targets.dismissalRate30d}
+                    />
+                  );
+                })}
+              </BreakdownBlock>
+
+              {/* Delivered-outcome split (#298/#300): snoozed is a "remind me
+                  later" re-defer, shown DISTINCT from dismissed. */}
+              <BreakdownBlock title="Delivered outcomes (30d)">
+                <BreakdownStat label="delivered" value={String(stats.exitGate.outcomeBreakdown.delivered)} />
+                <BreakdownStat label="dismissed" value={String(stats.exitGate.outcomeBreakdown.dismissed)} />
+                <BreakdownStat label="snoozed" value={String(stats.exitGate.outcomeBreakdown.snoozed)} />
+                <BreakdownStat label="engaged" value={String(stats.exitGate.outcomeBreakdown.engaged)} />
+                <BreakdownStat label="glad" value={String(stats.exitGate.outcomeBreakdown.glad)} />
+                <BreakdownStat label="not useful" value={String(stats.exitGate.outcomeBreakdown.notUseful)} />
+              </BreakdownBlock>
+
               {stats.exitGate.caveats.length > 0 && (
                 <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: 'var(--muted)', fontSize: 11, lineHeight: 1.5 }}>
                   {stats.exitGate.caveats.map((c, i) => (
@@ -434,6 +485,34 @@ function GateRow({
           {chip.text}
         </span>
       </div>
+    </div>
+  );
+}
+
+/**
+ * A labelled group of small stats under the gate rows — the per-class dismissal
+ * split (#298) and the delivered-outcome breakdown (#298/#300). Diagnostic
+ * context, not pass/fail criteria, so it renders values without a chip.
+ */
+function BreakdownBlock({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+      <span style={{ fontSize: 11, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.1em' }}>
+        {title}
+      </span>
+      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>{children}</div>
+    </div>
+  );
+}
+
+/** One value in a {@link BreakdownBlock}. `warn` tints it when it's over target. */
+function BreakdownStat({ label, value, warn = false }: { label: string; value: string; warn?: boolean }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <span style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.08em' }}>
+        {label}
+      </span>
+      <span style={{ fontSize: 18, fontWeight: 700, color: warn ? 'var(--accent)' : 'var(--ink)' }}>{value}</span>
     </div>
   );
 }
