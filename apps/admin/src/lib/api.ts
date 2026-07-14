@@ -130,8 +130,24 @@ export const api = {
       exitGate: {
         pctWarmOrCooler: number;
         dismissalRate30d: number | null;
+        // Per-triage-class dismissal rate (#298): class → % (null when that class
+        // had no deliveries in the window).
+        dismissalByClass: Record<string, number | null>;
+        // Delivered-notification outcome split (#298/#300): `snoozed` is a §07.7
+        // re-defer, distinct from `dismissed`.
+        outcomeBreakdown: {
+          delivered: number;
+          dismissed: number;
+          engaged: number;
+          glad: number;
+          notUseful: number;
+          snoozed: number;
+        };
         consolidationStreakNights: number;
         insightsSurfacedLast7d: number;
+        // Surfacings rated "glad it told me" in the trailing 7 days (#299): the
+        // direct ≥1/week signal vs. the fired-count denominator above.
+        gladRatedLast7d: number;
         targets: {
           pctWarmOrCooler: number;
           dismissalRate30d: number;
