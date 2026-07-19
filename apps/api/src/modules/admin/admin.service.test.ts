@@ -211,6 +211,10 @@ describe('exit-gate: buildExitGateStats', () => {
     expect(stats.caveats.some((c) => /per-class|breakdown are not recorded/i.test(c))).toBe(false);
     // AC3 (#299): the "glad rating not captured" caveat is gone — it is now recorded.
     expect(stats.caveats.some((c) => /glad it told me|not captured/i.test(c))).toBe(false);
+    // #308: the "HOT sub-200ms latency" caveat is gone — it is now measured via
+    // `recallLatency`; only the graph-walk eval criterion remains a caveat.
+    expect(stats.caveats.some((c) => /sub-200ms|HOT recall/i.test(c))).toBe(false);
+    expect(stats.targets.hotRecallLatencyMs).toBe(200);
   });
 
   it('reports dismissalRate30d as null when no notifications were delivered', () => {

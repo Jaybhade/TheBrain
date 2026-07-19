@@ -34,6 +34,7 @@ import { bandFor, computeConfidence } from './recall/confidence.js';
 import { parseDateRange } from './recall/date-range.js';
 import { type RecallRewriteDeps, applyRecallRewrite } from './recall/recall-rewrite.js';
 import { type RetrievalDeps, retrieveCandidates } from './recall/retrieve.js';
+import { recordRecallLatency } from './recall-latency.js';
 import { WorkingSetCache } from './recall/working-set-cache.js';
 import { getRerankProvider } from './rerank/index.js';
 
@@ -683,6 +684,13 @@ export const memoryService = {
    * close enough, we return low confidence with empty citations — never invent.
    */
   async ask(userId: string, input: AskRequest): Promise<AskResponse> {
+    // §13.2 crit 2 (#308): time the SYNCHRONOUS recall retrieval — embed →
+    // doorway fan-out → RRF fusion → rerank — for the HOT sub-200ms exit gate.
+    // A perf measurement (like `capture` at memory.controller.ts:19), NOT domain
+    // time logic, so `performance.now()` is correct and no `now` is threaded
+    // (invariant §2.6/M10 is about injected DOMAIN time). The strong-model
+    // grounded reconstruction and the async recall-rewrite are excluded.
+    const retrievalStartedAt = performance.now();
     const embedder = getEmbeddingProvider();
     const [queryVec] = await embedder.embed([input.query]);
     // The request instant — threaded into the temporal doorway's date-range parser
@@ -707,6 +715,11 @@ export const memoryService = {
       cached,
       now,
     });
+
+    // Record the synchronous recall latency (#308) BEFORE the confidence bands /
+    // strong-model reconstruction — this captures embed+fan-out+RRF+rerank for
+    // ALL confidence bands, including the honest-miss early return below.
+    recordRecallLatency(performance.now() - retrievalStartedAt);
 
     // Refresh the session's working set for the next follow-up.
     if (input.sessionId) workingSetCache.set(input.sessionId, userId, workingSet, Date.now());

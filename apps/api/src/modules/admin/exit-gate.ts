@@ -38,6 +38,8 @@ export const EXIT_GATE_TARGETS = {
   consolidationStreakNights: 14,
   /** At least one useful proactive surfacing per week. */
   insightsSurfacedLast7d: 1,
+  /** §13.2: HOT recall sub-200ms. */
+  hotRecallLatencyMs: 200,
 } as const;
 
 /**
@@ -208,7 +210,9 @@ export interface ExitGateInputs {
 
 /** §13.2 criteria that current instrumentation cannot measure — surfaced, not faked. */
 const EXIT_GATE_CAVEATS: readonly string[] = [
-  'Graph-walk-vs-vector recall quality and HOT sub-200ms latency are eval/perf criteria, measured outside /admin/stats.',
+  // HOT sub-200ms latency is now MEASURED (`recallLatency`, #308); only graph-walk
+  // recall quality remains an eval criterion measured outside /admin/stats.
+  'Graph-walk-vs-vector recall quality is an eval criterion, measured outside /admin/stats (the #257 CI regression gate).',
 ];
 
 /** Assemble the exit-gate block from raw aggregates. Pure; no DB, no clock. */

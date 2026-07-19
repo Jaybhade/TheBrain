@@ -19,6 +19,7 @@ import { logger } from '../../shared/logger.js';
 import { authRepository } from '../auth/auth.repository.js';
 import { refreshTokenRepository } from '../auth/refresh-token.repository.js';
 import { getAckLatencyStats } from '../memory/ack-latency.js';
+import { getRecallLatencyStats } from '../memory/recall-latency.js';
 import { ENCODE_QUEUE, getBoss } from '../memory/encode-queue.js';
 import { getModelCostStats } from '../../platform/model-router/cost.js';
 import { NIGHT_COMPLETE } from '../memory/consolidation-queue.js';
@@ -100,6 +101,10 @@ export const adminService = {
     // Capture ACK latency (#73) — the Phase 0 exit gate requires p95 < 400ms to
     // be measured, not asserted. Process-local recent-sample summary.
     const captureAckLatency = getAckLatencyStats();
+    // Synchronous recall latency (#308) — §13.2 exit criterion 2 requires HOT
+    // recall p95 < 200ms to be measured, not asserted. Same process-local
+    // reservoir shape as capture ACK latency above.
+    const recallLatency = getRecallLatencyStats();
     // Per-call model cost (#107, ADR-0002 OQ3) — a rolling aggregate over the
     // process-local cost reservoir the router records each routed call into.
     const modelCost = getModelCostStats();
@@ -142,7 +147,7 @@ export const adminService = {
       flags.map((f) => flagsService.exposureStats(f.key)),
     );
 
-    return { userCount, memoryCount, memoriesByTier, captureAckLatency, modelCost, exitGate, flagExposures };
+    return { userCount, memoryCount, memoriesByTier, captureAckLatency, recallLatency, modelCost, exitGate, flagExposures };
   },
 
   /**
