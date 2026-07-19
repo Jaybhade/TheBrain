@@ -1,7 +1,14 @@
 import { and, count, desc, eq, gte, inArray, isNotNull, isNull } from 'drizzle-orm';
 import type { AdminUserSummary, UserRole, UserStatus } from '@thebrain/types';
 import { db } from '../../db/client.js';
-import { consolidationProgress, memories, notifications, refreshTokens, users } from '../../db/schema.js';
+import {
+  consolidationProgress,
+  consolidationRun,
+  memories,
+  notifications,
+  refreshTokens,
+  users,
+} from '../../db/schema.js';
 
 /**
  * Operator user-management store (#62). All admin-surface reads/writes over the
@@ -183,6 +190,25 @@ class AdminRepository {
       .where(eq(consolidationProgress.lastCompletedJob, completeSentinel))
       .orderBy(desc(consolidationProgress.night));
     return rows.map((r) => r.night);
+  }
+
+  /**
+   * Count of consolidation-run AUDIT incidents (§13.2 crit 3, #309) on nights
+   * `>= sinceNight` — the "zero data-loss over 14 nights" half of the criterion,
+   * measured rather than assumed. `incident` is the sticky per-night flag (a caught
+   * job error today); the service passes the trailing-14-night cutoff derived from
+   * the injected `now` (§2.6), so an incident 15 nights ago is excluded. `night` is
+   * a zero-padded `YYYY-MM-DD`, so the lexical `>=` is a correct date comparison.
+   * Admin-plane aggregate over ALL users by design (gated at the route, like
+   * {@link completedConsolidationNights} and the other exit-gate aggregates), so no
+   * per-row userId predicate.
+   */
+  async consolidationIncidents14d(sinceNight: string): Promise<number> {
+    const [row] = await db
+      .select({ c: count() })
+      .from(consolidationRun)
+      .where(and(eq(consolidationRun.incident, true), gte(consolidationRun.night, sinceNight)));
+    return Number(row?.c ?? 0);
   }
 
   /** Change a user's role. Returns the new role, or null if no such user. */

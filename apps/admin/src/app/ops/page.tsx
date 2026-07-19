@@ -30,6 +30,7 @@ type ExitGateData = {
   dismissalByClass: Record<string, number | null>;
   outcomeBreakdown: OutcomeBreakdown;
   consolidationStreakNights: number;
+  consolidationIncidents14d: number;
   insightsSurfacedLast7d: number;
   gladRatedLast7d: number;
   targets: {
@@ -374,11 +375,24 @@ export default function OpsPage() {
                     : stats.exitGate.dismissalRate30d < stats.exitGate.targets.dismissalRate30d
                 }
               />
+              {/* §13.2 crit 3 has TWO clauses: "ran 14 nights" (the streak) AND
+                  "zero data-loss incidents" (#309). Surface the incident count beside
+                  the streak and fold "zero incidents" into the pass. The rich
+                  per-night audit panel is #310. */}
               <GateRow
                 label="Consolidation nights (consecutive)"
-                value={String(stats.exitGate.consolidationStreakNights)}
-                target={`≥ ${stats.exitGate.targets.consolidationStreakNights}`}
-                pass={stats.exitGate.consolidationStreakNights >= stats.exitGate.targets.consolidationStreakNights}
+                value={
+                  stats.exitGate.consolidationIncidents14d > 0
+                    ? `${stats.exitGate.consolidationStreakNights} (${stats.exitGate.consolidationIncidents14d} incident${
+                        stats.exitGate.consolidationIncidents14d === 1 ? '' : 's'
+                      }, 14d)`
+                    : String(stats.exitGate.consolidationStreakNights)
+                }
+                target={`≥ ${stats.exitGate.targets.consolidationStreakNights}, 0 incidents`}
+                pass={
+                  stats.exitGate.consolidationStreakNights >= stats.exitGate.targets.consolidationStreakNights &&
+                  stats.exitGate.consolidationIncidents14d === 0
+                }
               />
               <GateRow
                 label="Proactive surfacings fired (7d)"

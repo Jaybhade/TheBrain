@@ -443,6 +443,50 @@ export const consolidationProgress = pgTable(
 );
 
 /**
+ * Nightly-consolidation run AUDIT (#309, §13.2 exit criterion 3). Separate from
+ * the {@link consolidationProgress} resume cursor ON PURPOSE — that row is the
+ * single-purpose idempotency/resume key; THIS row is the durable per-night outcome
+ * ledger that makes "zero data-loss over 14 nights" a checked number instead of a
+ * faith-based tick. One row per `(user_id, night)`, UPSERTED each invocation:
+ *   - `outcome`: `complete` | `partial` | `quiet` | `error` (the orchestrator emits
+ *     complete/quiet/error; `partial` is reserved for a future non-throwing partial),
+ *   - `counts`: per-job mutation tallies keyed by job (`{ J3: { recomputed, reTiered
+ *     }, J4: { edgesStrengthened, edgesPruned }, … }`), aggregated from each J*Result,
+ *   - `attempts`: 1 on first insert, +1 on every retry/resume that records again,
+ *   - `incident`: STICKY — once true (a caught job error, or a future integrity
+ *     assertion), it stays true across a clean resume, so a night that errored once
+ *     then resumed-clean is NEVER indistinguishable from a night that ran clean,
+ *   - `error`: the caught message on an errored invocation (null otherwise),
+ *   - `resumed_from`: the `last_completed_job` this invocation resumed from (null on
+ *     a fresh night) — the resume evidence §13.2 criterion 3 wants recorded.
+ * Additive audit only: the reversibility invariant (§2.3) and the resume cursor are
+ * untouched. `created_at` is set once; `updated_at` moves on every UPSERT.
+ */
+export const consolidationRun = pgTable(
+  'consolidation_run',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    night: text('night').notNull(),
+    outcome: text('outcome').notNull(),
+    // Per-job numeric mutation tallies, keyed by job (`{ J3: { recomputed: 3 }, … }`).
+    counts: jsonb('counts').$type<Record<string, Record<string, number>>>().notNull().default({}),
+    attempts: integer('attempts').notNull().default(1),
+    incident: boolean('incident').notNull().default(false),
+    error: text('error'),
+    resumedFrom: text('resumed_from'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Exactly one audit row per user per night (upserted); mirrors the progress PK.
+    primaryKey({ columns: [table.userId, table.night] }),
+    index('consolidation_run_user_idx').on(table.userId),
+  ],
+);
+
+/**
  * Notifications (#9, INFORM verb). One row per proactive surface. Phase 0 is the
  * "one dumb rule": a time-triggered reminder parsed from a prospective memory.
  * Modeled on the `@thebrain/types` `Notification` contract.

@@ -184,6 +184,7 @@ describe('exit-gate: buildExitGateStats', () => {
       insightsSurfacedLast7d: 2,
       gladRatedLast7d: 4,
       completedConsolidationNights: ['2026-07-04', '2026-07-05', '2026-07-06'],
+      consolidationIncidents14d: 0,
     });
     expect(stats.pctWarmOrCooler).toBe(90);
     // Overall rate unchanged (byte-for-byte, AC2 regression): 5/50 → 10%.
@@ -201,6 +202,8 @@ describe('exit-gate: buildExitGateStats', () => {
     // #300: snoozed re-defers are counted (from the tally), not hardcoded 0.
     expect(stats.outcomeBreakdown.snoozed).toBe(5);
     expect(stats.consolidationStreakNights).toBe(3);
+    // #309: the "zero data-loss incidents" half of §13.2 crit 3, passed through.
+    expect(stats.consolidationIncidents14d).toBe(0);
     expect(stats.insightsSurfacedLast7d).toBe(2);
     // #299: the direct "glad it told me" weekly count, passed through.
     expect(stats.gladRatedLast7d).toBe(4);
@@ -227,6 +230,7 @@ describe('exit-gate: buildExitGateStats', () => {
       insightsSurfacedLast7d: 0,
       gladRatedLast7d: 0,
       completedConsolidationNights: [],
+      consolidationIncidents14d: 0,
     });
     expect(stats.dismissalRate30d).toBeNull();
     // Every deliverable class is present but null when nothing was delivered.

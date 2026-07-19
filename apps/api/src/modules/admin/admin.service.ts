@@ -75,7 +75,20 @@ export async function withTimeout<T>(
 /** Trailing windows for the §13.2 exit-gate metrics, in days. */
 const DISMISSAL_WINDOW_DAYS = 30;
 const INSIGHT_WINDOW_DAYS = 7;
+/** The §13.2 crit-3 incident window, in nights (matches the 14-night streak target). */
+const CONSOLIDATION_WINDOW_NIGHTS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The user-LOCAL-agnostic `YYYY-MM-DD` night key `nights` before `now` (UTC), the
+ * cutoff for the trailing-night incident window (#309). Derived purely from the
+ * injected `now` (§2.6) so the boundary is deterministic — an incident 15 nights
+ * ago is excluded with no wall-clock flake. `consolidation_run.night` is itself a
+ * zero-padded `YYYY-MM-DD`, so a lexical `>=` against this cutoff is a date compare.
+ */
+function nightCutoff(now: Date, nights: number): string {
+  return new Date(now.getTime() - nights * DAY_MS).toISOString().slice(0, 10);
+}
 
 export const adminService = {
   /**
@@ -113,6 +126,9 @@ export const adminService = {
     // the repository, then derive the metrics with pure, unit-tested math.
     const dismissalSince = new Date(now.getTime() - DISMISSAL_WINDOW_DAYS * DAY_MS);
     const insightSince = new Date(now.getTime() - INSIGHT_WINDOW_DAYS * DAY_MS);
+    // The §13.2 crit-3 incident window is a NIGHT cutoff (a `YYYY-MM-DD`), not a
+    // timestamp — `consolidation_run.night` is a local calendar date (#309).
+    const incidentSinceNight = nightCutoff(now, CONSOLIDATION_WINDOW_NIGHTS);
     const [
       outcomes,
       outcomesByClass,
@@ -120,6 +136,7 @@ export const adminService = {
       insightsSurfacedLast7d,
       gladRatedLast7d,
       completedConsolidationNights,
+      consolidationIncidents14d,
     ] = await Promise.all([
       adminRepository.notificationOutcomeCounts(dismissalSince),
       adminRepository.notificationOutcomesByClass(dismissalSince),
@@ -127,6 +144,7 @@ export const adminService = {
       adminRepository.insightsSurfacedSince(insightSince),
       adminRepository.gladRatedSince(insightSince),
       adminRepository.completedConsolidationNights(NIGHT_COMPLETE),
+      adminRepository.consolidationIncidents14d(incidentSinceNight),
     ]);
     const exitGate = buildExitGateStats({
       memoriesByTier,
@@ -137,6 +155,7 @@ export const adminService = {
       insightsSurfacedLast7d,
       gladRatedLast7d,
       completedConsolidationNights,
+      consolidationIncidents14d,
     });
 
     // Feature-flag A/B readout (#264, issue step 6): per-variant DISTINCT-user

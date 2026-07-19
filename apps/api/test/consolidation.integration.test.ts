@@ -106,6 +106,7 @@ describe.skipIf(!dbReachable)('nightly consolidation harness (#197)', () => {
       ...mod.productionConsolidationDeps,
       runJob: async (job: (typeof mod.CONSOLIDATION_JOBS)[number]) => {
         ran.push(job);
+        return {};
       },
     };
     const res = await mod.runConsolidationForUserNight(recordingDeps, { userId: owner, night: NIGHT, now: NOW });
@@ -121,6 +122,7 @@ describe.skipIf(!dbReachable)('nightly consolidation harness (#197)', () => {
       ...mod.productionConsolidationDeps,
       runJob: async (job: (typeof mod.CONSOLIDATION_JOBS)[number]) => {
         ran.push(job);
+        return {};
       },
     };
     const res = await mod.runConsolidationForUserNight(recordingDeps, { userId: owner, night: NIGHT, now: NOW });

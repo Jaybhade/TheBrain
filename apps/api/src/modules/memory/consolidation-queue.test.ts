@@ -3,6 +3,7 @@ import {
   CONSOLIDATION_JOBS,
   type ConsolidationDeps,
   type ConsolidationJob,
+  type ConsolidationRunAudit,
   NIGHT_COMPLETE,
   isConsolidationHour,
   jobsAfter,
@@ -27,6 +28,7 @@ function harness(initialProgress: string | null = null, quiet = false) {
   let progress = initialProgress;
   const ranJobs: ConsolidationJob[] = [];
   const saves: string[] = [];
+  const audits: ConsolidationRunAudit[] = [];
   const deps: ConsolidationDeps = {
     loadProgress: async () => progress,
     saveProgress: async (_u, _n, job) => {
@@ -34,11 +36,16 @@ function harness(initialProgress: string | null = null, quiet = false) {
       saves.push(job);
     },
     isQuietDay: async () => quiet,
+    // Each job reports a deterministic per-job tally so the aggregate is assertable.
     runJob: async (job) => {
       ranJobs.push(job);
+      return { ran: 1, [`${job}count`]: 2 };
+    },
+    recordRun: async (audit) => {
+      audits.push(audit);
     },
   };
-  return { deps, ranJobs, saves, get progress() { return progress; } };
+  return { deps, ranJobs, saves, audits, get progress() { return progress; } };
 }
 
 describe('jobsAfter (resume cursor)', () => {
@@ -126,13 +133,97 @@ describe('runConsolidationForUserNight', () => {
       runJob: async (job) => {
         if (job === 'J3') throw new Error('crash during J3');
         ranJobs.push(job);
+        return {};
       },
+      recordRun: async () => {},
     };
     await expect(
       runConsolidationForUserNight(deps, { userId: 'u', night: NIGHT, now: NOW }),
     ).rejects.toThrow('crash during J3');
     expect(ranJobs).toEqual(['J1', 'J2']);
     expect(progress).toBe('J2'); // J3 never recorded → a resume re-runs J3, not J1/J2
+  });
+});
+
+/**
+ * Run-audit ledger (#309, §13.2 exit criterion 3). The orchestrator writes exactly
+ * ONE {@link ConsolidationRunAudit} per terminal path (quiet / complete / caught
+ * error), aggregating each job's counts, so "zero data-loss over 14 nights" is a
+ * checked number. Hermetic — injected deps, frozen `now`, no DB.
+ */
+describe('runConsolidationForUserNight — run audit (#309)', () => {
+  // AC4: a clean set produces a `complete` audit with aggregated counts, no incident.
+  it('records a single complete run with aggregated per-job counts and no incident', async () => {
+    const h = harness(null);
+    await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
+    expect(h.audits).toHaveLength(1);
+    const audit = h.audits[0]!;
+    expect(audit.outcome).toBe('complete');
+    expect(audit.incident).toBe(false);
+    expect(audit.error).toBeNull();
+    expect(audit.resumedFrom).toBeNull(); // fresh night
+    expect(audit.now).toBe(NOW); // injected clock, never wall-clock (M10)
+    // Every job that ran contributed its tally, keyed by job.
+    expect(Object.keys(audit.counts)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6']);
+    expect(audit.counts.J3).toEqual({ ran: 1, J3count: 2 });
+  });
+
+  // AC2 / AC4: a thrown job produces an incident-flagged `error` audit AND re-throws.
+  it('records an incident-flagged error run and re-throws when a job throws', async () => {
+    const audits: ConsolidationRunAudit[] = [];
+    let progress: string | null = null;
+    const deps: ConsolidationDeps = {
+      loadProgress: async () => progress,
+      saveProgress: async (_u, _n, job) => {
+        progress = job;
+      },
+      isQuietDay: async () => false,
+      runJob: async (job) => {
+        if (job === 'J4') throw new Error('boom in J4');
+        return { ran: 1 };
+      },
+      recordRun: async (audit) => {
+        audits.push(audit);
+      },
+    };
+    await expect(
+      runConsolidationForUserNight(deps, { userId: 'u', night: NIGHT, now: NOW }),
+    ).rejects.toThrow('boom in J4'); // re-thrown → pg-boss retry semantics preserved
+    expect(audits).toHaveLength(1);
+    const audit = audits[0]!;
+    expect(audit.outcome).toBe('error');
+    expect(audit.incident).toBe(true);
+    expect(audit.error).toBe('boom in J4');
+    // Counts captured up to the failure (J1–J3), not the failed job.
+    expect(Object.keys(audit.counts)).toEqual(['J1', 'J2', 'J3']);
+  });
+
+  // AC2: a quiet day records a DISTINCT `quiet` outcome (not a silent gap), no incident.
+  it('records a quiet outcome on a quiet-day short-circuit', async () => {
+    const h = harness(null, /* quiet */ true);
+    await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
+    expect(h.audits).toHaveLength(1);
+    const audit = h.audits[0]!;
+    expect(audit.outcome).toBe('quiet');
+    expect(audit.incident).toBe(false);
+    expect(audit.counts).toEqual({});
+  });
+
+  // A resume records the job it resumed FROM (the audit's resume evidence).
+  it('records resumedFrom = the last completed job when resuming', async () => {
+    const h = harness('J2'); // crashed after J2
+    await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
+    const audit = h.audits[0]!;
+    expect(audit.outcome).toBe('complete');
+    expect(audit.resumedFrom).toBe('J2');
+    expect(Object.keys(audit.counts)).toEqual(['J3', 'J4', 'J5', 'J6']); // only jobs this run did
+  });
+
+  // An already-complete night is a no-op — it writes NO new audit row.
+  it('writes no audit row for an already-complete night', async () => {
+    const h = harness(NIGHT_COMPLETE);
+    await runConsolidationForUserNight(h.deps, { userId: 'u', night: NIGHT, now: NOW });
+    expect(h.audits).toEqual([]);
   });
 });
 
