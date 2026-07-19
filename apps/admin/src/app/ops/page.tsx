@@ -37,6 +37,7 @@ type ExitGateData = {
     dismissalRate30d: number;
     consolidationStreakNights: number;
     insightsSurfacedLast7d: number;
+    hotRecallLatencyMs: number;
   };
   caveats: string[];
 };
@@ -48,6 +49,7 @@ type StatsData = {
   userCount: number;
   memoryCount: number;
   memoriesByTier: Record<string, number>;
+  recallLatency: { count: number; p50: number; p95: number; max: number };
   exitGate: ExitGateData;
 };
 
@@ -391,6 +393,14 @@ export default function OpsPage() {
                 value={String(stats.exitGate.gladRatedLast7d)}
                 target={`≥ ${stats.exitGate.targets.insightsSurfacedLast7d}`}
                 pass={stats.exitGate.gladRatedLast7d >= stats.exitGate.targets.insightsSurfacedLast7d}
+              />
+              {/* §13.2 crit 2 (#308): HOT recall p95 — the sub-200ms half, now
+                  MEASURED (was a caveat). `n/a` until at least one ask is sampled. */}
+              <GateRow
+                label="HOT recall latency (p95)"
+                value={stats.recallLatency.count === 0 ? 'n/a' : `${stats.recallLatency.p95}ms`}
+                target={`< ${stats.exitGate.targets.hotRecallLatencyMs}ms`}
+                pass={stats.recallLatency.count === 0 ? null : stats.recallLatency.p95 < stats.exitGate.targets.hotRecallLatencyMs}
               />
 
               {/* Per-class dismissal breakdown (#298): find a single noisy class

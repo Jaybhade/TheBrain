@@ -125,6 +125,9 @@ export const api = {
       userCount: number;
       memoryCount: number;
       memoriesByTier: Record<string, number>;
+      // Synchronous recall latency (#308) — §13.2 crit 2 "HOT recall sub-200ms".
+      // Process-local reservoir; `count === 0` means no recall sampled yet (n/a).
+      recallLatency: { count: number; p50: number; p95: number; max: number };
       // Phase-1 exit-gate telemetry (§13.2, #204). `dismissalRate30d` is null when
       // nothing was delivered in the window (n/a, not a misleading 0% pass).
       exitGate: {
@@ -153,6 +156,8 @@ export const api = {
           dismissalRate30d: number;
           consolidationStreakNights: number;
           insightsSurfacedLast7d: number;
+          // §13.2 HOT recall p95 ceiling in ms (#308).
+          hotRecallLatencyMs: number;
         };
         caveats: string[];
       };
