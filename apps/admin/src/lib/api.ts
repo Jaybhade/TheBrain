@@ -147,6 +147,10 @@ export const api = {
           snoozed: number;
         };
         consolidationStreakNights: number;
+        // Consolidation run-audit incidents over the trailing 14 nights (#309): the
+        // "zero data-loss" half of §13.2 crit 3 (0 is the target). The rich per-night
+        // panel is #310; this is the count beside the streak.
+        consolidationIncidents14d: number;
         insightsSurfacedLast7d: number;
         // Surfacings rated "glad it told me" in the trailing 7 days (#299): the
         // direct ≥1/week signal vs. the fired-count denominator above.

@@ -183,6 +183,8 @@ export interface ExitGateStats {
   outcomeBreakdown: OutcomeBreakdown;
   /** Consecutive completed consolidation nights up to the latest (14-night target). */
   consolidationStreakNights: number;
+  /** Consolidation run-audit incidents (a caught job error, sticky) over the trailing 14 nights (#309): the "zero data-loss" half of §13.2 crit 3, 0 is the target. */
+  consolidationIncidents14d: number;
   /** Delivered `insight`-triggered notifications in the trailing 7 days (the fired-count denominator). */
   insightsSurfacedLast7d: number;
   /** Surfacings rated "glad it told me" in the trailing 7 days (#299): the direct ≥1/week signal. */
@@ -206,6 +208,8 @@ export interface ExitGateInputs {
   /** Count of `glad`-rated surfacings in the trailing 7 days (#299). */
   gladRatedLast7d: number;
   completedConsolidationNights: readonly string[];
+  /** Count of consolidation-run incidents in the trailing 14 nights (#309), windowed by `now` in the service. */
+  consolidationIncidents14d: number;
 }
 
 /** §13.2 criteria that current instrumentation cannot measure — surfaced, not faked. */
@@ -234,6 +238,9 @@ export function buildExitGateStats(inputs: ExitGateInputs): ExitGateStats {
       snoozed: tally.snoozed,
     },
     consolidationStreakNights: consecutiveNightStreak(inputs.completedConsolidationNights),
+    // The "zero data-loss incidents" half of §13.2 crit 3 (#309): the streak proves
+    // "ran 14 nights"; THIS proves "with zero incidents". Windowed in the service.
+    consolidationIncidents14d: inputs.consolidationIncidents14d,
     insightsSurfacedLast7d: inputs.insightsSurfacedLast7d,
     gladRatedLast7d: inputs.gladRatedLast7d,
     targets: EXIT_GATE_TARGETS,

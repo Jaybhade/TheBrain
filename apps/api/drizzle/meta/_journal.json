@@ -225,6 +225,13 @@
       "when": 1783964822567,
       "tag": "0031_loose_nextwave",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1784480792063,
+      "tag": "0032_gorgeous_jimmy_woo",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,7 @@
 import { PgBoss, type Job } from 'pg-boss';
 import { and, eq, gte, sql } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { consolidationProgress, memories, users } from '../../db/schema.js';
+import { consolidationProgress, consolidationRun, memories, users } from '../../db/schema.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { selectStaleCandidates } from './heat-recompute-queue.js';
@@ -88,6 +88,32 @@ export function isConsolidationHour(now: Date, tz: string, hour: number): boolea
   return localHour(now, tz) === hour;
 }
 
+/** One job's numeric mutation tallies, e.g. `{ recomputed: 3, reTiered: 1 }` (#309). */
+export type JobCounts = Record<string, number>;
+/** A night's per-job mutation tallies, keyed by job (`{ J3: { recomputed: 3 }, … }`). */
+export type ConsolidationCounts = Record<string, JobCounts>;
+
+/** The four run outcomes persisted to `consolidation_run` (#309, §13.2 crit 3). */
+export type ConsolidationOutcome = 'complete' | 'partial' | 'quiet' | 'error';
+
+/**
+ * One night's outcome, handed to {@link ConsolidationDeps.recordRun} for the audit
+ * ledger (#309). `incident` is the DERIVED signal (a caught job error today; a
+ * future integrity assertion) — the production recorder makes it STICKY across a
+ * clean resume. `now` is injected (§2.6) so `created_at` never reads the wall clock.
+ */
+export interface ConsolidationRunAudit {
+  userId: string;
+  night: string;
+  outcome: ConsolidationOutcome;
+  counts: ConsolidationCounts;
+  incident: boolean;
+  error: string | null;
+  /** The `last_completed_job` this invocation resumed from (null on a fresh night). */
+  resumedFrom: string | null;
+  now: Date;
+}
+
 /** The per-night workflow's side-effect seams, injected so the core is unit-testable. */
 export interface ConsolidationDeps {
   /** The last completed job for `(userId, night)`, or null if none / no row yet. */
@@ -96,8 +122,10 @@ export interface ConsolidationDeps {
   saveProgress(userId: string, night: string, lastCompletedJob: string): Promise<void>;
   /** Quiet day (§08.3 ⓪): no captures that day AND no due re-tier ⇒ skip all jobs. */
   isQuietDay(userId: string, night: string, now: Date): Promise<boolean>;
-  /** Execute one job (no-op stubs in this ticket; sibling tickets fill them in). */
-  runJob(job: ConsolidationJob, ctx: { userId: string; night: string; now: Date }): Promise<void>;
+  /** Execute one job and RETURN its numeric mutation tallies (#309, aggregated per night). */
+  runJob(job: ConsolidationJob, ctx: { userId: string; night: string; now: Date }): Promise<JobCounts>;
+  /** Persist one night's run-audit row (#309) — UPSERT on `(userId, night)`, sticky incident. */
+  recordRun(audit: ConsolidationRunAudit): Promise<void>;
 }
 
 /** The outcome of one night's run, for the audit log + tests. */
@@ -118,6 +146,12 @@ export interface ConsolidationRunResult {
  *  - otherwise run the jobs AFTER the last completed one (resume point), recording
  *    progress AFTER each job so a crash resumes at the next unfinished job; then
  *    mark the night complete.
+ * Every terminal path (quiet / complete / caught error) also writes ONE run-audit
+ * row via {@link ConsolidationDeps.recordRun} (#309) — the durable outcome ledger
+ * that makes "zero data-loss over 14 nights" a checked number. A caught job error
+ * is recorded (`outcome: 'error'`, `incident: true`) and then RE-THROWN, preserving
+ * the pg-boss retry/resume semantics unchanged. The audit is additive: a failure to
+ * write it never breaks the (already-durable) consolidation.
  * The clock is injected so tests drive it deterministically.
  */
 export async function runConsolidationForUserNight(
@@ -128,24 +162,88 @@ export async function runConsolidationForUserNight(
   if (last === NIGHT_COMPLETE) {
     return { shortCircuited: false, alreadyComplete: true, jobsRun: [] };
   }
+  // The last-completed job THIS invocation resumed from (null on a fresh night) —
+  // recorded on the audit row as the resume evidence §13.2 criterion 3 wants.
+  const resumedFrom = last;
 
   // Quiet-day short-circuit only for a FRESH night: a run that already started
   // (last !== null) has committed to the night and must resume its jobs.
   if (last === null && (await deps.isQuietDay(userId, night, now))) {
     await deps.saveProgress(userId, night, NIGHT_COMPLETE);
+    await recordRunSafely(deps, {
+      userId,
+      night,
+      outcome: 'quiet',
+      counts: {},
+      incident: false,
+      error: null,
+      resumedFrom: null,
+      now,
+    });
     return { shortCircuited: true, alreadyComplete: false, jobsRun: [] };
   }
 
   const jobsRun: ConsolidationJob[] = [];
-  for (const job of jobsAfter(last)) {
-    await deps.runJob(job, { userId, night, now });
-    // Record only AFTER the job completes, so a crash mid-job leaves it un-recorded
-    // and the next run re-executes exactly that job (never the ones before it).
-    await deps.saveProgress(userId, night, job);
-    jobsRun.push(job);
+  const counts: ConsolidationCounts = {};
+  try {
+    for (const job of jobsAfter(last)) {
+      counts[job] = await deps.runJob(job, { userId, night, now });
+      // Record only AFTER the job completes, so a crash mid-job leaves it un-recorded
+      // and the next run re-executes exactly that job (never the ones before it).
+      await deps.saveProgress(userId, night, job);
+      jobsRun.push(job);
+    }
+  } catch (error) {
+    // (a) A caught job error is DEFINITELY an incident (#309 step 4). Record the
+    // partial counts + message, then RE-THROW so pg-boss fails+retries the night
+    // from its resume cursor exactly as before this audit existed.
+    const message = error instanceof Error ? error.message : String(error);
+    await recordRunSafely(deps, {
+      userId,
+      night,
+      outcome: 'error',
+      counts,
+      incident: true,
+      error: message,
+      resumedFrom,
+      now,
+    });
+    throw error;
   }
   await deps.saveProgress(userId, night, NIGHT_COMPLETE);
+  // A clean completion is NOT an incident (a resume-after-crash with zero loss is
+  // the SUCCESS path). Integrity-assertion incidents (condition (c)) are a deliberate
+  // follow-up (#310); the STICKY recorder still surfaces a night that errored on an
+  // earlier attempt, so a broken-then-resumed night never reads as clean.
+  await recordRunSafely(deps, {
+    userId,
+    night,
+    outcome: 'complete',
+    counts,
+    incident: false,
+    error: null,
+    resumedFrom,
+    now,
+  });
   return { shortCircuited: false, alreadyComplete: false, jobsRun };
+}
+
+/**
+ * Write a run-audit row without ever letting an audit failure destabilise the
+ * (already-durable) consolidation (#309). On the error path the ORIGINAL job error
+ * must still propagate to pg-boss; on the success path a flaky audit write must not
+ * un-complete a finished night. So a `recordRun` rejection is logged and swallowed
+ * here — the audit is additive, not load-bearing.
+ */
+async function recordRunSafely(deps: ConsolidationDeps, audit: ConsolidationRunAudit): Promise<void> {
+  try {
+    await deps.recordRun(audit);
+  } catch (error) {
+    logger.error(
+      { err: error, userId: audit.userId, night: audit.night, outcome: audit.outcome },
+      'failed to record consolidation run-audit (non-fatal)',
+    );
+  }
 }
 
 // ─── Production deps (DB-backed) ──────────────────────────────────────────────
@@ -191,40 +289,95 @@ async function isQuietDay(userId: string, _night: string, now: Date): Promise<bo
 }
 
 /**
- * Dispatch one consolidation job. J1 (same-moment compaction, #198), J2
- * (abstraction roll-up, #199), J3 (decay/re-tier, #200), J4 (Hebbian link
- * strengthening + edge decay/prune, #260), J5 (belief migration, #201) and J6
- * (insight mining, #202) are all implemented — the full §08 job set.
+ * Dispatch one consolidation job and RETURN its numeric mutation tallies (#309).
+ * J1 (same-moment compaction, #198), J2 (abstraction roll-up, #199), J3 (decay/
+ * re-tier, #200), J4 (Hebbian link strengthening + edge decay/prune, #260), J5
+ * (belief migration, #201) and J6 (insight mining, #202) are all implemented — the
+ * full §08 job set. Each `runJ*` returns a typed `J*Result`; we project only its
+ * NUMERIC mutation counts onto the audit (the array fields like `mergedIds` are the
+ * job's own detail, not a per-night tally), keeping the ledger a compact count map.
  */
 async function runJob(
   job: ConsolidationJob,
   ctx: { userId: string; night: string; now: Date },
-): Promise<void> {
+): Promise<JobCounts> {
   if (job === 'J1') {
-    await runJ1({ userId: ctx.userId, now: ctx.now });
-    return;
+    const r = await runJ1({ userId: ctx.userId, now: ctx.now });
+    return { clustersMerged: r.clustersMerged, fragmentsMerged: r.fragmentsMerged };
   }
   if (job === 'J2') {
-    await runJ2({ userId: ctx.userId, now: ctx.now });
-    return;
+    const r = await runJ2({ userId: ctx.userId, now: ctx.now });
+    return { themesRolledUp: r.themesRolledUp, sourcesRolledUp: r.sourcesRolledUp };
   }
   if (job === 'J3') {
-    await runJ3({ userId: ctx.userId, now: ctx.now });
-    return;
+    const r = await runJ3({ userId: ctx.userId, now: ctx.now });
+    return { recomputed: r.recomputed, reTiered: r.reTiered, reEmbedded: r.reEmbedded, skipped: r.skipped };
   }
   if (job === 'J4') {
-    await runJ4({ userId: ctx.userId, now: ctx.now });
-    return;
+    const r = await runJ4({ userId: ctx.userId, now: ctx.now });
+    return {
+      pairsExamined: r.pairsExamined,
+      edgesStrengthened: r.edgesStrengthened,
+      edgesDecayed: r.edgesDecayed,
+      edgesPruned: r.edgesPruned,
+    };
   }
   if (job === 'J5') {
-    await runJ5({ userId: ctx.userId, now: ctx.now });
-    return;
+    const r = await runJ5({ userId: ctx.userId, now: ctx.now });
+    return {
+      conflictsExamined: r.conflictsExamined,
+      reinforced: r.reinforced,
+      derived: r.derived,
+      superseded: r.superseded,
+      changedView: r.changedView,
+    };
   }
   if (job === 'J6') {
-    await runJ6({ userId: ctx.userId, night: ctx.night, now: ctx.now });
-    return;
+    const r = await runJ6({ userId: ctx.userId, night: ctx.night, now: ctx.now });
+    return { candidates: r.candidates, surfaced: r.surfaced, suppressed: r.suppressed, duplicates: r.duplicates };
   }
   logger.debug({ job, userId: ctx.userId, night: ctx.night }, 'consolidation job stub (no-op)');
+  return {};
+}
+
+/**
+ * Persist one night's run-audit row (#309), UPSERTing on `(user_id, night)`:
+ *  - a fresh insert starts `attempts = 1`,
+ *  - a re-record (a pg-boss retry / clean resume of the same night) bumps
+ *    `attempts` and — crucially — makes `incident` STICKY (`existing OR new`), so a
+ *    night that ERRORED on one attempt then resumed-clean ends `outcome='complete'`,
+ *    `attempts=2`, `incident=true`, never indistinguishable from a clean night.
+ * `created_at` is set once (on insert); `updated_at` moves each UPSERT. The clock
+ * comes from the injected `audit.now` (§2.6) — no wall-clock read here.
+ */
+async function recordRun(audit: ConsolidationRunAudit): Promise<void> {
+  await db
+    .insert(consolidationRun)
+    .values({
+      userId: audit.userId,
+      night: audit.night,
+      outcome: audit.outcome,
+      counts: audit.counts,
+      attempts: 1,
+      incident: audit.incident,
+      error: audit.error,
+      resumedFrom: audit.resumedFrom,
+      createdAt: audit.now,
+      updatedAt: audit.now,
+    })
+    .onConflictDoUpdate({
+      target: [consolidationRun.userId, consolidationRun.night],
+      set: {
+        outcome: audit.outcome,
+        counts: audit.counts,
+        attempts: sql`${consolidationRun.attempts} + 1`,
+        // Sticky incident: once flagged, it stays flagged across a clean resume.
+        incident: sql`${consolidationRun.incident} OR ${audit.incident}`,
+        error: audit.error,
+        resumedFrom: audit.resumedFrom,
+        updatedAt: audit.now,
+      },
+    });
 }
 
 /** The process-wide production deps for the nightly workflow. */
@@ -233,6 +386,7 @@ export const productionConsolidationDeps: ConsolidationDeps = {
   saveProgress,
   isQuietDay,
   runJob,
+  recordRun,
 };
 
 // ─── pg-boss worker + per-user scheduling ─────────────────────────────────────
