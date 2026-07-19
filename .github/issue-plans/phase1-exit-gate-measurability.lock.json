@@ -1,0 +1,22 @@
+{
+  "recall-latency-telemetry": {
+    "number": 308,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/308",
+    "title": "feat(recall): HOT-recall latency telemetry \u2014 measure the sub-200ms exit criterion (\u00a713.2)"
+  },
+  "consolidation-run-audit": {
+    "number": 309,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/309",
+    "title": "feat(memory): consolidation run-audit + incident ledger \u2014 make \"zero data-loss over 14 nights\" verifiable (\u00a713.2)"
+  },
+  "ops-consolidation-nights-panel": {
+    "number": 310,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/310",
+    "title": "ux(admin): per-night consolidation health panel on the ops dashboard (\u00a713.2)"
+  },
+  "readme-roadmap-reconcile": {
+    "number": 311,
+    "url": "https://github.com/Jaybhade/TheBrain/issues/311",
+    "title": "chore(docs): reconcile the stale Phase-1 roadmap in README with shipped work"
+  }
+}

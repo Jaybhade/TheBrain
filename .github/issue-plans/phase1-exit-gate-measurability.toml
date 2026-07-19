@@ -1,0 +1,303 @@
+# TheBrain (MNEMO) — Phase 1: exit-gate MEASURABILITY closeout tranche.
+#
+# Derived from a code-vs-spec replenishment round (2026-07-19, PM + architect
+# lenses) after the picker found no ready implementable ticket. The Phase-1
+# SUBSTRATE is code-complete and is NOT re-filed — every feeder is closed/merged:
+#   encoder classifier/typeAttrs/split/version (#96/#100/#102/#103), notification
+#   triage/decay/dismissal-feedback (#115/#119/#120), the full read path RRF→
+#   rerank→grounded-reconstruction→citation-verifier→confidence-bands→spreading-
+#   activation→recall-is-rewrite→held-out-eval (#141–#148), nightly consolidation
+#   harness + J1–J6 + reversal (#197–#203), multi-agent supervisor + ADR-0009
+#   (#205), and exit-gate telemetry (#251/#298/#299/#300/#306).
+#
+# Phase 1 is now gated on DOGFOODING TIME (#204), not code. This tranche closes
+# the only buildable gaps: the two §13.2 exit-criterion HALVES the code itself
+# still flags as unmeasured/asserted, plus the drift the operating manual says to
+# fix. Verified in code:
+#   - apps/api/src/modules/memory/ack-latency.ts       (the proven metric pattern to clone)
+#   - apps/api/src/modules/memory/memory.controller.ts (ask handler at :60 does NO timing)
+#   - apps/api/src/modules/admin/exit-gate.ts:211      (caveat: "HOT sub-200ms latency ... measured outside /admin/stats")
+#   - apps/api/src/db/schema.ts (consolidation_progress) (a resume cursor only: night/last_completed_job/updated_at — no loss dimension)
+#   - apps/api/src/modules/admin/admin.repository.ts:179 (completedConsolidationNights counts distinct complete nights only)
+#   - apps/admin/src/app/ops/page.tsx                  (exit-gate pass/fail panel already renders)
+#
+# ALREADY MEASURED, deliberately NOT re-filed (3 of 5 criteria are live numbers):
+#   crit 1 gladRatedLast7d, crit 2 pctWarmOrCooler (the >70% half), crit 4
+#   graph-walk-vs-vector held-out eval (#148 + committed-baseline CI gate #257),
+#   crit 5 dismissalRate30d + per-class.
+#
+# DEFERRED, not filed: an /admin panel for the held-out eval report (crit 4 is
+# already provable via the #257 regression gate + per-run output — Phase-2 nicety);
+# any fake→real provider swap (not required for the gate).
+#
+# Sequencing DAG (within this plan):
+#   consolidation-run-audit → ops-consolidation-nights-panel
+#   recall-latency-telemetry (independent)
+#   readme-roadmap-reconcile (independent)
+#
+# Dry-run / create:
+#   python3 .claude/skills/batch-github-issues/scripts/create_issues.py \
+#     .github/issue-plans/phase1-exit-gate-measurability.toml --dry-run
+
+[meta]
+repo = "Jaybhade/TheBrain"
+
+# ─────────────────────────── Labels (badges) ───────────────────────────────
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important. Needed for the phase, but not blocking the loop."
+[[labels]]
+name = "priority: P2"
+color = "fbca04"
+description = "Nice-to-have / can slip to a later phase."
+[[labels]]
+name = "size: S"
+color = "bfdadc"
+description = "~1 day."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Express API / server-side."
+[[labels]]
+name = "scope: frontend"
+color = "0e8a16"
+description = "Admin (Next.js) UI."
+[[labels]]
+name = "scope: docs"
+color = "0075ca"
+description = "Documentation / spec reconciliation."
+[[labels]]
+name = "module: recall"
+color = "fef2c0"
+description = "Ask verb / read path."
+[[labels]]
+name = "module: memory"
+color = "fef2c0"
+description = "Capture/encode/consolidation substrate."
+[[labels]]
+name = "module: admin"
+color = "fef2c0"
+description = "Admin/operator surface."
+[[labels]]
+name = "module: platform"
+color = "fef2c0"
+description = "Cross-cutting / repo-wide."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+[[labels]]
+name = "type: chore"
+color = "ededed"
+description = "Maintenance / non-feature work."
+
+# ─────────────────────────── Milestones (phases) ───────────────────────────
+[[milestones]]
+title = "Phase 1 · Make it a brain"
+description = "Heat/tiering, recall state machine, consolidation, notification policy."
+
+# ─────────────────────────────── Issues ────────────────────────────────────
+
+[[issues]]
+key = "recall-latency-telemetry"
+title = "feat(recall): HOT-recall latency telemetry — measure the sub-200ms exit criterion (§13.2)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: S", "scope: backend", "module: recall", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** Time the synchronous `ask` read path with a bounded in-memory
+p50/p95/max reservoir (mirroring `ack-latency.ts`) and surface it at
+`GET /admin/stats` + the exit-gate panel, so §13.2 criterion 2's "HOT recall
+sub-200ms" becomes *measured, not asserted*.
+
+**Why now:** This is the last unmeasured half of a Phase-1 exit criterion. The
+code itself admits it: `apps/api/src/modules/admin/exit-gate.ts:211` ships the
+caveat *"Graph-walk-vs-vector recall quality and HOT sub-200ms latency are
+eval/perf criteria, measured outside /admin/stats."* The eval half is already
+covered (#148 + the #257 CI baseline), but latency is measured **nowhere** —
+`memory.controller.ts::ask` (line 60) does zero timing, unlike `capture` which
+already calls `recordAckLatency`. There is a blessed, shipped pattern to copy
+almost line-for-line (`apps/api/src/modules/memory/ack-latency.ts`, from the
+Phase-0 gate #73), so this is low-risk. No schema change, additive contract only.
+
+## How to do it
+1. Add `apps/api/src/modules/memory/recall-latency.ts` — clone the ring buffer +
+   `percentile` + `record` + `getStats` + `__reset` from `ack-latency.ts`. Same
+   contract: zeroed stats when empty, never `NaN`.
+2. In `apps/api/src/modules/memory/memory.controller.ts::ask`, time **only the
+   synchronous retrieval** (supervisor → recall agent → `memoryService.ask`:
+   fan-out → RRF fusion → rerank → confidence bands) with `performance.now()` and
+   call `recordRecallLatency(elapsedMs)`. **Exclude** the async recall-is-rewrite
+   / strong-model grounded-reconstruction step from the sample (it's off the
+   latency budget — see `recall-rewrite.ts`) so it isn't double-counted.
+3. Add `recallLatency: { count, p50, p95, max }` to the `/admin/stats` payload
+   (`apps/api/src/modules/admin/admin.service.ts::getStats`) and to the response
+   type in `packages/types` (additive field — run the full gate, shared type).
+4. In `apps/admin/src/app/ops/page.tsx`, add a `HOT recall p95` exit-gate row
+   judged against a **200ms target read from code, not a hardcoded literal**, with
+   a pass / fail / `n-a` chip (`n-a` when `count === 0`, matching the existing
+   `null`-tolerant rows like `dismissalRate30d`).
+5. Remove the now-derived latency clause from `EXIT_GATE_CAVEATS`
+   (`exit-gate.ts:211`); leave the graph-walk clause (still true).
+
+## Acceptance criteria
+- [ ] After N asks, `GET /admin/stats` returns `recallLatency` with `count/p50/p95/max`; empty state is `{count:0, p50:0, p95:0, max:0}`, never NaN (unit test over the reservoir with injected samples asserts the p95 the panel reads).
+- [ ] Timing wraps only the synchronous retrieval; the async recall-is-rewrite is excluded from the sample (asserted by a test that the sample count equals the number of asks, not asks×2).
+- [ ] The ops panel shows a `HOT recall p95` row against a 200ms target with pass/fail/n-a; the target is read from a constant, not a literal in JSX.
+- [ ] The latency clause is gone from `EXIT_GATE_CAVEATS` and no test asserts its presence; the graph-walk clause remains.
+- [ ] Verified the real way (M11): issue an ask, then confirm `recallLatency.p95` appears at `/admin/stats` — evidence pasted in the PR.
+- [ ] `pnpm type-check && lint && build && test` green across api/admin/shared (shared-type change).
+
+## Open questions to resolve before build
+- "HOT recall" scope: record **all** asks in Phase 1 (recommended — simplest, and there's no per-answer tier classifier), optionally tagging whether the working-set fast path (`recall/working-set-cache.ts`) was hit, rather than inventing a tier-of-answer label. State the choice in the PR.
+- Confirm the strong-model grounded-reconstruction step is genuinely off the synchronous budget so excluding it is correct (spot-check `recall-rewrite.ts`).
+"""
+
+[[issues]]
+key = "consolidation-run-audit"
+title = 'feat(memory): consolidation run-audit + incident ledger — make "zero data-loss over 14 nights" verifiable (§13.2)'
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P1", "size: M", "scope: backend", "module: memory", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** Persist a per-night consolidation run-outcome record (which jobs ran,
+per-job mutation counts — fragments merged, roll-ups created, edges
+strengthened/pruned, beliefs migrated, tombstones written — plus retry/resume
+count and any caught error), and derive an `incidentCount` the exit-gate exposes
+next to the streak, so §13.2 criterion 3's "zero data-loss incidents" is a checked
+number rather than an assumption.
+
+**Why now:** Criterion 3 is two clauses; only "runs unattended 14 nights" (the
+streak) is observable today. `consolidation_progress`
+(`apps/api/src/db/schema.ts`) is a resume cursor — `night` + `last_completed_job`
++ `updated_at`, nothing more — and `completedConsolidationNights`
+(`admin.repository.ts:179`) counts a resumed-after-crash night identically to a
+clean one. J4 only `logger.info`s its pruned count (ephemeral). The founder is
+about to start the 14-night streak with **no incident ledger**, so the criterion
+would be ticked on faith. This is additive audit only — the reversibility
+invariant (§2.3) is untouched.
+
+## How to do it
+1. Persist a per-night outcome. Prefer a new `consolidation_run` table (one
+   Drizzle migration in `apps/api/drizzle/`, **numbered last** — re-check the
+   journal for collisions after any rebase, CLAUDE.md M6): `user_id`, `night`,
+   `outcome` (`complete` | `partial` | `quiet` | `error`), a `counts` jsonb of
+   per-job mutation tallies, `resumed_from` / retry count, `error text` (nullable),
+   `created_at`. Keep it `userId`-scoped via a repository method (§2.1) — never a
+   raw cross-user query.
+2. Each `runJ1..runJ6` already returns a typed "what this run did" result
+   (`j1.ts`, `j2.ts`, …). Have the orchestrator
+   (`consolidation-queue.ts::runConsolidationForUserNight`) aggregate those results
+   and write ONE run record per night. A quiet-day short-circuit records a distinct
+   `quiet` outcome (not a silent gap); a night that throws and resumes records the
+   resume + `error`.
+3. Add an admin repository aggregate `consolidationIncidents(sinceNight)` and a
+   pure `consolidationIncidents14d` field on `ExitGateInputs`/`ExitGateStats` in
+   `exit-gate.ts`, wired through `admin.service.ts::getStats`. Keep the existing
+   `consolidationStreakNights` unchanged. All window math from an injected `now`
+   (§2.6).
+4. Define "incident" as **(a)** any caught job error **or (c)** a cheap post-night
+   integrity assertion failing (e.g. a merge that tombstoned fragments without
+   writing the survivor, or a derived roll-up with empty `derived_from`). A
+   resume-after-crash with zero loss is the SUCCESS path, **not** an incident.
+   Confirm this definition against §08 in the PR.
+
+## Acceptance criteria
+- [ ] After a night runs, a durable run record exists with per-job counts and a null/non-null error (integration test asserts the persisted row).
+- [ ] A quiet day records a distinct `quiet` outcome; a night that throws records `error` + the resume, and is reflected as a non-clean night — a broken night is never indistinguishable from a clean one (integration test on both paths).
+- [ ] `GET /admin/stats` exposes `exitGate.consolidationIncidents14d` alongside `consolidationStreakNights` (unit test over `buildExitGateStats` with a frozen `now`; an incident 15 nights ago is excluded).
+- [ ] Unit test: injected job results containing a thrown error produce an incident-flagged run record; a clean set produces zero incidents.
+- [ ] The migration applies cleanly to a freshly-rebuilt `thebrain_test`; new query is `userId`-scoped (§2.1); no `new Date()` in the math (§2.6 / M10).
+- [ ] `pnpm type-check && lint && build && test` green.
+
+## Open question to resolve before build
+- Whether to add a new `consolidation_run` table vs. extend `consolidation_progress` with `outcome`/`counts`/`error`. Default to a new table (keeps the resume cursor single-purpose); state the choice in the PR.
+"""
+
+[[issues]]
+key = "ops-consolidation-nights-panel"
+title = "ux(admin): per-night consolidation health panel on the ops dashboard (§13.2)"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P2", "size: S", "scope: frontend", "module: admin", "type: feature"]
+blocked_by = ["consolidation-run-audit"]
+body = """
+**Goal:** Render the last ~14 consolidation nights on the ops dashboard — each
+night's date, outcome status, and any incident — so during the dogfood streak the
+founder can tell from the dashboard alone whether last night ran, catch a
+silently-dead scheduler, and see the exact night a streak broke.
+
+**Why now:** Criterion 3 is the one exit criterion that is pure elapsed-time-under-
+observation (14 nights). Today `ops/page.tsx` shows only the streak integer and
+(after the run-audit ticket) an incident count — a night that never fired leaves
+no visible trace, so the founder can't distinguish "night 3 of the run" from
+"night 4's scheduler died." Surfacing the per-night ledger makes a broken streak
+diagnosable without a DB console. Follows the repo's precedent of splitting the
+backend metric (#298) from the dashboard surfacing (#306). Blocked-by the
+run-audit ticket, which produces the data this reads.
+
+## How to do it
+1. Add an admin read that returns the last N (≥14) nights for the user from the
+   `consolidation_run` ledger: `night`, `outcome`, `incident` flag, key `counts`.
+   Derive an **`absent`** status for an expected calendar night (user tz) that has
+   NO run row — an absent night must render as missing, not be omitted. `userId`-
+   scoped repository method (§2.1); the calendar/absent derivation is pure and
+   unit-tested with a frozen `now` (§2.6).
+2. In `apps/admin/src/app/ops/page.tsx`, render a compact per-night strip/list
+   (date + status chip) beneath the existing consolidation-streak row, with
+   `error` / `partial` / `absent` nights visually distinct from `complete`. Match
+   the existing exit-gate panel styling (the `pctWarmOrCooler` / `dismissalRate30d`
+   cards).
+
+## Acceptance criteria
+- [ ] The ops dashboard shows the last ≥14 nights with per-night date + status; `complete`, `partial`, `error`, `quiet`, and `absent` are visually distinguishable.
+- [ ] An expected night with no run row renders as `absent` (present in the list), not silently dropped (unit test on the calendar/absent derivation with a frozen `now`).
+- [ ] The endpoint is `userId`-scoped and returns only the requesting operator's nights (no cross-user leakage — §2.1).
+- [ ] Verified the real way (M11): seed a complete night, an error night, and a gap, load `/ops`, and confirm all three render correctly — screenshot in the PR.
+- [ ] `pnpm type-check && lint && build && test` green.
+"""
+
+[[issues]]
+key = "readme-roadmap-reconcile"
+title = "chore(docs): reconcile the stale Phase-1 roadmap in README with shipped work"
+milestone = "Phase 1 · Make it a brain"
+labels = ["priority: P2", "size: S", "scope: docs", "module: platform", "type: chore"]
+blocked_by = []
+body = """
+**Goal:** Update the README "Roadmap status" section (and the two in-flight prose
+annotations) so it reflects that the encoder, notification, read-path, and
+consolidation tranches are all merged — the public status is currently materially
+false.
+
+**Why now:** CLAUDE.md mandates fixing/flagging drift the same session it's found.
+The README "Roadmap status" table still lists CLOSED issues as open/in-progress:
+Encoder as "Partial (open #96/#100/#102/#103)", Notifications as "Partial (open
+#115/#119/#120)", Read-path as "In progress … until fusion lands #141–#148", and
+**Nightly consolidation as "Not started, fully ticketed"** when all of #197–#203
+are merged. The read-path prose (~line 219) and mermaid caption (~line 263) also
+still describe four-doorway fusion / RRF as "in flight". A reader — including the
+founder assessing the gate — is told Phase 1 is ~76% when the substrate is
+code-complete. Pure doc hygiene, no code.
+
+## How to do it
+1. In `README.md`, flip the four roadmap rows (Encoder ADR-0001, Notification
+   policy ADR-0004, Read-path ADR-0007, Nightly consolidation ADR-0008) to
+   "Done"/"Shipped" with the closed issue numbers, removing the open-work clauses.
+2. Fix the read-path prose (~line 219) and the mermaid caption (~line 263) so they
+   no longer describe RRF / four-doorway fusion as "in flight".
+3. In the "Phase 1 exit criteria" block, note the gate is now dogfooding-time-bound
+   (not build-bound) and keep the #204 link; do not contradict `exit-gate.ts`.
+
+## Acceptance criteria
+- [ ] The four roadmap rows read as shipped with closed-issue links; no closed feeder (#96–#205) is described as open/in-progress/not-started anywhere in `README.md`.
+- [ ] `grep -nE "Not started|In progress|Partial" README.md` returns nothing referring to an already-merged issue.
+- [ ] The read-path prose and mermaid caption no longer call fusion "in flight".
+- [ ] The exit-criteria block points to #204 and notes the gate is dogfooding-bound; nothing in the README contradicts the live `exit-gate.ts` metrics.
+
+## Out of scope
+- Any code change; any restructuring of the README beyond the roadmap/status accuracy.
+"""
