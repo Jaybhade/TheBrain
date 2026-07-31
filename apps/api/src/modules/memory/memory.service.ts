@@ -20,7 +20,7 @@ import type {
 import { computeHeat, tierForHeat } from '@thebrain/core';
 import { ApiError } from '../../shared/http/api-error.js';
 import { memoryRepository } from './memory.repository.js';
-import { getEmbeddingProvider } from './embedding/index.js';
+import { embedQueries, getEmbeddingProvider } from './embedding/index.js';
 import { getLlmProvider } from './llm/index.js';
 import { embedForEncode, enqueueEncode } from './encode-queue.js';
 import { childObjectId, uuidv7 } from './ids.js';
@@ -692,7 +692,10 @@ export const memoryService = {
     // grounded reconstruction and the async recall-rewrite are excluded.
     const retrievalStartedAt = performance.now();
     const embedder = getEmbeddingProvider();
-    const [queryVec] = await embedder.embed([input.query]);
+    // Embed as a QUERY, not as a document: an asymmetric retrieval model puts
+    // the two in different places, and embedding the question as though it were
+    // a memory silently depresses cosine against the whole corpus.
+    const [queryVec] = await embedQueries(embedder, [input.query]);
     // The request instant — threaded into the temporal doorway's date-range parser
     // (invariant §2.6: the parser is pure of the wall clock; `now` is injected here).
     const now = new Date();
