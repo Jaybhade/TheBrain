@@ -18,6 +18,7 @@
  */
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
+import { isLoopbackUrl } from '../../modules/memory/embedding/ollama.provider.js';
 import type { LlmProvider } from '../../modules/memory/llm/index.js';
 import {
   ClaudeProvider,
@@ -40,7 +41,7 @@ import { captureModelCost } from './cost.js';
 export type ModelClass = 'fast' | 'strong';
 
 /** A real provider vendor the seam can build (the fake is the offline fallback). */
-export type ModelVendor = 'claude' | 'openai';
+export type ModelVendor = 'claude' | 'openai' | 'ollama';
 
 /** A single rung in a class's resolution chain: a vendor + the model id to use. */
 export interface ModelRung {
@@ -99,7 +100,15 @@ export interface ProviderKeys {
    * the ambient env. ADR-0002 commits the router to "preserve the seam's current
    * behaviour"; honouring this flag is that guarantee.
    */
-  readonly LLM_PROVIDER?: 'claude' | 'openai' | 'fake';
+  readonly LLM_PROVIDER?: 'claude' | 'openai' | 'ollama' | 'fake';
+  /**
+   * Local-model dev mode. `LLM_PROVIDER=ollama` forces a LOCAL OpenAI-compatible
+   * server for EVERY class — the same "force one provider" contract as `'fake'`,
+   * but answering with a real model instead of canned text. Cost accounting stays
+   * at zero because nothing leaves the box.
+   */
+  readonly OLLAMA_BASE_URL?: string;
+  readonly OLLAMA_LLM_MODEL?: string;
 }
 
 /** The outcome of resolving a class: the live provider plus what it resolved TO. */
@@ -140,6 +149,27 @@ export function resolve(modelClass: ModelClass, keys: ProviderKeys = env): Resol
   if (keys.LLM_PROVIDER === 'fake') {
     logger.info({ class: modelClass, vendor: 'fake' }, 'model router forced to fake (LLM_PROVIDER=fake)');
     return { class: modelClass, vendor: 'fake', model: '', provider: new FakeLlmProvider() };
+  }
+
+  // Local-model switch: `LLM_PROVIDER=ollama` forces the on-box OpenAI-compatible
+  // server for every class, exactly like the `'fake'` short-circuit above but with
+  // a real model. Nothing leaves the box on a loopback base URL, so `isThirdParty`
+  // is false there and the §2.2 fence lets private memories through; a non-loopback
+  // URL re-arms the fence.
+  if (keys.LLM_PROVIDER === 'ollama') {
+    const baseUrl = keys.OLLAMA_BASE_URL ?? 'http://localhost:11434/v1';
+    const model = keys.OLLAMA_LLM_MODEL ?? 'gemma3:4b';
+    const isThirdParty = !isLoopbackUrl(baseUrl);
+    logger.info(
+      { class: modelClass, vendor: 'ollama', model, isThirdParty },
+      'model router forced to ollama (LLM_PROVIDER=ollama)',
+    );
+    return {
+      class: modelClass,
+      vendor: 'ollama',
+      model,
+      provider: new OpenAiLlmProvider('ollama', model, { baseUrl, isThirdParty }),
+    };
   }
 
   for (const rung of [config.model, ...config.fallback]) {

@@ -22,7 +22,14 @@ const envSchema = z.object({
   VOYAGE_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   // Force a specific provider; otherwise the factory infers from which key is set.
-  EMBEDDING_PROVIDER: z.enum(['voyage', 'openai', 'fake']).optional(),
+  EMBEDDING_PROVIDER: z.enum(['voyage', 'openai', 'ollama', 'fake']).optional(),
+  // Local Ollama (OpenAI-compatible surface). On-box by default, so a loopback
+  // base URL keeps `isThirdParty=false` and the §2.2 privacy fence lets private
+  // memories through; a NON-loopback URL is treated as third-party (fence on).
+  OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434/v1'),
+  // Must emit vectors of EMBEDDING_DIM width (mxbai-embed-large = 1024).
+  OLLAMA_EMBEDDING_MODEL: z.string().default('mxbai-embed-large'),
+  OLLAMA_LLM_MODEL: z.string().default('gemma3:4b'),
   // Vector width. Must match the `embedding vector(1024)` column for now.
   EMBEDDING_DIM: z.coerce.number().int().positive().default(1024),
 
@@ -40,7 +47,7 @@ const envSchema = z.object({
   // active; defaults to gpt-4o-mini in the factory when unset.
   OPENAI_LLM_MODEL: z.string().optional(),
   // Force a specific provider; otherwise the factory infers from the key.
-  LLM_PROVIDER: z.enum(['claude', 'openai', 'fake']).optional(),
+  LLM_PROVIDER: z.enum(['claude', 'openai', 'ollama', 'fake']).optional(),
 
   // Voice capture / STT (#6). All optional: with no key set, the encoder falls
   // back to a deterministic FakeTranscriptionProvider so dev/CI/tests run offline.
