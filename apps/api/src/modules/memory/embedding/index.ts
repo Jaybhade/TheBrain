@@ -4,11 +4,13 @@ import type { EmbeddingProvider } from './provider.js';
 import { FakeEmbeddingProvider } from './fake.provider.js';
 import { VoyageProvider } from './voyage.provider.js';
 import { OpenAIProvider } from './openai.provider.js';
+import { OllamaEmbeddingProvider } from './ollama.provider.js';
 
 export type { EmbeddingProvider } from './provider.js';
 export { FakeEmbeddingProvider } from './fake.provider.js';
 export { VoyageProvider } from './voyage.provider.js';
 export { OpenAIProvider } from './openai.provider.js';
+export { OllamaEmbeddingProvider, isLoopbackUrl } from './ollama.provider.js';
 
 /**
  * Select the active embedding provider from env (#4):
@@ -26,6 +28,27 @@ function buildProvider(): EmbeddingProvider {
   if (explicit === 'fake') {
     logger.info({ provider: 'fake', dimensions: dim }, 'embedding provider selected');
     return new FakeEmbeddingProvider(dim);
+  }
+
+  // Ollama is opt-in ONLY (never inferred): it is a local daemon, not a key, so
+  // there is no key presence to infer from and we must not hijack a dev box that
+  // happens to run Ollama for something else.
+  if (explicit === 'ollama') {
+    const provider = new OllamaEmbeddingProvider(
+      env.OLLAMA_BASE_URL,
+      dim,
+      env.OLLAMA_EMBEDDING_MODEL,
+    );
+    logger.info(
+      {
+        provider: 'ollama',
+        model: env.OLLAMA_EMBEDDING_MODEL,
+        dimensions: dim,
+        isThirdParty: provider.isThirdParty,
+      },
+      'embedding provider selected',
+    );
+    return provider;
   }
 
   if (explicit === 'voyage' || (!explicit && env.VOYAGE_API_KEY)) {

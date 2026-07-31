@@ -95,14 +95,28 @@ function tryParse(text: string): { answer: string; usedIds: string[] } | null {
  * provided ids so a hallucinated id can never become a citation (§ 13.5).
  */
 export class OpenAiLlmProvider implements LlmProvider {
-  /** Sends text to OpenAI's API — off-box, so private memories are excluded (#112). */
-  readonly isThirdParty = true;
+  /**
+   * Sends text off-box by default, so private memories are excluded (#112).
+   * An OpenAI-compatible LOCAL server (Ollama on loopback) passes
+   * `isThirdParty=false` explicitly via the constructor — the only way it can be
+   * false, so a remote base URL can never silently disarm the §2.2 fence.
+   */
+  readonly isThirdParty: boolean;
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly chatUrl: string;
 
-  constructor(apiKey: string, model = 'gpt-4o-mini') {
+  constructor(
+    apiKey: string,
+    model = 'gpt-4o-mini',
+    opts: { baseUrl?: string; isThirdParty?: boolean } = {},
+  ) {
     this.apiKey = apiKey;
     this.model = model;
+    this.chatUrl = opts.baseUrl
+      ? `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`
+      : OPENAI_URL;
+    this.isThirdParty = opts.isThirdParty ?? true;
   }
 
   async answer(
@@ -119,7 +133,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     // from the memory ids below.
     const userContent = `${formatHistoryBlock(history)}Memories:\n\n${memoryBlock}\n\nQuestion: ${query}`;
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -172,7 +186,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const userContent =
       `${formatHistoryBlock(history)}Evidence:\n\n${formatReconstructEvidence(evidence)}\n\nQuestion: ${query}`;
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -214,7 +228,7 @@ export class OpenAiLlmProvider implements LlmProvider {
       'sentence that captures its essential meaning. Use ONLY information present in the ' +
       'note — never add facts. Output the summary text only, with no preamble or quotes.';
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -247,7 +261,7 @@ export class OpenAiLlmProvider implements LlmProvider {
    * a malformed answer degrades to `agree` (the safe non-destructive default).
    */
   async classifyStance(existing: string, incoming: string): Promise<BeliefStance> {
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -283,7 +297,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const trimmed = text.trim();
     if (!trimmed) return parseClassifyResponse('');
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -320,7 +334,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const trimmed = text.trim();
     if (!trimmed) return { entities: [], tags: [] };
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -365,7 +379,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const trimmed = text.trim();
     if (!trimmed) return {};
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -405,7 +419,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     const trimmed = text.trim();
     if (!trimmed) return [];
 
-    const res = await fetch(OPENAI_URL, {
+    const res = await fetch(this.chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

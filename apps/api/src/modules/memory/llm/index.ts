@@ -4,6 +4,7 @@ import type { LlmProvider } from './provider.js';
 import { FakeLlmProvider } from './fake.provider.js';
 import { ClaudeProvider } from './claude.provider.js';
 import { OpenAiLlmProvider } from './openai.provider.js';
+import { isLoopbackUrl } from '../embedding/ollama.provider.js';
 
 export type {
   LlmProvider,
@@ -49,6 +50,23 @@ function buildProvider(): LlmProvider {
   if (explicit === 'fake') {
     logger.info({ provider: 'fake' }, 'recall LLM provider selected');
     return new FakeLlmProvider();
+  }
+
+  // Ollama is opt-in ONLY (never inferred) — it is a local daemon, not a key, so
+  // there is nothing to infer from and we must not hijack a dev box running it
+  // for something else. Reuses the OpenAI-compatible chat surface; on loopback it
+  // is on-box, so `isThirdParty=false` and private memories may be summarized.
+  if (explicit === 'ollama') {
+    const model = env.OLLAMA_LLM_MODEL;
+    const isThirdParty = !isLoopbackUrl(env.OLLAMA_BASE_URL);
+    logger.info(
+      { provider: 'ollama', model, baseUrl: env.OLLAMA_BASE_URL, isThirdParty },
+      'recall LLM provider selected',
+    );
+    return new OpenAiLlmProvider('ollama', model, {
+      baseUrl: env.OLLAMA_BASE_URL,
+      isThirdParty,
+    });
   }
 
   // Claude: explicit, or inferred when no provider is forced and its key is set.
