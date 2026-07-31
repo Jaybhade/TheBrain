@@ -172,10 +172,158 @@ services:
       metabase-db-init:
         condition: service_completed_successfully
 
+  # ── Langfuse v3 — self-hosted LLM observability (#320) ────────────────────
+  # Opt-in via the `langfuse` profile (like `metabase`), because v3 is NOT one
+  # container: it needs ClickHouse for analytics, Redis for queueing, and
+  # S3-compatible blob storage for event payloads, plus a web and a worker
+  # process. A plain `pnpm infra:up` must stay light, so none of this starts
+  # unless you ask for it.
+  #
+  # SELF-HOSTED ONLY (ADR pending, #320): Langfuse Cloud and LangSmith are
+  # rejected — traces carry prompts and completions, i.e. memory text, and
+  # invariant §2.2 forbids that reaching a third party.
+
+  # One-shot: create the dedicated `langfuse` database on the existing Postgres,
+  # mirroring `metabase-db-init`. Idempotent, so it is safe on every up.
+  langfuse-db-init:
+    profiles: ["langfuse"]
+    image: pgvector/pgvector:pg17
+    networks:
+      - thebrain
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-thebrain}
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        psql -h postgres -U ${POSTGRES_USER:-thebrain} -d ${POSTGRES_DB:-thebrain}
+        -tc "SELECT 1 FROM pg_database WHERE datname = 'langfuse'" | grep -q 1
+        || psql -h postgres -U ${POSTGRES_USER:-thebrain} -d ${POSTGRES_DB:-thebrain}
+        -c "CREATE DATABASE langfuse"
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  clickhouse:
+    profiles: ["langfuse"]
+    image: clickhouse/clickhouse-server:24.3
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - clickhouse-logs:/var/log/clickhouse-server
+    networks:
+      - thebrain
+    # ClickHouse needs a raised nofile limit or it refuses to start on some hosts.
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # S3-compatible blob storage for Langfuse event payloads. NOTE: MinIO was
+  # documented as a "reserved" dependency but was never actually in this file —
+  # this is the first real use.
+  minio:
+    profiles: ["langfuse"]
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-miniosecret}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - thebrain
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  langfuse-worker:
+    profiles: ["langfuse"]
+    image: langfuse/langfuse-worker:3
+    restart: unless-stopped
+    environment: &langfuse-env
+      DATABASE_URL: postgresql://${POSTGRES_USER:-thebrain}:${POSTGRES_PASSWORD:-thebrain}@postgres:5432/langfuse
+      # These three are SECRETS. Generate real values (openssl rand -hex 32) —
+      # ENCRYPTION_KEY must be exactly 64 hex chars. The defaults here are
+      # placeholders so a local stack boots; never use them outside dev.
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change-me-nextauth-secret}
+      SALT: ${LANGFUSE_SALT:-change-me-salt}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3002}
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      # Everything stays on this box — no telemetry, no hosted experiments.
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+    networks:
+      - thebrain
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      langfuse-db-init:
+        condition: service_completed_successfully
+
+  langfuse:
+    profiles: ["langfuse"]
+    image: langfuse/langfuse:3
+    restart: unless-stopped
+    # Same env as the worker — the web process needs every one of these too.
+    environment:
+      <<: *langfuse-env
+    ports:
+      # 3000 = admin, 3001 = metabase, so Langfuse takes 3002 on the host.
+      - "${LANGFUSE_PORT:-3002}:3000"
+    networks:
+      - thebrain
+    depends_on:
+      langfuse-worker:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   redis-data:
   nats-data:
+  clickhouse-data:
+  clickhouse-logs:
+  minio-data:
 
 networks:
   thebrain:

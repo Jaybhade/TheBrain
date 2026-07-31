@@ -2,7 +2,7 @@
   "name": "thebrain",
   "version": "0.1.0",
   "private": true,
-  "description": "TheBrain (MNEMO) — a personal memory OS. Turborepo monorepo.",
+  "description": "TheBrain (MNEMO) \u2014 a personal memory OS. Turborepo monorepo.",
   "packageManager": "pnpm@10.17.1",
   "engines": {
     "node": ">=22"
@@ -22,7 +22,10 @@
     "stack:up": "docker compose --profile apps up -d --build",
     "metabase:up": "docker compose --profile metabase up -d",
     "metabase:down": "docker compose rm -sf metabase metabase-db-init",
-    "metabase:logs": "docker compose logs -f metabase"
+    "metabase:logs": "docker compose logs -f metabase",
+    "langfuse:up": "docker compose --profile langfuse up -d",
+    "langfuse:down": "docker compose --profile langfuse down",
+    "langfuse:logs": "docker compose --profile langfuse logs -f langfuse langfuse-worker"
   },
   "devDependencies": {
     "prettier": "3.8.4",
