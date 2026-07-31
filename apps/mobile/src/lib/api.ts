@@ -15,6 +15,23 @@ import type {
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
 /**
+ * A failed API call that PRESERVES the HTTP status. Callers need to tell an
+ * expired session (401, after a refresh attempt already failed) apart from a
+ * network/server failure — they mean opposite things to the user: "sign in
+ * again" vs "your text is safe, try again". The old code threw a bare Error,
+ * so every failure rendered as the same misleading "try again".
+ */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+/**
  * The auth context injects the current access token here so every call can
  * attach a bearer header without threading the token through call sites.
  */
@@ -23,7 +40,30 @@ export function setTokenProvider(provider: () => string | null): void {
   getToken = provider;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/**
+ * The auth context injects its refresh routine here. Returns true when a NEW
+ * access token is now live (so the caller may retry once), false when the
+ * session is genuinely over.
+ *
+ * This is the seam that fixes the "Send failed — try again" bug: the access
+ * token expires after JWT_ACCESS_TTL (900s), and without this every call made
+ * more than 15 minutes after sign-in returned 401 forever, because the stored
+ * refresh token was written to SecureStore and never used.
+ */
+let refreshSession: (() => Promise<boolean>) | null = null;
+export function setSessionRefresher(fn: (() => Promise<boolean>) | null): void {
+  refreshSession = fn;
+}
+
+/**
+ * One authenticated attempt. Split out so both the initial call and the
+ * post-refresh retry send an IDENTICAL request with a freshly-read token —
+ * `getToken()` is re-read per attempt, so the retry picks up the rotated token.
+ */
+async function attempt<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<{ status: number; body: ApiResponse<T> }> {
   const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
@@ -33,8 +73,46 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
-  const body = (await res.json()) as ApiResponse<T>;
-  if (!body.ok) throw new Error(body.error.message);
+  return { status: res.status, body: (await res.json()) as ApiResponse<T> };
+}
+
+/**
+ * Authenticated request with transparent one-shot re-auth. On a 401 we refresh
+ * the session and replay the request EXACTLY once; a second 401 (or a failed
+ * refresh) surfaces as an ApiError so the UI can say "sign in again".
+ *
+ * Retrying only once is deliberate: refresh tokens are single-use and rotated
+ * server-side, so a retry loop would burn tokens and mask a real auth failure.
+ */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const first = await attempt<T>(path, init);
+  if (first.body.ok) return first.body.data;
+
+  if (first.status === 401 && refreshSession) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      const second = await attempt<T>(path, init);
+      if (second.body.ok) return second.body.data;
+      throw new ApiError(second.body.error.message, second.status);
+    }
+  }
+
+  throw new ApiError(first.body.error.message, first.status);
+}
+
+/**
+ * The refresh call itself — UNAUTHENTICATED (it carries the refresh token in the
+ * body, not a bearer header) and deliberately outside {@link request}, so a 401
+ * here can never recurse back into the refresh path.
+ */
+async function attemptRefresh(refreshToken: string): Promise<AuthResult> {
+  const res = await fetch(`${BASE_URL}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken }),
+  });
+  const body = (await res.json()) as ApiResponse<AuthResult>;
+  if (!body.ok) throw new ApiError(body.error.message, res.status);
   return body.data;
 }
 
@@ -64,6 +142,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  /**
+   * Trade a refresh token for a fresh pair. The server rotates single-use, so
+   * the returned refresh token MUST replace the stored one — replaying a spent
+   * token is rejected. Called only by the auth context's refresh routine; it
+   * deliberately does NOT go through the 401-retry path in `request` (a failing
+   * refresh must not recurse into itself).
+   */
+  refresh(refreshToken: string) {
+    return attemptRefresh(refreshToken);
   },
 
   /**
@@ -121,19 +210,37 @@ export const api = {
    * so we hand the file to the native uploader by URI instead.
    */
   async captureVoice(clip: VoiceClip, idempotencyKey: string, isPrivate = false): Promise<CaptureResponse> {
-    const token = getToken();
-    const file = new File(clip.uri);
-    const result = await file.upload(`${BASE_URL}/memory/capture-voice`, {
-      httpMethod: 'POST',
-      uploadType: UploadType.MULTIPART,
-      fieldName: 'audio',
-      mimeType: clip.mimeType ?? 'audio/m4a',
-      parameters: { idempotencyKey, isPrivate: String(isPrivate) },
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    const body = JSON.parse(result.body) as ApiResponse<CaptureResponse>;
-    if (!body.ok) throw new Error(body.error.message);
-    return body.data;
+    // This path bypasses `request` (native multipart uploader), so it needs the
+    // SAME one-shot re-auth — otherwise a voice capture taken >15 min after
+    // sign-in dies on an expired token while text captures recover. The shared
+    // idempotencyKey makes the replay safe: a retry can never double-write.
+    const send = async () => {
+      const token = getToken();
+      const file = new File(clip.uri);
+      const result = await file.upload(`${BASE_URL}/memory/capture-voice`, {
+        httpMethod: 'POST',
+        uploadType: UploadType.MULTIPART,
+        fieldName: 'audio',
+        mimeType: clip.mimeType ?? 'audio/m4a',
+        parameters: { idempotencyKey, isPrivate: String(isPrivate) },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      return { status: result.status, body: JSON.parse(result.body) as ApiResponse<CaptureResponse> };
+    };
+
+    const first = await send();
+    if (first.body.ok) return first.body.data;
+
+    if (first.status === 401 && refreshSession) {
+      const refreshed = await refreshSession();
+      if (refreshed) {
+        const second = await send();
+        if (second.body.ok) return second.body.data;
+        throw new ApiError(second.body.error.message, second.status);
+      }
+    }
+
+    throw new ApiError(first.body.error.message, first.status);
   },
 
   /** Owner-scoped memory detail (#53) — used to read back a voice capture's transcript. */
