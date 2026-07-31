@@ -34,7 +34,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import type { CaptureRequest } from '@thebrain/types';
-import { api } from '../src/lib/api';
+import { ApiError, api } from '../src/lib/api';
 import { randomUUID } from '../src/capture/uuid';
 import { theme } from '../src/theme';
 import { useAuth } from '../src/auth/AuthContext';
@@ -308,7 +308,6 @@ export default function CaptureScreen() {
   const sendText = useCallback(async () => {
     const text = draft.trim();
     if (!text) return;
-    setDraft('');
     closeComposer();
     setPhase('sending');
     const body: CaptureRequest = {
@@ -319,15 +318,23 @@ export default function CaptureScreen() {
     };
     try {
       await api.capture(body);
+      // Clear ONLY once the server has the memory. Clearing up-front (as this
+      // did) destroyed the user's text on every failure — the worst outcome for
+      // a capture-first app, and the reason "try again" was impossible advice.
+      setDraft('');
       setIsPrivate(false); // per-capture: privacy disarms after each send
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showAck();
-    } catch {
+    } catch (err) {
       setPhase('error');
-      flash('Send failed — try again');
+      // The draft is still intact — reopen the composer so the text is visible
+      // and one tap from being resent, instead of silently stranded.
+      openComposer();
+      const expired = err instanceof ApiError && err.status === 401;
+      flash(expired ? 'Session expired — sign in again' : 'Send failed — your text is safe');
       setTimeout(() => setPhase('idle'), 400);
     }
-  }, [draft, closeComposer, showAck, flash, isPrivate]);
+  }, [draft, closeComposer, openComposer, showAck, flash, isPrivate]);
 
   // ── gestures ────────────────────────────────────────────────────────────
   // A single Pan drives BOTH hold-to-talk and slide-up-to-type. Pan's onBegin /
