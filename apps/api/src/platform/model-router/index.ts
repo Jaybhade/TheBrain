@@ -19,6 +19,7 @@
 import { env } from '../../config/env.js';
 import { logger } from '../../shared/logger.js';
 import { isLoopbackUrl } from '../../modules/memory/embedding/ollama.provider.js';
+import { getLangfuse, safePayload, safely } from '../observability/langfuse.js';
 import type { LlmProvider } from '../../modules/memory/llm/index.js';
 import {
   ClaudeProvider,
@@ -257,11 +258,65 @@ export function setBudgetTracker(tracker: BudgetTracker): BudgetTracker {
  * depending on whatever keys happen to be in ambient env — the same contract as
  * {@link resolve}.
  */
+
+/**
+ * Emit ONE Langfuse generation for a routed LLM call (#320 stage 2). This is the
+ * only instrumentation point needed for LLM telemetry because ADR-0002 makes
+ * `complete` the chokepoint every call already passes through.
+ *
+ * Payloads go through `safePayload`, so memory text is redacted on a remote host
+ * and the whole thing is wrapped in `safely` — a tracing failure can never fail
+ * or slow a recall.
+ */
+function traceGeneration(input: {
+  modelClass: ModelClass;
+  model: string;
+  vendor: string;
+  route: string;
+  userId?: string;
+  promptText: string;
+  answerText: string;
+  costUsd: number;
+  latencyMs: number;
+  startedAt: Date;
+}): void {
+  const lf = getLangfuse();
+  if (!lf) return;
+  safely(() => {
+    const trace = lf.trace({
+      name: `llm.${input.modelClass}`,
+      userId: input.userId,
+      // The trace carries input/output too, not just the child generation —
+      // the trace root is what the UI shows first, and leaving them unset
+      // renders "this trace didn't receive an input or output" even though the
+      // generation underneath has both.
+      input: safePayload(input.promptText),
+      output: safePayload(input.answerText),
+      metadata: { route: input.route, vendor: input.vendor, costUsd: input.costUsd },
+    });
+    trace.generation({
+      name: input.route,
+      model: input.model,
+      startTime: input.startedAt,
+      endTime: new Date(input.startedAt.getTime() + input.latencyMs),
+      input: safePayload(input.promptText),
+      output: safePayload(input.answerText),
+      metadata: {
+        modelClass: input.modelClass,
+        vendor: input.vendor,
+        route: input.route,
+        costUsd: input.costUsd,
+        latencyMs: input.latencyMs,
+      },
+    });
+  });
+}
+
 export async function complete(
   args: CompleteArgs,
   keys: ProviderKeys = env,
 ): Promise<Awaited<ReturnType<LlmProvider['answer']>>> {
-  const { provider, model } = resolve(args.class, keys);
+  const { provider, model, vendor } = resolve(args.class, keys);
   const route = args.route ?? 'default';
 
   // The prompt the provider answers over (query + retrieved contexts) — the
@@ -272,8 +327,15 @@ export async function complete(
   // Cost telemetry is NOT gated on a user (AC1: "each routed call logs a cost"),
   // so we still compute + record + log cost for the unbilled path.
   if (args.userId === undefined) {
+    const startedAt = new Date();
+    const t0 = performance.now();
     const result = await provider.answer(args.query, args.contexts, args.history);
-    captureModelCost({ modelClass: args.class, model, promptText, answerText: result.answer });
+    const latencyMs = performance.now() - t0;
+    const cost = captureModelCost({ modelClass: args.class, model, promptText, answerText: result.answer });
+    traceGeneration({
+      modelClass: args.class, model, vendor, route, promptText,
+      answerText: result.answer, costUsd: cost, latencyMs, startedAt,
+    });
     return result;
   }
 
@@ -284,7 +346,10 @@ export async function complete(
   // Reject BEFORE the provider call when this call would breach the cap.
   await activeBudgetTracker.checkBudget(args.userId, route, preCost);
 
+  const startedAt = new Date();
+  const t0 = performance.now();
   const result = await provider.answer(args.query, args.contexts, args.history);
+  const latencyMs = performance.now() - t0;
 
   // Compute the REAL per-call cost from token usage × price (#107), record it to
   // the reservoir + structured log. An injected `args.cost` still wins (the #106
@@ -297,6 +362,11 @@ export async function complete(
     answerText: result.answer,
   });
   const spend = args.cost ?? computed;
+
+  traceGeneration({
+    modelClass: args.class, model, vendor, route, userId: args.userId, promptText,
+    answerText: result.answer, costUsd: spend, latencyMs, startedAt,
+  });
 
   // Record spend only AFTER a successful provider call (reconciled on threshold-cross).
   await activeBudgetTracker.recordSpend(args.userId, route, spend);

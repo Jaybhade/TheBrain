@@ -119,6 +119,19 @@ const envSchema = z.object({
   // sender; otherwise the factory infers (expo when a token is present, else fake).
   EXPO_ACCESS_TOKEN: z.string().optional(),
   PUSH_PROVIDER: z.enum(['expo', 'fake']).optional(),
+
+  // Langfuse v3 self-hosted observability (#320). ALL optional: with no keys
+  // set, tracing is a no-op — dev/CI/tests never emit and never need a server.
+  // Tracing is enabled only when BOTH keys are present.
+  LANGFUSE_BASE_URL: z.string().url().default('http://localhost:3002'),
+  LANGFUSE_PUBLIC_KEY: z.string().optional(),
+  LANGFUSE_SECRET_KEY: z.string().optional(),
+  // §2.2 escape hatch. Trace payloads (prompts/completions = memory text) are
+  // sent ONLY to a loopback host. Set true to allow full payloads to a remote
+  // Langfuse — an explicit, auditable opt-in; otherwise a non-loopback host
+  // degrades to metadata-only (model, tokens, cost, latency) rather than
+  // silently shipping memory text off-box (failure mode M9).
+  LANGFUSE_ALLOW_REMOTE_PAYLOADS: z.coerce.boolean().default(false),
 });
 
 /**
