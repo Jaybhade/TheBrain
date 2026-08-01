@@ -254,6 +254,26 @@ services:
       retries: 10
       start_period: 20s
 
+  # One-shot: create the `langfuse` bucket. Langfuse does NOT create it itself —
+  # without this every event upload fails with "Failed to upload events to blob
+  # storage, aborting event processing" and NO trace is ever persisted, even
+  # though every container reports healthy and the UI serves 200.
+  langfuse-minio-init:
+    profiles: ["langfuse"]
+    image: minio/mc:latest
+    networks:
+      - thebrain
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        mc alias set lf http://minio:9000 ${MINIO_ROOT_USER:-minio} ${MINIO_ROOT_PASSWORD:-miniosecret}
+        && (mc ls lf/langfuse >/dev/null 2>&1 || mc mb lf/langfuse)
+        && echo "langfuse bucket ready"
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+
   langfuse-worker:
     profiles: ["langfuse"]
     image: langfuse/langfuse-worker:3
@@ -272,8 +292,10 @@ services:
       CLICKHOUSE_USER: clickhouse
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
       CLICKHOUSE_CLUSTER_ENABLED: "false"
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
+      # Connection STRING, not host/port: with host/port the SDK sends an AUTH
+      # command, and this Redis has no password configured, so every connection
+      # failed with "ERR AUTH called without any password configured".
+      REDIS_CONNECTION_STRING: redis://redis:6379
       LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
       LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
@@ -295,6 +317,8 @@ services:
       redis:
         condition: service_healthy
       langfuse-db-init:
+        condition: service_completed_successfully
+      langfuse-minio-init:
         condition: service_completed_successfully
 
   langfuse:
