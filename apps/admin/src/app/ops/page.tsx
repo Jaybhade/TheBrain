@@ -55,6 +55,9 @@ type StatsData = {
 };
 
 const NATS_URL = process.env.NEXT_PUBLIC_NATS_URL ?? 'http://localhost:8222';
+// Langfuse runs on 3002 (3000 = this admin app, 3001 = metabase). Overridable
+// so a deployment that moves it does not have to patch this component.
+const LANGFUSE_URL = process.env.NEXT_PUBLIC_LANGFUSE_URL ?? 'http://localhost:3002';
 
 // Display metadata per known service. `dashboardUrl` is optional — services
 // without an operator dashboard (e.g. the pg-boss queue) simply omit the link.
@@ -71,7 +74,7 @@ const SERVICE_META: Record<string, { label: string; description: string; dashboa
   },
   redis: {
     label: 'Redis',
-    description: 'Reserved — not in use this phase.',
+    description: 'Queue backing for Langfuse observability (#320); otherwise reserved.',
     dashboardUrl: 'http://localhost:6379',
   },
   nats: {
@@ -188,6 +191,28 @@ export default function OpsPage() {
         >
           Audit trail →
         </Link>
+        {/* Langfuse (#320) is a SEPARATE self-hosted app on its own port, not a
+            route in this Next app — so this is an external link, opened in a new
+            tab so the operator does not lose the console. It stays visible even
+            when Langfuse is down: the `langfuse` compose profile is opt-in, and a
+            dead link that explains itself beats a silently missing entry point. */}
+        <a
+          href={LANGFUSE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Self-hosted LLM tracing, cost and latency analytics (opt-in: pnpm langfuse:up)"
+          style={{
+            display: 'inline-block',
+            color: 'var(--accent)',
+            fontSize: 14,
+            textDecoration: 'none',
+            border: '1px solid rgba(255,255,255,0.15)',
+            borderRadius: 4,
+            padding: '6px 14px',
+          }}
+        >
+          Observability ↗
+        </a>
       </div>
 
       {error && (
