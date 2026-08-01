@@ -1,0 +1,74 @@
+# Batch issue plan — template. Copy to .github/issue-plans/<name>.toml and edit.
+# Create with:
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py <plan>.toml --dry-run
+#   python .claude/skills/batch-github-issues/scripts/create_issues.py <plan>.toml
+
+[meta]
+# repo = "owner/name"   # omit to use the current repo
+
+# ── Labels (the "badges") — upserted before issues are filed ────────────────
+[[labels]]
+name = "priority: P0"
+color = "b60205"
+description = "Must-have. Blocks the critical path."
+[[labels]]
+name = "priority: P1"
+color = "d93f0b"
+description = "Important, but not blocking."
+[[labels]]
+name = "size: M"
+color = "bfd4f2"
+description = "2–4 days."
+[[labels]]
+name = "scope: backend"
+color = "1d76db"
+description = "Server-side work."
+[[labels]]
+name = "module: example"
+color = "fef2c0"
+description = "Replace with the real module."
+[[labels]]
+name = "type: feature"
+color = "a2eeef"
+description = "New capability."
+
+# ── Milestones (phases) ─────────────────────────────────────────────────────
+[[milestones]]
+title = "Phase 0 · Prove the loop"
+description = "The smallest useful slice."
+
+# ── Issues ──────────────────────────────────────────────────────────────────
+[[issues]]
+key = "first-task"
+title = "Do the first thing"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P0", "size: M", "scope: backend", "module: example", "type: feature"]
+blocked_by = []
+body = """
+**Goal:** what done looks like, in one line.
+
+**Why now:** what this unblocks.
+
+## How to do it
+1. First concrete step (name files/commands).
+2. Second step.
+
+## Acceptance criteria
+- [ ] Verifiable outcome.
+"""
+
+[[issues]]
+key = "second-task"
+title = "Do the thing that depends on the first"
+milestone = "Phase 0 · Prove the loop"
+labels = ["priority: P1", "size: M", "scope: backend", "module: example", "type: feature"]
+blocked_by = ["first-task"]
+body = """
+**Goal:** …
+
+## How to do it
+1. …
+
+## Acceptance criteria
+- [ ] …
+"""
