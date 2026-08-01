@@ -7,6 +7,7 @@ import { OpenAIProvider } from './openai.provider.js';
 import { OllamaEmbeddingProvider } from './ollama.provider.js';
 
 export type { EmbeddingProvider } from './provider.js';
+export { embedQueries } from './provider.js';
 export { FakeEmbeddingProvider } from './fake.provider.js';
 export { VoyageProvider } from './voyage.provider.js';
 export { OpenAIProvider } from './openai.provider.js';

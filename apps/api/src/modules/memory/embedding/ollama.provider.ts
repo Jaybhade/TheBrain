@@ -16,6 +16,25 @@ export function isLoopbackUrl(url: string): boolean {
 }
 
 /**
+ * The retrieval QUERY prompt a model was trained with, or '' for a symmetric
+ * model. Keyed by model-name prefix so a tag (`mxbai-embed-large:latest`) or a
+ * quantisation suffix still matches.
+ *
+ * `mxbai-embed-large` (mixedbread) is trained with this exact sentence on the
+ * query side only — omitting it is not a style choice, it measurably moves the
+ * query off the document manifold and loses real recalls.
+ */
+export function queryPrefixFor(model: string): string {
+  const name = model.toLowerCase();
+  if (name.startsWith('mxbai-embed')) {
+    return 'Represent this sentence for searching relevant passages: ';
+  }
+  // nomic's retrieval variants use a task-prefix scheme of their own.
+  if (name.startsWith('nomic-embed')) return 'search_query: ';
+  return '';
+}
+
+/**
  * Ollama embeddings via its OpenAI-compatible surface (`POST {baseUrl}/embeddings`).
  * Runs locally, so with a loopback base URL this is NOT third-party and private
  * memories may be embedded (§2.2, §13.7).
@@ -31,12 +50,25 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
   readonly isThirdParty: boolean;
   private readonly baseUrl: string;
   private readonly model: string;
+  private readonly queryPrefix: string;
 
   constructor(baseUrl: string, dimensions: number, model: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.dimensions = dimensions;
     this.model = model;
     this.isThirdParty = !isLoopbackUrl(baseUrl);
+    this.queryPrefix = queryPrefixFor(model);
+  }
+
+  /**
+   * Queries go through the model's asymmetric retrieval prompt when it has one.
+   * Documents deliberately do NOT get the prefix — that asymmetry IS the trained
+   * behaviour, and prefixing both sides would be just as wrong as prefixing
+   * neither.
+   */
+  async embedQuery(texts: string[]): Promise<number[][]> {
+    if (!this.queryPrefix) return this.embed(texts);
+    return this.embed(texts.map((t) => `${this.queryPrefix}${t}`));
   }
 
   async embed(texts: string[]): Promise<number[][]> {

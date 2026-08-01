@@ -14,6 +14,11 @@ vi.mock('../src/platform/model-router/index.js', () => ({
 
 vi.mock('../src/modules/memory/embedding/index.js', () => ({
   getEmbeddingProvider: () => ({ embed: async (xs: string[]) => xs.map(() => [0.1, 0.2, 0.3]) }),
+  // The ask path embeds the QUESTION via `embedQueries` (#319), which routes to a
+  // provider's asymmetric query path when it has one. This stub mirrors the real
+  // helper's fallback: no `embedQuery` on the provider → plain `embed`.
+  embedQueries: async (provider: { embed: (xs: string[]) => Promise<number[][]> }, xs: string[]) =>
+    provider.embed(xs),
 }));
 
 vi.mock('../src/modules/memory/memory.repository.js', () => ({
