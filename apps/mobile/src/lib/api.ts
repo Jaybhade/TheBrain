@@ -118,6 +118,14 @@ async function attemptRefresh(refreshToken: string): Promise<AuthResult> {
   return body.data;
 }
 
+/**
+ * What a CLIENT sends to ask. `AskRequest` is the zod schema's OUTPUT type, so
+ * server-side defaults (`limit`) are required there — a caller should not have
+ * to restate a default the server owns. This is the input shape: everything the
+ * server defaults is optional.
+ */
+export type AskInput = Omit<AskRequest, 'limit'> & { limit?: number };
+
 /** A recorded clip ready to upload as multipart/form-data. */
 export interface VoiceClip {
   uri: string;
@@ -259,7 +267,7 @@ export const api = {
    * that as "no memory about this", never as a failure. Only a thrown ApiError
    * is a real failure.
    */
-  ask(input: AskRequest) {
+  ask(input: AskInput) {
     return request<AskResponse>('/memory/ask', {
       method: 'POST',
       body: JSON.stringify(input),
