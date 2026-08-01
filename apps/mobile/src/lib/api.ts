@@ -1,6 +1,8 @@
 import { File, UploadType } from 'expo-file-system';
 import type {
   ApiResponse,
+  AskRequest,
+  AskResponse,
   AuthResult,
   CaptureRequest,
   CaptureResponse,
@@ -241,6 +243,27 @@ export const api = {
     }
 
     throw new ApiError(first.body.error.message, first.status);
+  },
+
+  /**
+   * ASK (#321) — the recall verb. Owner-scoped server-side; the client just
+   * renders what it is given.
+   *
+   * Goes through `request`, so it inherits the #318 one-shot refresh-and-retry:
+   * a question asked more than JWT_ACCESS_TTL after sign-in re-authenticates
+   * transparently instead of being lost.
+   *
+   * A GROUNDED MISS IS NOT AN ERROR. When retrieval finds nothing above the
+   * §05.6 miss band the server still returns 200 with an honest answer, an
+   * empty `citations` array and a floored `confidence` — callers must render
+   * that as "no memory about this", never as a failure. Only a thrown ApiError
+   * is a real failure.
+   */
+  ask(input: AskRequest) {
+    return request<AskResponse>('/memory/ask', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 
   /** Owner-scoped memory detail (#53) — used to read back a voice capture's transcript. */
