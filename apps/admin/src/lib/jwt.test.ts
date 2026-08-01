@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getTokenExp, isExpiringSoon, msUntilRefresh } from './jwt';
+import { getTokenExp, isExpiringSoon, MIN_REFRESH_DELAY_MS, msUntilRefresh } from './jwt';
 
 /** Build a fake JWT with the given payload (signature is ignored client-side). */
 function makeJwt(payload: Record<string, unknown>): string {
@@ -48,8 +48,41 @@ describe('jwt helpers', () => {
     expect(msUntilRefresh(token, now)).toBe(840_000);
   });
 
-  it('msUntilRefresh: clamps to 0 when within the skew window or unparseable', () => {
-    expect(msUntilRefresh(makeJwt({ exp: now / 1000 + 30 }), now)).toBe(0);
-    expect(msUntilRefresh('garbage', now)).toBe(0);
+  it('msUntilRefresh: floors — never 0 — inside the skew window or unparseable (#323)', () => {
+    // This assertion previously expected 0. That WAS the bug: a 0 delay makes the
+    // caller's setTimeout fire instantly, mint another short-lived token, and
+    // schedule 0 again — an unbounded ~180 req/s loop against /auth/refresh.
+    // A 30s token now refreshes at half its remaining life (15s), not immediately.
+    expect(msUntilRefresh(makeJwt({ exp: now / 1000 + 30 }), now)).toBe(15_000);
+    expect(msUntilRefresh('garbage', now)).toBe(MIN_REFRESH_DELAY_MS);
+  });
+});
+
+describe('msUntilRefresh — never schedules a hot loop (#323)', () => {
+  const now = 1_700_000_000_000;
+  const tokenExpiringIn = (seconds: number) =>
+    `x.${Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + seconds })).toString('base64url')}.y`;
+
+  it('keeps the production delay unchanged (900s token → 840s)', () => {
+    expect(msUntilRefresh(tokenExpiringIn(900), now)).toBe(840_000);
+  });
+
+  it('never returns 0 for a token shorter than the skew window', () => {
+    // The regression: 15s life − 60s skew clamped to 0 → setTimeout(0) → refresh
+    // → another 15s token → 0 again. ~180 req/s against /auth/refresh.
+    expect(msUntilRefresh(tokenExpiringIn(15), now)).toBeGreaterThanOrEqual(MIN_REFRESH_DELAY_MS);
+  });
+
+  it('adapts the skew to short lifetimes instead of pinning them at zero', () => {
+    // Half of 30s remaining, which is above the floor.
+    expect(msUntilRefresh(tokenExpiringIn(30), now)).toBe(15_000);
+  });
+
+  it('floors an already-expired token rather than refreshing at zero delay', () => {
+    expect(msUntilRefresh(tokenExpiringIn(-10), now)).toBe(MIN_REFRESH_DELAY_MS);
+  });
+
+  it('floors an unparseable token', () => {
+    expect(msUntilRefresh('not-a-jwt', now)).toBe(MIN_REFRESH_DELAY_MS);
   });
 });
