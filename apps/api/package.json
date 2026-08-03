@@ -12,6 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "seed": "tsx scripts/seed.ts",
+    "promote": "tsx scripts/promote.ts",
     "seed:persona": "tsx src/dev/seed-synthetic.ts",
     "gen:openapi": "tsx scripts/gen-openapi.ts",
     "test": "vitest run",

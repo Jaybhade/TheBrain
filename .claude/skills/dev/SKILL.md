@@ -23,14 +23,27 @@ infra first (Docker), migrations second, apps last (Turbo).
 
 ### 1 · Preflight
 
-Check that Docker is running and that a root `.env` file exists:
+Check that Docker is running, and **create the env files if they're missing**
+rather than bailing out — a fresh clone ships only `.example` files, so exiting
+here is what made a clean checkout unstartable (#315 finding 1):
 
 ```bash
 docker info > /dev/null 2>&1 || { echo "Docker is not running. Start Docker Desktop first."; exit 1; }
-[ -f .env ] || { echo "No .env found — copy .env.example and fill in secrets."; exit 1; }
+[ -f .env ] || pnpm setup:env
 ```
 
-If either check fails, stop and tell the user what to fix. Don't guess at secrets.
+`pnpm setup:env` writes `.env`, `apps/api/.env`, and `apps/mobile/.env` from
+their examples and generates real JWT secrets. It never overwrites an existing
+file, so it's safe to run unconditionally.
+
+Also confirm the Node major version — the repo requires ≥22 (`.nvmrc` pins 22),
+and a v20 shell produces opaque runtime failures much later:
+
+```bash
+node --version   # must be v22 or newer; `nvm use` if not
+```
+
+If Docker isn't running, stop and tell the user. Never hand-write secrets.
 
 ### 2 · Start Backing Services
 
@@ -86,9 +99,13 @@ shows each app's output. Remind the user of the default URLs:
 | Symptom | Fix |
 |---|---|
 | Port already in use | `docker compose down` then retry, or check for a leftover `tsx`/`next` process |
+| `pnpm infra:up` leaves postgres dead while redis+nats run | Another local Postgres owns 5432. Set `POSTGRES_PORT=5433` in `.env` and match the port in `apps/api/.env`'s `DATABASE_URL` |
 | Migration fails: `relation does not exist` | Postgres volume may be stale — `docker compose down -v && pnpm infra:up` |
 | NATS `connection refused` | Give it a few more seconds; NATS can be slow on first pull |
 | `pnpm: command not found` | Install: `npm i -g pnpm@10` |
+| `ERR_MODULE_NOT_FOUND: @thebrain/types/dist/index.js` | The shared packages aren't built. `turbo dev` depends on `^build`, so this should be automatic — if it recurs, run `pnpm build` once |
+| Admin UI unreachable / `/ops` says "Insufficient role" | A fresh DB has no admins. `pnpm --filter @thebrain/api seed` then `pnpm --filter @thebrain/api promote -- demo@thebrain.dev superadmin` |
+| `Unsupported engine` / opaque runtime errors | Wrong Node. `nvm use` (repo pins 22 via `.nvmrc`) |
 
 ## Stopping
 

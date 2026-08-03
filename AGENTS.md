@@ -28,6 +28,40 @@ constants at the moment you need them. Docs have drifted on these before.
 - **Express 5 does not catch async rejections** — every async route handler is wrapped in `asyncHandler()`.
 - The gates are: `pnpm type-check && pnpm lint && pnpm build && pnpm test`. CI (`.github/workflows/ci.yml`, job `verify`) runs exactly these — but **`verify` is NOT a required check on this repo** (see failure mode M4).
 
+### Fresh machine — the bootstrap that isn't guessable (#315)
+
+A clean clone does **not** start on its own. In order:
+
+```bash
+nvm use                 # Node >=22; `engine-strict=true` makes a v20 shell fail loudly
+pnpm install
+pnpm setup:env          # writes .env, apps/api/.env, apps/mobile/.env + generates JWT secrets
+pnpm infra:up           # postgres/redis/nats; set POSTGRES_PORT=5433 in .env if 5432 is taken
+pnpm --filter @thebrain/api db:migrate
+pnpm dev                # turbo `dev` dependsOn ^build, so packages/* compile first
+```
+
+Then, because a fresh DB has **zero** admins (register always yields `role='user'`
+and the role endpoint sits behind `requireRole('admin')`):
+
+```bash
+pnpm --filter @thebrain/api seed        # demo@thebrain.dev / demo-password; SEED_ROLE=superadmin also works
+pnpm --filter @thebrain/api promote -- demo@thebrain.dev superadmin
+```
+
+`superadmin`, not `admin` — `/ops` Runtime Config and Feature Flags render
+"Insufficient role" at plain `admin`. Never `UPDATE users SET role=…` by hand;
+that's the invariant §2.1 bypass the `promote` script exists to remove.
+
+**Android** needs **JDK 17 exactly** (not 21/23) — toolchain auto-provisioning is
+disabled in `apps/mobile/android/gradle.properties` because the pinned foojay
+resolver is incompatible with the Gradle 9 wrapper. See `apps/mobile/README.md`.
+
+**Recall looks broken out of the box** and isn't: the default fake embedder is
+hash-based, so any paraphrased question misses and `ask` answers "I don't have a
+memory about that". Capture/list/search work. Set a real embedding key to dogfood
+recall.
+
 ## 2 · Non-negotiable invariants
 
 Violating any of these is a security or data-loss bug, even if all tests pass:

@@ -4,6 +4,7 @@ import { db, sql } from '../src/db/client.js';
 import { env } from '../src/config/env.js';
 import { users } from '../src/db/schema.js';
 import { memoryRepository } from '../src/modules/memory/memory.repository.js';
+import { DEMO_CREDENTIALS, resolveSeedRole } from '../src/dev/seed-credentials.js';
 import { buildSeedMemories, seedIdempotencyKey } from './seed-data.js';
 
 /**
@@ -14,11 +15,13 @@ import { buildSeedMemories, seedIdempotencyKey } from './seed-data.js';
  * - Idempotent: deletes the existing demo user first (cascade clears its
  *   memories + tokens), then recreates it, so a re-run yields the SAME corpus.
  * - Standalone script: must `await sql.end()` or the process hangs.
+ * - `SEED_ROLE=superadmin` seeds a privileged demo user (#315 finding 6), which
+ *   is what /ops Runtime Config + Feature Flags need. Defaults to `user`; use
+ *   `pnpm --filter @thebrain/api promote` to change an existing account.
  */
 
-const DEMO_EMAIL = 'demo@thebrain.dev';
-const DEMO_PASSWORD = 'demo';
-const DEMO_DISPLAY_NAME = 'Demo User';
+const { email: DEMO_EMAIL, password: DEMO_PASSWORD, displayName: DEMO_DISPLAY_NAME } =
+  DEMO_CREDENTIALS;
 const SALT_ROUNDS = 12;
 
 async function seed(): Promise<void> {
@@ -26,6 +29,10 @@ async function seed(): Promise<void> {
     console.error('refusing to seed in production');
     process.exit(1);
   }
+
+  // Resolve the role BEFORE any write, so a typo'd SEED_ROLE fails fast instead
+  // of leaving a half-seeded corpus behind.
+  const role = resolveSeedRole(process.env.SEED_ROLE);
 
   // Idempotency: drop any existing demo user. The FK `onDelete: 'cascade'` on
   // memories/refresh_tokens clears all of their rows too, so a re-run starts
@@ -37,7 +44,7 @@ async function seed(): Promise<void> {
   const passwordHash = await bcrypt.hash(DEMO_PASSWORD, SALT_ROUNDS);
   const [user] = await db
     .insert(users)
-    .values({ email: DEMO_EMAIL, displayName: DEMO_DISPLAY_NAME, passwordHash })
+    .values({ email: DEMO_EMAIL, displayName: DEMO_DISPLAY_NAME, passwordHash, role })
     .returning();
 
   if (!user) throw new Error('failed to create demo user');
@@ -47,7 +54,7 @@ async function seed(): Promise<void> {
     await memoryRepository.insert(fixtures[i]!, seedIdempotencyKey(i));
   }
 
-  console.log(`seeded ${DEMO_EMAIL} with ${fixtures.length} memories`);
+  console.log(`seeded ${DEMO_EMAIL} (role: ${role}) with ${fixtures.length} memories`);
 }
 
 seed()
