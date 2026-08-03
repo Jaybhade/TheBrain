@@ -4,6 +4,7 @@ import { db, sql } from '../db/client.js';
 import { env } from '../config/env.js';
 import { memories, users } from '../db/schema.js';
 import { memoryRepository } from '../modules/memory/memory.repository.js';
+import { DEMO_CREDENTIALS, resolveSeedRole } from './seed-credentials.js';
 import { buildSyntheticCorpus, corpusIdempotencyKey } from './synthetic-corpus.js';
 
 /**
@@ -27,9 +28,12 @@ import { buildSyntheticCorpus, corpusIdempotencyKey } from './synthetic-corpus.j
  *   pnpm --filter @thebrain/api seed:persona -- --user <uuid>
  */
 
-const DEMO_EMAIL = 'demo@thebrain.dev';
-const DEMO_PASSWORD = 'demo';
-const DEMO_DISPLAY_NAME = 'Demo User';
+// Shared with `scripts/seed.ts` so both paths mint the SAME demo account — and so
+// the password stays >= 8 chars, i.e. reproducible via POST /auth/register (#315
+// finding 7). This script used to hardcode the literal `demo`, 4 chars, which
+// `registerRequestSchema` rejects.
+const { email: DEMO_EMAIL, password: DEMO_PASSWORD, displayName: DEMO_DISPLAY_NAME } =
+  DEMO_CREDENTIALS;
 const SALT_ROUNDS = 12;
 
 /** Parse `--user <uuid>` from argv; returns null if absent. */
@@ -49,7 +53,12 @@ async function ensureDemoUser(): Promise<string> {
   const passwordHash = await bcrypt.hash(DEMO_PASSWORD, SALT_ROUNDS);
   const [user] = await db
     .insert(users)
-    .values({ email: DEMO_EMAIL, displayName: DEMO_DISPLAY_NAME, passwordHash })
+    .values({
+      email: DEMO_EMAIL,
+      displayName: DEMO_DISPLAY_NAME,
+      passwordHash,
+      role: resolveSeedRole(process.env.SEED_ROLE),
+    })
     .returning({ id: users.id });
   if (!user) throw new Error('failed to create demo user');
   return user.id;

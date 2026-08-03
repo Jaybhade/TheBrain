@@ -22,7 +22,8 @@
     "REMINDER_POLL_INTERVAL_SECONDS",
     "EXPO_ACCESS_TOKEN",
     "PUSH_PROVIDER",
-    "EXPO_PUBLIC_API_URL"
+    "EXPO_PUBLIC_API_URL",
+    "SEED_ROLE"
   ],
   "tasks": {
     "build": {
@@ -30,6 +31,11 @@
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "dev": {
+      // `^build` so @thebrain/types and @thebrain/core are compiled before any
+      // app boots. Without it, a clean checkout has no `packages/*/dist` and
+      // `pnpm dev` dies with ERR_MODULE_NOT_FOUND naming an *app* file, which
+      // reads as a broken import rather than a missing build (#315 finding 4).
+      "dependsOn": ["^build"],
       "cache": false,
       "persistent": true
     },
