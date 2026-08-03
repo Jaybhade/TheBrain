@@ -2,6 +2,32 @@ import 'dotenv/config';
 import { z } from 'zod';
 
 /**
+ * A boolean read from an environment variable, where the value is always a
+ * string. Only the listed spellings are accepted; anything else is a hard parse
+ * error rather than a silent guess.
+ *
+ * Deliberately NOT `z.coerce.boolean()`, which is `Boolean(value)` and therefore
+ * true for EVERY non-empty string — `=false`, `=0` and `=no` would all mean true
+ * (#325). On a security gate that inverts the operator's intent silently.
+ */
+const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
+const FALSE_VALUES = new Set(['0', 'false', 'no', 'off', '']);
+
+export const envBoolean = z
+  .string()
+  .transform((raw, ctx) => {
+    const value = raw.trim().toLowerCase();
+    if (TRUE_VALUES.has(value)) return true;
+    if (FALSE_VALUES.has(value)) return false;
+    ctx.addIssue({
+      code: 'custom',
+      message: `expected one of ${[...TRUE_VALUES, ...FALSE_VALUES].filter(Boolean).join(', ')} — got "${raw}"`,
+    });
+    return z.NEVER;
+  })
+  .pipe(z.boolean());
+
+/**
  * Environment is validated once at boot. Importing `env` anywhere guarantees
  * a fully-typed, present-and-correct configuration or a hard fail on startup.
  */
@@ -131,7 +157,12 @@ const envSchema = z.object({
   // Langfuse — an explicit, auditable opt-in; otherwise a non-loopback host
   // degrades to metadata-only (model, tokens, cost, latency) rather than
   // silently shipping memory text off-box (failure mode M9).
-  LANGFUSE_ALLOW_REMOTE_PAYLOADS: z.coerce.boolean().default(false),
+  //
+  // NOT `z.coerce.boolean()` (#325): that is `Boolean(string)`, so every
+  // non-empty value is true — `=false`, `=0` and `=no` would all ENABLE remote
+  // payloads. An operator writing `=false` to turn the escape hatch off would
+  // have turned it on, silently, on a security gate.
+  LANGFUSE_ALLOW_REMOTE_PAYLOADS: envBoolean.default(false),
 });
 
 /**

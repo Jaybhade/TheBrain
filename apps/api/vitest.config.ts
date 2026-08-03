@@ -36,6 +36,13 @@ export default defineConfig({
       EMBEDDING_PROVIDER: 'fake',
       LLM_PROVIDER: 'fake',
       TRANSCRIPTION_PROVIDER: 'fake',
+      // Langfuse is keyed off the PRESENCE of both keys, so a developer with a
+      // local Langfuse in `.env` would otherwise have the suite build a real
+      // client and ship traces of test data into it (#325). Blank them: tracing
+      // is a no-op in tests, and the gating is asserted with injected config +
+      // a stubbed client instead.
+      LANGFUSE_PUBLIC_KEY: '',
+      LANGFUSE_SECRET_KEY: '',
     },
   },
 });
