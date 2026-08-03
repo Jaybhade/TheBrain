@@ -229,6 +229,18 @@ export interface CompleteArgs {
    * per-class estimate is used. Tests drive spend over the cap by injecting this.
    */
   readonly cost?: number;
+  /**
+   * Marks this call as carrying PRIVATE memory content (#325, invariant §2.2).
+   * When set, the Langfuse trace's input/output are redacted unconditionally —
+   * even on loopback, even with the remote opt-in.
+   *
+   * Recall does not set it because it pre-filters private memories out of
+   * `contexts` upstream (`publicHits` in memory.service.ts), so its prompts carry
+   * no private text. Any FUTURE routed call that does handle private content must
+   * set this; without it `safePayload`'s unconditional-redaction branch is
+   * unreachable and the guarantee is only a comment.
+   */
+  readonly isPrivate?: boolean;
 }
 
 /**
@@ -279,9 +291,11 @@ function traceGeneration(input: {
   costUsd: number;
   latencyMs: number;
   startedAt: Date;
+  isPrivate?: boolean;
 }): void {
   const lf = getLangfuse();
   if (!lf) return;
+  const redact = { isPrivate: input.isPrivate };
   safely(() => {
     const trace = lf.trace({
       name: `llm.${input.modelClass}`,
@@ -290,8 +304,8 @@ function traceGeneration(input: {
       // the trace root is what the UI shows first, and leaving them unset
       // renders "this trace didn't receive an input or output" even though the
       // generation underneath has both.
-      input: safePayload(input.promptText),
-      output: safePayload(input.answerText),
+      input: safePayload(input.promptText, redact),
+      output: safePayload(input.answerText, redact),
       metadata: { route: input.route, vendor: input.vendor, costUsd: input.costUsd },
     });
     trace.generation({
@@ -299,8 +313,8 @@ function traceGeneration(input: {
       model: input.model,
       startTime: input.startedAt,
       endTime: new Date(input.startedAt.getTime() + input.latencyMs),
-      input: safePayload(input.promptText),
-      output: safePayload(input.answerText),
+      input: safePayload(input.promptText, redact),
+      output: safePayload(input.answerText, redact),
       metadata: {
         modelClass: input.modelClass,
         vendor: input.vendor,
@@ -335,6 +349,7 @@ export async function complete(
     traceGeneration({
       modelClass: args.class, model, vendor, route, promptText,
       answerText: result.answer, costUsd: cost, latencyMs, startedAt,
+      isPrivate: args.isPrivate,
     });
     return result;
   }
@@ -366,6 +381,7 @@ export async function complete(
   traceGeneration({
     modelClass: args.class, model, vendor, route, userId: args.userId, promptText,
     answerText: result.answer, costUsd: spend, latencyMs, startedAt,
+    isPrivate: args.isPrivate,
   });
 
   // Record spend only AFTER a successful provider call (reconciled on threshold-cross).

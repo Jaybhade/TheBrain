@@ -31,17 +31,57 @@ import { isLoopbackUrl } from '../../modules/memory/embedding/ollama.provider.js
 let client: Langfuse | undefined;
 let initialised = false;
 
+/**
+ * The knobs the gating rules read. Injected rather than read from global `env` so
+ * the gate can be tested exhaustively and hermetically — the same contract as
+ * `resolve(class, keys)` in the model router (#325). Production callers pass
+ * nothing and get the validated process env.
+ */
+export interface TracingConfig {
+  readonly baseUrl: string;
+  readonly allowRemotePayloads: boolean;
+  readonly publicKey?: string;
+  readonly secretKey?: string;
+}
+
+/** The process-wide config, read fresh per call (env is validated at boot). */
+export function tracingConfigFromEnv(): TracingConfig {
+  return {
+    baseUrl: env.LANGFUSE_BASE_URL,
+    allowRemotePayloads: env.LANGFUSE_ALLOW_REMOTE_PAYLOADS,
+    publicKey: env.LANGFUSE_PUBLIC_KEY,
+    secretKey: env.LANGFUSE_SECRET_KEY,
+  };
+}
+
 /** True when both keys are present — the only way tracing turns on. */
-export function isTracingEnabled(): boolean {
-  return Boolean(env.LANGFUSE_PUBLIC_KEY && env.LANGFUSE_SECRET_KEY);
+export function isTracingEnabled(cfg: TracingConfig = tracingConfigFromEnv()): boolean {
+  return Boolean(cfg.publicKey && cfg.secretKey);
 }
 
 /**
  * Whether trace INPUT/OUTPUT payloads may carry content. False → metadata only.
  * Loopback is the safe default; a remote host requires the explicit opt-in.
  */
-export function payloadsAllowed(): boolean {
-  return isLoopbackUrl(env.LANGFUSE_BASE_URL) || env.LANGFUSE_ALLOW_REMOTE_PAYLOADS;
+export function payloadsAllowed(cfg: TracingConfig = tracingConfigFromEnv()): boolean {
+  return isLoopbackUrl(cfg.baseUrl) || cfg.allowRemotePayloads;
+}
+
+/**
+ * Override the client {@link getLangfuse} returns, and return the previous one —
+ * the same test-seam shape as `setBudgetTracker` in the model router (#325).
+ *
+ * Needed because tracing is correctly OFF in tests (no keys → `undefined`), so
+ * without a seam there is no way to assert what would have been sent. Pass
+ * `undefined` to restore the "tracing disabled" state.
+ */
+export function setLangfuseClient(next: Langfuse | undefined): Langfuse | undefined {
+  const previous = client;
+  client = next;
+  // Mark as initialised so `getLangfuse` returns the injected client verbatim
+  // instead of trying to build a real one from env.
+  initialised = true;
+  return previous;
 }
 
 /** The process-wide client, built once. `undefined` when tracing is off. */
@@ -81,9 +121,13 @@ export function getLangfuse(): Langfuse | undefined {
  * the remote opt-in. A private memory's text is the one thing that must never
  * be duplicated into another store, and a trace IS another store.
  */
-export function safePayload(value: unknown, opts: { isPrivate?: boolean } = {}): unknown {
+export function safePayload(
+  value: unknown,
+  opts: { isPrivate?: boolean } = {},
+  cfg: TracingConfig = tracingConfigFromEnv(),
+): unknown {
   if (opts.isPrivate) return { redacted: 'private-memory' };
-  if (!payloadsAllowed()) return { redacted: 'remote-host' };
+  if (!payloadsAllowed(cfg)) return { redacted: 'remote-host' };
   return value;
 }
 
